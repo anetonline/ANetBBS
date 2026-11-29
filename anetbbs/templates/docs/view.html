@@ -3,7 +3,8 @@
 {% block content %}
 <div class="row">
 <div class="col-lg-3" style="min-width: 250px;">
-    <div class="card sticky-top" style="top: 1rem; max-height: calc(100vh - 2rem); overflow-y: auto;">
+    {# Bootstrap's default sticky layer can cover the navbar dropdowns. #}
+    <div class="card sticky-top" style="top: 1rem; z-index: 1; max-height: calc(100vh - 2rem); overflow-y: auto;">
         <div class="card-header"><i class="bi bi-book"></i> Documentation</div>
         {% for cat in categories %}
         <div class="px-3 pt-3 pb-1 small text-uppercase text-muted fw-bold">

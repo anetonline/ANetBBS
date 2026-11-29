@@ -113,39 +113,49 @@ def _list_docs():
     return out
 
 
-# Category groupings for the index page. Slugs not listed here fall
-# under "Reference". The category order here is the order they're
-# rendered in. The same `slugs` list is also used by view.html to
-# group the sidebar.
+# Shared category order for the documentation index and page sidebar.
+# Add every new guide here; test_docs_categories.py checks that all shipped
+# guides have a home. Unlisted local/custom guides remain visible in Other.
 DOC_CATEGORIES = [
     ('Getting Started', 'bi-rocket-takeoff', [
-        '00-overview', '01-installing', 'INSTALL',
+        '00-overview', '01-installing', 'INSTALL', '01b-no-root-install',
+        'INSTALL-PI', 'INSTALL-WINDOWS', '22-containers',
         'preinstall-tutorial',
     ]),
     ('Daily Operations', 'bi-gear', [
         '02-sysop-daily-ops', '03-menus',
         '09-multinode-nodespy', '11-spam-control',
         '12-upgrading', '31-social-posting', '32-node-monitor',
+        '21-scheduled-events', '28-anetbbs-cfg', '33-presence-alerts',
+        '23-webhooks', '38-addons',
     ]),
-    ('Networks & Mail', 'bi-envelope', [
-        '06-echomail', '07-file-areas', '19-email',
+    ('Messaging & Networks', 'bi-envelope', [
+        '06-echomail', '19-email', '34-jam-export',
+        '20-federation', '39-fsxnet-interbbs', '27-mrc-chat',
+        'MSP_LOOPBACK_TEST',
+    ]),
+    ('Files & Transfers', 'bi-folder2-open', [
+        '07-file-areas', 'FILEBASE-MIGRATION',
     ]),
     ('Look & Feel', 'bi-palette', [
-        '04-ansi-screens', '08-themes',
+        '04-ansi-screens', '08-themes', '36-ansi-editor', '35-mods-directory',
     ]),
     ('Doors & Games', 'bi-controller', [
         '05-external-programs', '14-door-games', '15-synchronet-compat',
-        '24-game-center',
+        '26-synchronet-json-rpc-doors', '24-game-center', '40-mud',
+    ]),
+    ('Terminals & Clients', 'bi-terminal', [
+        '25-petscii', '37-enhanced-client',
     ]),
     ('Web Features', 'bi-globe2', [
         '10-personal-pages', '13-image-galleries', '16-rss-reader',
-        '29-watch-live', '30-postcards',
+        '18-wiki', '29-watch-live', '30-postcards',
     ]),
     ('Development', 'bi-code-slash', [
-        '17-development',
+        '17-development', 'DEVELOPMENT-WORKFLOW',
     ]),
     ('Reference', 'bi-book', [
-        'CHANGELOG', 'CHANGELOG-beta', 'PORTS', 'SECURITY', 'MSP_LOOPBACK_TEST',
+        'CHANGELOG', 'CHANGELOG-beta', 'PORTS', 'SECURITY',
     ]),
 ]
 
