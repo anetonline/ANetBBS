@@ -9,6 +9,7 @@ from wtforms.validators import DataRequired, Length
 from flask_wtf import FlaskForm
 from sqlalchemy.exc import OperationalError
 
+from ..echomail.kludges import make_msgid
 from ..models import (db, EchoArea, EchomailMessage, EchomailReadStatus,
                        EchomailNetwork, EchomailLastRead, BinkPHoldQueue,
                        QWKNodeLastSent, maybe_tag_ansi_subject)
@@ -534,9 +535,31 @@ def compose(area_id, reply_to_id=None):
         except Exception:
             pass
 
+        # Follow the area selected in the form, which may differ from the
+        # area in the URL.
+        target_network = EchomailNetwork.query.get(target_area.network_id)
+        fallback_address = current_app.config.get(
+            'BINKP_OUR_ADDRESS', '1:1/1')
+        our_address = ((target_network.our_address or '').strip()
+                       if target_network else '') or fallback_address
+
+        # Persist the ID at composition time so retries keep it stable and a
+        # reply can point to its parent's MSGID.
+        reply_id = None
+        if original and target_area.id == original.area_id:
+            if not original.msg_id:
+                original_network = EchomailNetwork.query.get(original.network_id)
+                original_address = (
+                    (original_network.our_address or '').strip()
+                    if original_network else '') or fallback_address
+                original.msg_id = make_msgid(original_address)
+            reply_id = original.msg_id
+
         msg = EchomailMessage(
             area_id=form.area_id.data,
-            network_id=echo_area.network_id,
+            network_id=target_area.network_id,
+            msg_id=make_msgid(our_address),
+            reply_id=reply_id,
             from_name=post_name,
             from_user_id=current_user.id,
             to_name=form.to_name.data,
@@ -573,10 +596,9 @@ def compose(area_id, reply_to_id=None):
         # already best-effort/self-swallowing, same as every other call
         # site -- no extra try/except needed here.
         from ..echomail.notify_reply import maybe_notify_recipient
-        from ..models import EchomailNetwork
-        network = EchomailNetwork.query.get(echo_area.network_id)
+        network = EchomailNetwork.query.get(target_area.network_id)
         if network is not None:
-            maybe_notify_recipient(msg, echo_area, network)
+            maybe_notify_recipient(msg, target_area, network)
 
         from ..core.activity_log import web_log_activity
         web_log_activity(
