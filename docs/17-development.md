@@ -387,6 +387,17 @@ mutating validators shared between requests. Keep ordinary Jinja escaping;
 translations are plain text, not trusted HTML. JavaScript strings use
 `tojson` (and `forceescape` inside HTML attributes).
 
+**Account email localization:** verification and password-reset emails use the
+recipient's `User.language`, even when another visitor initiates the request
+or a background task has only an application context. Their plain-text and
+HTML alternatives share the `mail.*` translation keys. Call
+`translate(key, source, _language=recipient_language, **values)` to select a
+recipient explicitly. Existing request-language calls retain their behavior.
+Missing or malformed translations fall back to the English source. HTML
+mail escapes translated text and inserted values; catalogue entries contain
+plain text rather than HTML. Database overrides and insert-only seeding
+continue to apply, including custom languages without a bundled catalogue.
+
 **Enabling Spanish:** select **Español** in the navigation language
 selector and apply it, including before login. The CSRF-protected selector
 stores the explicit choice in the session and a one-year language-only

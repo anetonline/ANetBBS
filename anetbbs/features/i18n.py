@@ -34,16 +34,20 @@ def current_language():
     return language if language in ('en', 'es') else 'en'
 
 
-def translate(key, default='', **values):
+def translate(key, default='', *, _language=None, **values):
     """Translate UI text with one catalogue query per non-English request.
 
     Keep missing defaults out of the cache: two callers may use the same
     missing key with different source text. Named interpolation happens before
     Jinja's ordinary HTML escaping; translations are never marked as safe.
+
+    Pass _language for a specific recipient instead of the current visitor.
+    This also supports an application context without an HTTP request, such
+    as account notifications sent by a background task.
     """
-    from flask import g, has_request_context
+    from flask import g, has_app_context, has_request_context
     source = default or key
-    lang = current_language()
+    lang = current_language() if _language is None else _language
     text = source
     if lang != 'en' and has_request_context():
         catalogues = g.setdefault('_i18n_catalogues', {})
@@ -53,6 +57,8 @@ def translate(key, default='', **values):
                 for row in MenuTranslation.query.filter_by(lang=lang).all()
             }
         text = catalogues[lang].get(key, source)
+    elif lang != 'en' and has_app_context():
+        text = get_translation(lang, key, source)
     if values:
         try:
             return text.format(**values)
@@ -137,6 +143,19 @@ def get_translation(lang, key, default):
 # SysOps can edit/add translations; seeding never replaces an existing row.
 DEFAULT_TRANSLATIONS = {
     'es': {
+        'mail.greeting': 'Hola, {name}:',
+        'mail.signature': '— SysOp de {bbs}',
+        'mail.verify.subject': 'Confirma tu correo electrónico — {bbs}',
+        'mail.verify.intro': 'Gracias por registrarte en {bbs}.',
+        'mail.verify.action': 'Pulsa el enlace para confirmar tu dirección de correo electrónico.',
+        'mail.verify.expiry': 'El enlace caduca en 24 horas.',
+        'mail.verify.ignore': 'Si no te has registrado, puedes ignorar este mensaje.',
+        'mail.reset.subject': 'Restablece tu contraseña — {bbs}',
+        'mail.reset.intro': 'Se ha solicitado restablecer la contraseña de tu cuenta en {bbs}.',
+        'mail.reset.action': 'Pulsa el enlace para elegir una contraseña nueva.',
+        'mail.reset.expiry': 'El enlace caduca en 2 horas.',
+        'mail.reset.ignore': 'Si no has solicitado el cambio, puedes ignorar este mensaje.',
+
         'file_areas.description_view': 'Vista de descripciones:',
         'file_areas.description_compact': 'Compacta',
         'file_areas.description_full': 'Completa',
