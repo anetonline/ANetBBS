@@ -5,7 +5,7 @@
 
 <div class="bbs-header">
     <h1><i class="bi bi-book"></i> {{ config.BBS_NAME or 'ANetBBS' }} Wiki</h1>
-    <p class="text-muted">{{ total }} page{{ '' if total == 1 else 's' }} — collaborative documentation maintained by the community.</p>
+    <p class="text-muted">{% if total == 1 %}{{ t('wiki.page_one', '1 page') }}{% else %}{{ t('wiki.page_many', '{count} pages', count=total) }}{% endif %} {{ t('wiki.description', '— collaborative documentation maintained by the community.') }}</p>
 </div>
 
 <div class="row">
@@ -13,24 +13,24 @@
         {% if home and body_html %}
             <div class="wiki-meta">
                 <i class="bi bi-clock"></i>
-                Last edited {{ home.updated_at|eastern('%Y-%m-%d %H:%M %Z') }}
+                {{ t('wiki.last_edited', 'Last edited') }} {{ home.updated_at|eastern('%Y-%m-%d %H:%M %Z') }}
                 {% if home.updated_by %}
-                    by <a href="{{ url_for('profile.view_user', username=home.updated_by.username) }}">{{ home.updated_by.username }}</a>
+                    {{ t('wiki.edited_by', 'by') }} <a href="{{ url_for('profile.view_user', username=home.updated_by.username) }}">{{ home.updated_by.username }}</a>
                 {% endif %}
-                · <a href="{{ url_for('wiki.history', slug=home.slug) }}">history</a>
+                · <a href="{{ url_for('wiki.history', slug=home.slug) }}">{{ t('wiki.history_lower', 'history') }}</a>
                 {% if current_user.is_authenticated %}
-                · <a href="{{ url_for('wiki.edit', slug=home.slug) }}">edit</a>
+                · <a href="{{ url_for('wiki.edit', slug=home.slug) }}">{{ t('wiki.edit_lower', 'edit') }}</a>
                 {% endif %}
             </div>
             <div class="wiki-body">{{ body_html }}</div>
         {% else %}
             <div class="alert alert-info">
-                <p><strong>The wiki is empty.</strong></p>
-                <p>The home page hasn't been written yet.
+                <p><strong>{{ t('wiki.empty', 'The wiki is empty.') }}</strong></p>
+                <p>{{ t('wiki.home_missing', "The home page hasn't been written yet.") }}
                 {% if current_user.is_authenticated %}
-                <a href="{{ url_for('wiki.edit', slug='home') }}" class="btn btn-sm btn-primary">Create the home page</a>
+                <a href="{{ url_for('wiki.edit', slug='home') }}" class="btn btn-sm btn-primary">{{ t('wiki.create_the_home_page', 'Create the home page') }}</a>
                 {% else %}
-                Log in to create it.
+                {{ t('wiki.log_in_to_create_it_sentence', 'Log in to create it.') }}
                 {% endif %}
                 </p>
             </div>
@@ -39,7 +39,7 @@
 
     <div class="col-md-3">
         <div class="card">
-            <div class="card-header"><i class="bi bi-clock-history"></i> Recent edits</div>
+            <div class="card-header"><i class="bi bi-clock-history"></i> {{ t('wiki.recent_edits', 'Recent edits') }}</div>
             <ul class="list-group list-group-flush">
                 {% for p in recent %}
                     <li class="list-group-item">
@@ -47,7 +47,7 @@
                         <br><small class="text-muted">{{ p.updated_at|eastern('%m-%d %H:%M') }}{% if p.updated_by %} · {{ p.updated_by.username }}{% endif %}</small>
                     </li>
                 {% else %}
-                    <li class="list-group-item text-muted">No edits yet.</li>
+                    <li class="list-group-item text-muted">{{ t('wiki.no_edits', 'No edits yet.') }}</li>
                 {% endfor %}
             </ul>
         </div>

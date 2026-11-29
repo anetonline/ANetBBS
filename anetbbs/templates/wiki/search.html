@@ -1,23 +1,23 @@
 {% extends "base.html" %}
-{% block title %}Search — Wiki{% endblock %}
+{% block title %}{{ t('wiki.search_wiki', 'Search — Wiki') }}{% endblock %}
 {% block content %}
 {% include "wiki/_layout.html" %}
 
 <div class="bbs-header">
-    <h1><i class="bi bi-search"></i> Search the wiki</h1>
+    <h1><i class="bi bi-search"></i> {{ t('ui.heading.search_the_wiki', 'Search the wiki') }}</h1>
 </div>
 
 <form method="get" action="{{ url_for('wiki.search') }}" class="mb-3">
     <div class="input-group">
         <input type="text" name="q" value="{{ q }}" class="form-control"
-               placeholder="Search titles, slugs, and body text…" autofocus>
-        <button class="btn btn-primary">Search</button>
+               placeholder="{{ t('wiki.search_titles_slugs_and_body_text', 'Search titles, slugs, and body text…') }}" autofocus>
+        <button class="btn btn-primary">{{ t('ui.search', 'Search') }}</button>
     </div>
 </form>
 
 {% if q %}
     {% if results %}
-        <p class="text-muted">{{ results|length }} result{{ '' if results|length == 1 else 's' }} for <strong>{{ q }}</strong></p>
+        <p class="text-muted">{% if results|length == 1 %}{{ t('wiki.result_one', '1 result for') }}{% else %}{{ t('wiki.result_many', '{count} results for', count=results|length) }}{% endif %} <strong>{{ q }}</strong></p>
         <ul class="list-group">
         {% for p in results %}
             <li class="list-group-item">
@@ -29,9 +29,9 @@
         </ul>
     {% else %}
         <div class="alert alert-info">
-            No matches for <strong>{{ q }}</strong>.
+            {{ t('wiki.no_matches_for', 'No matches for') }} <strong>{{ q }}</strong>.
             {% if current_user.is_authenticated %}
-            You can <a href="{{ url_for('wiki.new') }}">create a new page</a>.
+            {{ t('wiki.you_can', 'You can') }} <a href="{{ url_for('wiki.new') }}">{{ t('wiki.create_a_new_page_lowercase', 'create a new page') }}</a>.
             {% endif %}
         </div>
     {% endif %}

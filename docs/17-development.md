@@ -642,3 +642,20 @@ cheap, catches real classes of bugs (unquoted expansions, wrong
   room `#ANetBBS`
 
 If you build something cool, send a PR and we'll bundle it.
+
+## Wiki interface localization
+
+The wiki uses the existing `t()`/`translate()` catalogue for navigation,
+forms, revision history/diffs, previews, edit-gate feedback and operator
+confirmations. Spanish defaults are inserted only when a key is missing;
+existing SysOp rows and custom-language overrides keep priority. Wiki
+article bodies, page titles/slugs, revision summaries and author names
+remain their original content. No database migration is required.
+
+Keep confirmation strings in escaped `data-confirm-message` attributes;
+the fixed handler reads `this.dataset.confirmMessage`. Inside script blocks,
+serialize translations with Jinja `tojson`, and insert preview errors with
+`textContent`. Do not interpolate translated text into JavaScript source
+quotes or construct error HTML from it. Preserve placeholders when adding
+languages. `tests/test_wiki_localization.py` covers these rules alongside
+English/Spanish rendering and the existing edit/revert/admin permissions.

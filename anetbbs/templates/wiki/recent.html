@@ -1,11 +1,11 @@
 {% extends "base.html" %}
-{% block title %}Recent changes — Wiki{% endblock %}
+{% block title %}{{ t('wiki.recent_changes_wiki', 'Recent changes — Wiki') }}{% endblock %}
 {% block content %}
 {% include "wiki/_layout.html" %}
 
 <div class="bbs-header">
-    <h1><i class="bi bi-clock-history"></i> Recent changes</h1>
-    <p class="text-muted">Every edit, newest first.</p>
+    <h1><i class="bi bi-clock-history"></i> {{ t('ui.heading.recent_changes', 'Recent changes') }}</h1>
+    <p class="text-muted">{{ t('wiki.every_edit_newest_first_sentence', 'Every edit, newest first.') }}</p>
 </div>
 
 {% if pagination.items %}
@@ -13,11 +13,11 @@
     <table class="table table-sm mb-0">
         <thead>
             <tr>
-                <th>When</th>
-                <th>Page</th>
-                <th>Rev</th>
-                <th>Who</th>
-                <th>Edit summary</th>
+                <th>{{ t('ui.when', 'When') }}</th>
+                <th>{{ t('ui.page', 'Page') }}</th>
+                <th>{{ t('wiki.revision_short', 'Rev') }}</th>
+                <th>{{ t('wiki.author', 'Who') }}</th>
+                <th>{{ t('wiki.edit_summary', 'Edit summary') }}</th>
             </tr>
         </thead>
         <tbody>
@@ -28,7 +28,7 @@
                 <td><a href="{{ url_for('wiki.view_revision', slug=r.page.slug, rev_num=r.rev_num) }}">r{{ r.rev_num }}</a></td>
                 <td>
                     {% if r.author %}<a href="{{ url_for('profile.view_user', username=r.author.username) }}">{{ r.author.username }}</a>
-                    {% else %}<small class="text-muted">{{ r.author_ip or 'anon' }}</small>{% endif %}
+                    {% else %}<small class="text-muted">{{ r.author_ip or t('wiki.anonymous', 'anon') }}</small>{% endif %}
                 </td>
                 <td><small>{{ r.edit_summary or '' }}</small></td>
             </tr>
@@ -43,7 +43,7 @@
         {% if pagination.has_prev %}
         <li class="page-item"><a class="page-link" href="{{ url_for('wiki.recent', page=pagination.prev_num) }}">«</a></li>
         {% endif %}
-        <li class="page-item disabled"><span class="page-link">Page {{ pagination.page }} of {{ pagination.pages }}</span></li>
+        <li class="page-item disabled"><span class="page-link">{{ t('wiki.pagination', 'Page {page} of {pages}', page=pagination.page, pages=pagination.pages) }}</span></li>
         {% if pagination.has_next %}
         <li class="page-item"><a class="page-link" href="{{ url_for('wiki.recent', page=pagination.next_num) }}">»</a></li>
         {% endif %}
@@ -52,6 +52,6 @@
 {% endif %}
 
 {% else %}
-<div class="alert alert-info">No edits yet.</div>
+<div class="alert alert-info">{{ t('wiki.no_edits', 'No edits yet.') }}</div>
 {% endif %}
 {% endblock %}

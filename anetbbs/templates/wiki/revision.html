@@ -5,16 +5,16 @@
 
 <div class="alert alert-warning">
     <i class="bi bi-clock-history"></i>
-    Viewing revision <strong>r{{ rev.rev_num }}</strong> of
+    {{ t('wiki.viewing_revision', 'Viewing revision') }} <strong>r{{ rev.rev_num }}</strong> {{ t('wiki.revision_of', 'of') }}
     <a href="{{ url_for('wiki.view', slug=page.slug) }}">{{ page.title }}</a>
-    — saved {{ rev.created_at|eastern('%Y-%m-%d %H:%M %Z') }}
-    {% if rev.author %}by <a href="{{ url_for('profile.view_user', username=rev.author.username) }}">{{ rev.author.username }}</a>{% endif %}.
+    — {{ t('wiki.revision_saved', 'saved') }} {{ rev.created_at|eastern('%Y-%m-%d %H:%M %Z') }}
+    {% if rev.author %}{{ t('wiki.edited_by', 'by') }} <a href="{{ url_for('profile.view_user', username=rev.author.username) }}">{{ rev.author.username }}</a>{% endif %}.
     {% if rev.edit_summary %}<br><em>“{{ rev.edit_summary }}”</em>{% endif %}
     <br>
     <a href="{{ url_for('wiki.view', slug=page.slug) }}" class="btn btn-sm btn-outline-secondary mt-2">
-        <i class="bi bi-arrow-right"></i> Jump to current version</a>
+        <i class="bi bi-arrow-right"></i> {{ t('wiki.jump_to_current_version', 'Jump to current version') }}</a>
     <a href="{{ url_for('wiki.history', slug=page.slug) }}" class="btn btn-sm btn-outline-secondary mt-2">
-        <i class="bi bi-clock-history"></i> Full history</a>
+        <i class="bi bi-clock-history"></i> {{ t('wiki.full_history', 'Full history') }}</a>
 </div>
 
 <article class="wiki-body">{{ body_html }}</article>

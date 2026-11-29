@@ -1,35 +1,35 @@
 {% extends "base.html" %}
-{% block title %}New page — Wiki{% endblock %}
+{% block title %}{{ t('wiki.new_page_wiki', 'New page — Wiki') }}{% endblock %}
 {% block content %}
 {% include "wiki/_layout.html" %}
 
 <div class="bbs-header">
-    <h1><i class="bi bi-plus-square"></i> Create a new wiki page</h1>
+    <h1><i class="bi bi-plus-square"></i> {{ t('ui.heading.create_a_new_wiki_page', 'Create a new wiki page') }}</h1>
 </div>
 
 <form method="post" action="{{ url_for('wiki.new') }}" class="card p-3">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="mb-3">
-        <label class="form-label">Page title</label>
+        <label class="form-label">{{ t('ui.page_title', 'Page title') }}</label>
         <input type="text" name="title" class="form-control" required
                value="{{ title }}" autofocus
-               placeholder="e.g. BinkP setup, Door installation guide…"
+               placeholder="{{ t('wiki.title_example', 'e.g. BinkP setup, Door installation guide…') }}"
                oninput="suggestSlug(this.value)">
     </div>
     <div class="mb-3">
-        <label class="form-label">Slug
-            <small class="text-muted">URL-safe; auto-derived from title</small></label>
+        <label class="form-label">{{ t('ui.slug', 'Slug') }}
+            <small class="text-muted">{{ t('wiki.slug_help', 'URL-safe; auto-derived from title') }}</small></label>
         <div class="input-group">
             <span class="input-group-text">/wiki/</span>
             <input type="text" name="slug" id="slugField" class="form-control"
                    value="{{ slug }}"
-                   placeholder="page-name-here"
+                   placeholder="{{ t('wiki.slug_example', 'page-name-here') }}"
                    pattern="[a-z0-9\-]+">
         </div>
     </div>
     <div class="d-flex gap-2">
-        <button class="btn btn-primary"><i class="bi bi-pencil-square"></i> Continue to editor</button>
-        <a href="{{ url_for('wiki.index') }}" class="btn btn-outline-secondary">Cancel</a>
+        <button class="btn btn-primary"><i class="bi bi-pencil-square"></i> {{ t('wiki.continue_to_editor', 'Continue to editor') }}</button>
+        <a href="{{ url_for('wiki.index') }}" class="btn btn-outline-secondary">{{ t('ui.cancel', 'Cancel') }}</a>
     </div>
 </form>
 

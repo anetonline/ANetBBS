@@ -1,29 +1,29 @@
 {% extends "base.html" %}
-{% block title %}History — {{ page.title }}{% endblock %}
+{% block title %}{{ t('wiki.full_history', 'Full history') }} — {{ page.title }}{% endblock %}
 {% block content %}
 {% include "wiki/_layout.html" %}
 
 <div class="bbs-header">
-    <h1><i class="bi bi-clock-history"></i> History — <a href="{{ url_for('wiki.view', slug=page.slug) }}">{{ page.title }}</a></h1>
-    <p class="text-muted">{{ revs|length }} revision{{ '' if revs|length == 1 else 's' }}</p>
+    <h1><i class="bi bi-clock-history"></i> {{ t('wiki.history', 'History') }} — <a href="{{ url_for('wiki.view', slug=page.slug) }}">{{ page.title }}</a></h1>
+    <p class="text-muted">{% if revs|length == 1 %}{{ t('wiki.revision_one', '1 revision') }}{% else %}{{ t('wiki.revision_many', '{count} revisions', count=revs|length) }}{% endif %}</p>
 </div>
 
 <form id="diffForm" method="get" action="" onsubmit="return doDiff(event)">
     <div class="card">
         <div class="card-header">
             <i class="bi bi-arrow-left-right"></i>
-            Pick two revisions and click Compare to see the diff.
-            <button class="btn btn-sm btn-primary ms-3"><i class="bi bi-arrow-left-right"></i> Compare selected</button>
+            {{ t('wiki.diff.instructions', 'Pick two revisions and click Compare to see the diff.') }}
+            <button class="btn btn-sm btn-primary ms-3"><i class="bi bi-arrow-left-right"></i> {{ t('wiki.compare_selected', 'Compare selected') }}</button>
         </div>
         <table class="table table-sm mb-0">
             <thead>
                 <tr>
                     <th style="width:40px">A</th>
                     <th style="width:40px">B</th>
-                    <th>Rev</th>
-                    <th>When</th>
-                    <th>Who</th>
-                    <th>Edit summary</th>
+                    <th>{{ t('wiki.revision_short', 'Rev') }}</th>
+                    <th>{{ t('ui.when', 'When') }}</th>
+                    <th>{{ t('wiki.author', 'Who') }}</th>
+                    <th>{{ t('wiki.edit_summary', 'Edit summary') }}</th>
                     <th></th>
                 </tr>
             </thead>
@@ -38,15 +38,15 @@
                     <td><small>{{ r.created_at|eastern('%Y-%m-%d %H:%M') }}</small></td>
                     <td>
                         {% if r.author %}<a href="{{ url_for('profile.view_user', username=r.author.username) }}">{{ r.author.username }}</a>
-                        {% else %}<small class="text-muted">{{ r.author_ip or 'anon' }}</small>{% endif %}
+                        {% else %}<small class="text-muted">{{ r.author_ip or t('wiki.anonymous', 'anon') }}</small>{% endif %}
                     </td>
                     <td><small>{{ r.edit_summary or '' }}</small></td>
                     <td>
                     {% if current_user.is_authenticated and not loop.first %}
                     <form method="post" action="{{ url_for('wiki.revert', slug=page.slug, rev_num=r.rev_num) }}" class="d-inline"
-                          onsubmit="return confirm('Revert to revision r{{ r.rev_num }}? A new revision will be written with this content.');">
+                          data-confirm-message="{{ t('wiki.confirm.revert', 'Revert to revision r{revision}? A new revision will be written with this content.', revision=r.rev_num) }}" onsubmit="return confirm(this.dataset.confirmMessage);">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                        <button class="btn btn-sm btn-outline-warning" title="Revert to this revision">
+                        <button class="btn btn-sm btn-outline-warning" title="{{ t('wiki.revert_to_this_revision', 'Revert to this revision') }}">
                             <i class="bi bi-arrow-counterclockwise"></i>
                         </button>
                     </form>
@@ -64,8 +64,8 @@ function doDiff(e) {
     e.preventDefault();
     const a = document.querySelector('input[name="a"]:checked');
     const b = document.querySelector('input[name="b"]:checked');
-    if (!a || !b) { alert('Pick A and B.'); return false; }
-    if (a.value === b.value) { alert('Pick two different revisions.'); return false; }
+    if (!a || !b) { alert({{ t('wiki.diff.pick_both', 'Pick A and B.')|tojson }}); return false; }
+    if (a.value === b.value) { alert({{ t('wiki.diff.pick_different', 'Pick two different revisions.')|tojson }}); return false; }
     location.href = '{{ url_for("wiki.view", slug=page.slug) }}/diff/' + a.value + '/' + b.value;
     return false;
 }
