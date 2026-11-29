@@ -68,6 +68,70 @@ def translate(key, default='', *, _language=None, **values):
     return text
 
 
+def login_notice_translator(session):
+    """Snapshot login labels before waiting on terminal I/O.
+
+    One batched lookup in a short-lived app context preserves SysOp rows
+    without keeping a database session open while the caller reads. English
+    stays query-free; unknown languages/keys use their English source.
+    """
+    import unicodedata
+    from flask import current_app, has_app_context
+
+    language = (getattr(session, 'user', None) or {}).get('language') or 'en'
+    keys = (
+        'terminal.daily.board_many',
+        'terminal.daily.board_one',
+        'terminal.daily.echo_many',
+        'terminal.daily.echo_one',
+        'terminal.daily.enter',
+        'terminal.daily.interbbs_many',
+        'terminal.daily.interbbs_one',
+        'terminal.daily.mail_many',
+        'terminal.daily.mail_one',
+        'terminal.daily.notifications',
+        'terminal.daily.private_many',
+        'terminal.daily.private_one',
+        'terminal.daily.scan_boards',
+        'terminal.daily.scan_echo',
+        'terminal.daily.scan_instant',
+        'terminal.daily.scan_mail',
+        'terminal.daily.scan_private',
+        'terminal.daily.scan_prompt',
+        'terminal.daily.scan_read',
+        'terminal.screen.no_new_messages',
+        'terminal.ui.press_enter_to_continue_ellipsis',
+    )
+    catalogue = dict(DEFAULT_TRANSLATIONS.get(language, {}))
+    if language != 'en':
+        if has_app_context():
+            app = current_app._get_current_object()
+        else:
+            from .bbs_ui import _app
+            app = _app()
+        with app.app_context():
+            catalogue.update(get_translations(language, keys))
+
+    def text(key, source, **values):
+        label = catalogue.get(key, source) if language != 'en' else source
+        try:
+            label = label.format(**values) if values else label
+        except (KeyError, IndexError, ValueError, AttributeError, TypeError):
+            label = source.format(**values)
+        mode = getattr(session, 'term_mode', 'ansi')
+        encoding = (getattr(session, 'encoding', 'utf-8') or 'utf-8').lower()
+        if mode in ('ascii', 'petscii') or encoding in ('cp437', '437', 'ibm437'):
+            # CP437 has Spanish accents, but not typographic punctuation.
+            label = label.translate(str.maketrans({
+                '…': '...', '—': '--', '–': '-', '‘': "'", '’': "'",
+                '“': '"', '”': '"',
+            }))
+        if mode in ('ascii', 'petscii'):
+            label = unicodedata.normalize('NFKD', label).encode('ascii', 'ignore').decode('ascii')
+        return label
+    return text
+
+
 class FormTranslations:
     """WTForms' existing gettext adapter, backed by the same catalogue."""
     _keys = {
@@ -914,6 +978,30 @@ DEFAULT_TRANSLATIONS = {
         'validation.username_characters': 'El nombre de usuario debe empezar por una letra o un número y solo puede contener letras, números, espacios, puntos, apóstrofos, guiones o guiones bajos.',
         'validation.username_length': 'El nombre de usuario debe tener entre 3 y 80 caracteres',
         'validation.username_taken': 'Ese nombre de usuario ya está en uso. Elige otro.',
+
+        # Login message scan and notification summary.
+        'terminal.daily.board_many': 'publicaciones nuevas en tablones',
+        'terminal.daily.board_one': 'publicación nueva en tablones',
+        'terminal.daily.echo_many': 'mensajes nuevos de echomail',
+        'terminal.daily.echo_one': 'mensaje nuevo de echomail',
+        'terminal.daily.enter': 'Intro',
+        'terminal.daily.interbbs_many': 'mensajes instantáneos nuevos entre BBS',
+        'terminal.daily.interbbs_one': 'mensaje instantáneo nuevo entre BBS',
+        'terminal.daily.mail_many': 'mensajes nuevos de correo de Internet',
+        'terminal.daily.mail_one': 'mensaje nuevo de correo de Internet',
+        'terminal.daily.notifications': 'TIENES NOTIFICACIONES NUEVAS',
+        'terminal.daily.private_many': 'mensajes privados nuevos',
+        'terminal.daily.private_one': 'mensaje privado nuevo',
+        'terminal.daily.scan_boards': ' Tablones',
+        'terminal.daily.scan_echo': ' Echomail',
+        'terminal.daily.scan_instant': ' Mensajes instantáneos',
+        'terminal.daily.scan_mail': ' Correo de Internet',
+        'terminal.daily.scan_private': ' Mensajes privados',
+        'terminal.daily.scan_prompt': '¿Buscar mensajes nuevos? [Y/n]:',
+        'terminal.daily.scan_read': '¿Leer ahora? {options}  o pulsa {enter} para continuar: ',
+        'terminal.screen.no_new_messages': 'No hay mensajes nuevos.',
+        'terminal.ui.press_enter_to_continue_ellipsis': 'Pulsa Intro para continuar…',
+
     },
     'de': {
         'file_areas.description_view': 'Beschreibungsansicht:',
