@@ -1,11 +1,27 @@
 # ANetBBS Changelog
 
-Current private test candidate: **`v1.1.79`** (November 2026). This file covers `v1.0.0`
+Current private test candidate: **`v1.1.80`** (November 2026). This file covers `v1.0.0`
 onward, which follows standard semantic versioning — patch releases are
 `v1.0.1`, `v1.0.2`, and so on. The full internal beta build-number
 history (`v1.0a1.1` through `v1.0b2.239`) that got the project to this
 release is preserved in
 [`CHANGELOG-beta.md`](CHANGELOG-beta.md).
+
+## v1.1.80 — documentation organization and navigation fixes
+
+- Organize all 52 shipped documentation guides into subject categories shared
+  by the documentation index and page sidebar.
+- Move Synchronet Door Games into Doors & Games and JAM message-base export
+  into Messaging & Networks; add Files & Transfers and Terminals & Clients.
+- Place installation guides, customization tools, web features and development
+  references alongside their related guides while preserving existing URLs.
+- Keep site-navigation dropdowns above sticky documentation panels on both
+  the documentation index and individual guide pages.
+- Add category-coverage checks so new shipped guides receive a named category;
+  preserve the Other fallback for local or custom documentation.
+
+Validation: 9 targeted documentation-category and public-access tests passed.
+Full-suite and browser validation remain separate checks.
 
 ## v1.1.79 — terminal presentation and localized account emails
 
