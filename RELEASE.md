@@ -1,3 +1,21 @@
+# ANetBBS v1.1.79 — terminal presentation and localized account emails
+
+- Replace the login notification box with a borderless ANSI layout using
+  a compact red/blue block accent, a white heading and aligned cyan counts.
+- Add thousands separators to unread counts. ASCII and PETSCII sessions
+  receive a plain heading without the block accent.
+- Preserve message scanning, unread counts, notification safety filtering,
+  Enter-to-continue behavior and the existing reader shortcuts.
+- Localize verification and password-reset emails using the recipient's
+  saved language, including background sends (PR #44, contributed by komete4).
+- Add Spanish account-email translations, preserve English fallback and
+  SysOp overrides, and escape translated text and links in HTML emails.
+
+Validation: 38 targeted account-email, notification and message-scan tests
+passed on the combined changes. Full-suite validation remains a separate CI run.
+
+---
+
 # ANetBBS v1.1.78 — federation setup and file-description views
 
 - Fix installer persistence of the public hostname as BBS_DOMAIN (#43),

@@ -1,11 +1,27 @@
 # ANetBBS Changelog
 
-Current private test candidate: **`v1.1.78`** (November 2026). This file covers `v1.0.0`
+Current private test candidate: **`v1.1.79`** (November 2026). This file covers `v1.0.0`
 onward, which follows standard semantic versioning — patch releases are
 `v1.0.1`, `v1.0.2`, and so on. The full internal beta build-number
 history (`v1.0a1.1` through `v1.0b2.239`) that got the project to this
 release is preserved in
 [`CHANGELOG-beta.md`](CHANGELOG-beta.md).
+
+## v1.1.79 — terminal presentation and localized account emails
+
+- Replace the login notification box with a borderless ANSI layout using
+  a compact red/blue block accent, a white heading and aligned cyan counts.
+- Add thousands separators to unread counts. ASCII and PETSCII sessions
+  receive a plain heading without the block accent.
+- Preserve message scanning, unread counts, notification safety filtering,
+  Enter-to-continue behavior and the existing reader shortcuts.
+- Localize verification and password-reset emails using the recipient's
+  saved language, including background sends (PR #44, contributed by komete4).
+- Add Spanish account-email translations, preserve English fallback and
+  SysOp overrides, and escape translated text and links in HTML emails.
+
+Validation: 38 targeted account-email, notification and message-scan tests
+passed on the combined changes. Full-suite validation remains a separate CI run.
 
 ## v1.1.78 — federation setup and file-description views
 
