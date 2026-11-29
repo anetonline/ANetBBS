@@ -150,7 +150,7 @@ class WebEchomailActivityLoggingTests(unittest.TestCase):
             self.assertIn('Brand New Composed Subject', activity.details)
 
     def test_compose_reply_logs_echomail_reply(self):
-        from anetbbs.models import UserActivity
+        from anetbbs.models import UserActivity, EchomailMessage
         client = self._client()
         resp = client.post(
             f'/echomail/{self.area_id}/reply/{self.seed_msg_id}', data={
@@ -171,6 +171,49 @@ class WebEchomailActivityLoggingTests(unittest.TestCase):
                 'echomail_reply UserActivity row, not echomail_post')
             self.assertEqual(activity.caller_log_id, self.caller_log_id)
             self.assertIn('Re: Seed Subject', activity.details)
+            reply = (EchomailMessage.query
+                     .filter_by(subject='Re: Seed Subject')
+                     .order_by(EchomailMessage.id.desc()).first())
+            parent = EchomailMessage.query.get(self.seed_msg_id)
+            self.assertIsNotNone(reply)
+            self.assertEqual(reply.reply_id, parent.msg_id)
+            self.assertRegex(reply.msg_id, r'^1:1/1 [0-9a-f]{16}$')
+
+    def test_compose_uses_the_selected_area_network(self):
+        from anetbbs.models import db, EchoArea, EchomailNetwork, EchomailMessage
+
+        with self.app.app_context():
+            target_network = EchomailNetwork(
+                name='Issue47TargetNet', network_type='binkp',
+                is_active=True, our_address='2:222/9')
+            db.session.add(target_network)
+            db.session.flush()
+            target_area = EchoArea(
+                network_id=target_network.id, tag='ISSUE47',
+                name='Issue 47 Target Area', is_active=True,
+                is_subscribed=True, is_sysop_only=False,
+                min_access_level=0)
+            db.session.add(target_area)
+            db.session.commit()
+            target_area_id = target_area.id
+            target_network_id = target_network.id
+
+        client = self._client()
+        resp = client.post(f'/echomail/{self.area_id}/compose', data={
+            'area_id': str(target_area_id),
+            'to_name': 'All',
+            'subject': 'Issue 47 selected network',
+            'body': 'Testing the selected destination network.',
+        }, follow_redirects=True)
+        self.assertEqual(resp.status_code, 200)
+
+        with self.app.app_context():
+            msg = EchomailMessage.query.filter_by(
+                subject='Issue 47 selected network').first()
+            self.assertIsNotNone(msg)
+            self.assertEqual(msg.area_id, target_area_id)
+            self.assertEqual(msg.network_id, target_network_id)
+            self.assertRegex(msg.msg_id, r'^2:222/9 [0-9a-f]{16}$')
 
     def test_delete_message_logs_echomail_delete(self):
         from anetbbs.models import db, EchomailMessage, UserActivity

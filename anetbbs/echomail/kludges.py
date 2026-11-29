@@ -28,6 +28,7 @@ This module:
 """
 import json
 import re
+import secrets
 
 SOH = '\x01'
 
@@ -169,12 +170,11 @@ def find_kludge(kludges, name):
 
 
 def make_msgid(our_address, serial_hex=None):
-    """Generate an MSGID kludge value (FTS-0009).
+    """Generate an MSGID value with a unique hexadecimal serial.
 
-    `serial_hex` should be a unique-per-system hex serial — typically the
-    epoch seconds in hex, optionally padded. If omitted we use the current
-    timestamp."""
-    import time
+    If no serial is supplied, use a random 64-bit value so messages created
+    or packetized in the same second cannot collide.
+    """
     if serial_hex is None:
-        serial_hex = format(int(time.time()), '08x')
+        serial_hex = secrets.token_hex(8)
     return f'{our_address} {serial_hex}'
