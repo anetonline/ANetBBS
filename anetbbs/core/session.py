@@ -3637,31 +3637,33 @@ class BBSSession:
             if not (pm_n or im_n or mail_n or board_n or echo_n or unread_notifs):
                 return None
 
+            # A compact ANSI accent, not a fixed-width box: no right edge
+            # to drift or wrap. Plain-text terminals keep a clean heading.
+            accent = ('\x1b[1;31m\u2593\x1b[1;34m\u2592\u2591  '
+                      if getattr(self, 'term_mode', 'ansi') not in ('ascii', 'petscii')
+                      else '')
             await self.write(
-                '\r\n\x1b[1;33m'
-                '+============================================+\r\n'
-                '|         YOU HAVE NEW NOTIFICATIONS          |\r\n'
-                '+============================================+'
-                '\x1b[0m\r\n')
+                '\r\n  ' + accent + '\x1b[1;37mYOU HAVE NEW NOTIFICATIONS'
+                '\x1b[0m\r\n\r\n')
             if pm_n:
                 await self.write(
-                    f'  \x1b[1;36m{pm_n}\x1b[0m new Private Message'
+                    f'  \x1b[1;36m{pm_n:>8,}\x1b[0;37m  new Private Message'
                     + ('s' if pm_n != 1 else '') + '\r\n')
             if im_n:
                 await self.write(
-                    f'  \x1b[1;36m{im_n}\x1b[0m new InterBBS IM'
+                    f'  \x1b[1;36m{im_n:>8,}\x1b[0;37m  new InterBBS IM'
                     + ('s' if im_n != 1 else '') + '\r\n')
             if mail_n:
                 await self.write(
-                    f'  \x1b[1;36m{mail_n}\x1b[0m new Internet Mail message'
+                    f'  \x1b[1;36m{mail_n:>8,}\x1b[0;37m  new Internet Mail message'
                     + ('s' if mail_n != 1 else '') + '\r\n')
             if board_n:
                 await self.write(
-                    f'  \x1b[1;36m{board_n}\x1b[0m new message-board post'
+                    f'  \x1b[1;36m{board_n:>8,}\x1b[0;37m  new message-board post'
                     + ('s' if board_n != 1 else '') + '\r\n')
             if echo_n:
                 await self.write(
-                    f'  \x1b[1;36m{echo_n}\x1b[0m new echomail message'
+                    f'  \x1b[1;36m{echo_n:>8,}\x1b[0;37m  new echomail message'
                     + ('s' if echo_n != 1 else '') + '\r\n')
             # Each Notification's own title/body already carries the
             # "who, and in what area/context" detail (see notify() call
