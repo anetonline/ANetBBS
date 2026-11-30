@@ -3541,6 +3541,9 @@ class BBSSession:
         follow-up (see _maybe_scan_new_messages()) use the return value
         to know what's actually worth offering.
         """
+        from ..features.i18n import login_notice_translator
+        text = login_notice_translator(self)
+
         try:
             uid = self.user.get('id') if isinstance(self.user, dict) else None
             if not uid:
@@ -3637,34 +3640,40 @@ class BBSSession:
             if not (pm_n or im_n or mail_n or board_n or echo_n or unread_notifs):
                 return None
 
+            heading = text('terminal.daily.notifications', 'YOU HAVE NEW NOTIFICATIONS')
             # A compact ANSI accent, not a fixed-width box: no right edge
             # to drift or wrap. Plain-text terminals keep a clean heading.
             accent = ('\x1b[1;31m\u2593\x1b[1;34m\u2592\u2591  '
                       if getattr(self, 'term_mode', 'ansi') not in ('ascii', 'petscii')
                       else '')
             await self.write(
-                '\r\n  ' + accent + '\x1b[1;37mYOU HAVE NEW NOTIFICATIONS'
+                '\r\n  ' + accent + f'\x1b[1;37m{heading}'
                 '\x1b[0m\r\n\r\n')
             if pm_n:
-                await self.write(
-                    f'  \x1b[1;36m{pm_n:>8,}\x1b[0;37m  new Private Message'
-                    + ('s' if pm_n != 1 else '') + '\r\n')
+                label = (text('terminal.daily.private_one', 'new Private Message')
+                         if pm_n == 1 else
+                         text('terminal.daily.private_many', 'new Private Messages'))
+                await self.write(f'  \x1b[1;36m{pm_n:>8,}\x1b[0;37m  {label}\r\n')
             if im_n:
-                await self.write(
-                    f'  \x1b[1;36m{im_n:>8,}\x1b[0;37m  new InterBBS IM'
-                    + ('s' if im_n != 1 else '') + '\r\n')
+                label = (text('terminal.daily.interbbs_one', 'new InterBBS IM')
+                         if im_n == 1 else
+                         text('terminal.daily.interbbs_many', 'new InterBBS IMs'))
+                await self.write(f'  \x1b[1;36m{im_n:>8,}\x1b[0;37m  {label}\r\n')
             if mail_n:
-                await self.write(
-                    f'  \x1b[1;36m{mail_n:>8,}\x1b[0;37m  new Internet Mail message'
-                    + ('s' if mail_n != 1 else '') + '\r\n')
+                label = (text('terminal.daily.mail_one', 'new Internet Mail message')
+                         if mail_n == 1 else
+                         text('terminal.daily.mail_many', 'new Internet Mail messages'))
+                await self.write(f'  \x1b[1;36m{mail_n:>8,}\x1b[0;37m  {label}\r\n')
             if board_n:
-                await self.write(
-                    f'  \x1b[1;36m{board_n:>8,}\x1b[0;37m  new message-board post'
-                    + ('s' if board_n != 1 else '') + '\r\n')
+                label = (text('terminal.daily.board_one', 'new message-board post')
+                         if board_n == 1 else
+                         text('terminal.daily.board_many', 'new message-board posts'))
+                await self.write(f'  \x1b[1;36m{board_n:>8,}\x1b[0;37m  {label}\r\n')
             if echo_n:
-                await self.write(
-                    f'  \x1b[1;36m{echo_n:>8,}\x1b[0;37m  new echomail message'
-                    + ('s' if echo_n != 1 else '') + '\r\n')
+                label = (text('terminal.daily.echo_one', 'new echomail message')
+                         if echo_n == 1 else
+                         text('terminal.daily.echo_many', 'new echomail messages'))
+                await self.write(f'  \x1b[1;36m{echo_n:>8,}\x1b[0;37m  {label}\r\n')
             # Each Notification's own title/body already carries the
             # "who, and in what area/context" detail (see notify() call
             # sites -- e.g. anetbbs/echomail/notify_reply.py's "Jane
@@ -3691,7 +3700,8 @@ class BBSSession:
                 if n['body']:
                     line += f' \x1b[36m({strip_untrusted_escapes(n["body"])})\x1b[0m'
                 await self.write(line + '\r\n')
-            await self.write('\r\n\x1b[1mPress ENTER to continue...\x1b[0m')
+            continue_label = text('terminal.ui.press_enter_to_continue_ellipsis', 'Press ENTER to continue...')
+            await self.write(f'\r\n\x1b[1m{continue_label}\x1b[0m')
             try:
                 await self.read_line('')
             except Exception:
@@ -3718,6 +3728,9 @@ class BBSSession:
         (features/petscii_ui.py) that these ANSI-native reader methods
         aren't built for, so PETSCII sessions just get the summary itself.
         """
+        from ..features.i18n import login_notice_translator
+        text = login_notice_translator(self)
+
         try:
             pref = None
             if isinstance(self.user, dict):
@@ -3726,8 +3739,8 @@ class BBSSession:
             if pref == 'off':
                 return
             if pref == 'ask':
-                resp = (await self.read_line(
-                    '\r\n\x1b[1;33mScan for new messages? [Y/n]:\x1b[0m ') or '')
+                scan_prompt = text('terminal.daily.scan_prompt', 'Scan for new messages? [Y/n]:')
+                resp = (await self.read_line(f'\r\n\x1b[1;33m{scan_prompt}\x1b[0m ') or '')
                 if resp.strip().lower() == 'n':
                     return
 
@@ -3745,12 +3758,14 @@ class BBSSession:
                 # these ANSI-native reader follow-ups, same reasoning
                 # as the has_board/has_echo shortcut below), but even
                 # PETSCII gets the one-line "no new messages" text.
+                no_messages = text('terminal.screen.no_new_messages', 'No new messages.')
                 if self.term_mode != 'petscii':
+                    continue_label = text('terminal.ui.press_enter_to_continue_ellipsis', 'Press ENTER to continue...')
                     await self.read_line(
-                        '\r\n\x1b[1;32mNo new messages.\x1b[0m\r\n'
-                        '\x1b[1mPress ENTER to continue...\x1b[0m')
+                        f'\r\n\x1b[1;32m{no_messages}\x1b[0m\r\n'
+                        f'\x1b[1m{continue_label}\x1b[0m')
                 else:
-                    await self.write('\r\nNo new messages.\r\n')
+                    await self.write(f'\r\n{no_messages}\r\n')
                 return
             if self.term_mode == 'petscii':
                 return
@@ -3762,21 +3777,22 @@ class BBSSession:
 
             opts = []
             if pm_n:
-                opts.append(('P', 'rivate Messages'))
+                opts.append(('P', text('terminal.daily.scan_private', 'rivate Messages')))
             if im_n:
-                opts.append(('I', 'nstant Messages'))
+                opts.append(('I', text('terminal.daily.scan_instant', 'nstant Messages')))
             if mail_n:
-                opts.append(('M', 'ail'))
+                opts.append(('M', text('terminal.daily.scan_mail', 'ail')))
             if has_board:
-                opts.append(('B', 'oards'))
+                opts.append(('B', text('terminal.daily.scan_boards', 'oards')))
             if has_echo:
-                opts.append(('E', 'chomail'))
+                opts.append(('E', text('terminal.daily.scan_echo', 'chomail')))
             if not opts:
                 return
             label = '  '.join(f'\x1b[1;36m[{k}]\x1b[0m{rest}' for k, rest in opts)
-            resp = (await self.read_line(
-                f'\r\n\x1b[1mRead now? {label}  or \x1b[1;36m[Enter]\x1b[0m to continue: '
-            ) or '').strip().upper()
+            prompt = text('terminal.daily.scan_read',
+                'Read now? {options}  or {enter} to continue: ',
+                options=label, enter='\x1b[1;36m[' + text('terminal.daily.enter', 'Enter') + ']\x1b[0m')
+            resp = (await self.read_line(f'\r\n\x1b[1m{prompt}') or '').strip().upper()
             if not resp:
                 return
             from ..features.bbs_ui import BBSMenuUI

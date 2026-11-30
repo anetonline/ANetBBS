@@ -490,6 +490,22 @@ socket and the browser, and handle reconnect.
 
 ---
 
+## Login notification localization
+
+The login message scan and summary use `login_notice_translator(session)`
+to snapshot their catalogue in one batched query before waiting on terminal
+input. The short-lived application context releases its own database session;
+English performs no lookup. Existing SysOp translations override bundled
+Spanish entries, missing languages/keys retain English, and malformed named
+placeholders fall back to the source prompt.
+
+Keep P/I/M/B/E dispatch keys independent of translated labels. The existing
+borderless ANSI accent, count formatting, input pauses and PETSCII shortcut
+restrictions remain unchanged. Stock labels preserve accents in UTF-8 and
+CP437; typographic punctuation falls back on CP437, while ASCII/PETSCII labels
+also omit accents. Notification titles and bodies remain original content
+and continue through the existing terminal escape sanitizer.
+
 ## Themes
 
 Themes are rows in the `themes` table with CSS variable values. The
