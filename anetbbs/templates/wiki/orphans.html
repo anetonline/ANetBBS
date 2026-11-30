@@ -1,13 +1,11 @@
 {% extends "base.html" %}
-{% block title %}Orphan pages — Wiki{% endblock %}
+{% block title %}{{ t('wiki.orphan_pages_wiki', 'Orphan pages — Wiki') }}{% endblock %}
 {% block content %}
 {% include "wiki/_layout.html" %}
 
 <div class="bbs-header">
-    <h1><i class="bi bi-snow"></i> Orphan pages</h1>
-    <p class="text-muted">Pages that no other page links to. They might still
-       be in the navigation or directly bookmarked, but if not, consider
-       linking them from the relevant section.</p>
+    <h1><i class="bi bi-snow"></i> {{ t('ui.heading.orphan_pages', 'Orphan pages') }}</h1>
+    <p class="text-muted">{{ t('wiki.orphans_description', 'Pages that no other page links to. They might still be in the navigation or directly bookmarked, but if not, consider linking them from the relevant section.') }}</p>
 </div>
 
 {% if orphans %}
@@ -21,7 +19,7 @@
 </ul>
 {% else %}
 <div class="alert alert-success">
-    <i class="bi bi-check-circle"></i> No orphan pages.
+    <i class="bi bi-check-circle"></i> {{ t('wiki.no_orphan_pages_sentence', 'No orphan pages.') }}
 </div>
 {% endif %}
 {% endblock %}
