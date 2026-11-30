@@ -1,11 +1,25 @@
 # ANetBBS Changelog
 
-Current private test candidate: **`v1.1.80`** (November 2026). This file covers `v1.0.0`
+Current private test candidate: **`v1.1.81`** (November 2026). This file covers `v1.0.0`
 onward, which follows standard semantic versioning — patch releases are
 `v1.0.1`, `v1.0.2`, and so on. The full internal beta build-number
 history (`v1.0a1.1` through `v1.0b2.239`) that got the project to this
 release is preserved in
 [`CHANGELOG-beta.md`](CHANGELOG-beta.md).
+
+# ANetBBS v1.1.81 — localization and echomail reliability
+
+- Localize wiki pages, forms and feedback in Spanish, with safe translation
+  handling, English fallback and SysOp overrides.
+- Localize native login notices and scan prompts while preserving shortcuts
+  and ANSI, CP437, ASCII and PETSCII behavior.
+- Prevent same-second echomail MSGID collisions, persist IDs when web messages
+  are composed, and link replies to their parent MSGIDs.
+- Use the selected area's network when composing across echomail networks.
+
+Validation: 191 combined wiki and terminal-localization tests passed; the
+focused issue #47 fix tests also passed (7 tests). Test totals overlap.
+Full-suite validation remains a separate CI run.
 
 ## v1.1.80 — documentation organization and navigation fixes
 
