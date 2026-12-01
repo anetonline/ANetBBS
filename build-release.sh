@@ -76,11 +76,14 @@ FILE_LIST="$WORKDIR/files.txt"
 # with every stock install, same as PETSCII's own always-present
 # support. Keep this list in sync with build_enhanced_client_addon.sh's
 # own FILES array if that one changes.
+# Lightbar Door Menus is also a separate optional renderer package.
+# Its core hooks/docs ship; installed files live under persistent DATA_DIR.
 git -C "$SCRIPT_DIR" ls-tree -r --name-only HEAD \
   | grep -v '^build-release\.sh$' \
   | grep -v '^anetbbs/core/enhanced_server\.py$' \
   | grep -v '^anetbbs/features/enhanced_protocol\.py$' \
   | grep -v '^anetbbs/enhanced_client/' \
+  | grep -v '^anetbbs/addons/lightbar_doors/' \
   | grep -v '^anetbbs/static/fonts/Flexi_IBM_VGA_False\.' \
   > "$FILE_LIST"
 

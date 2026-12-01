@@ -101,6 +101,14 @@ jobs:
           path: .ci-workflow-tree
           sparse-checkout: tests
 
+      - name: Test optional Lightbar Door Menus separately
+        if: hashFiles('anetbbs/features/door_menu_addon.py') != ''
+        run: |
+          docker run --rm -e FLASK_ENV=testing \
+            -v "$PWD/anetbbs/addons/lightbar_doors:/app/anetbbs/addons/lightbar_doors:ro" \
+            anetbbs:ci \
+            python -m pytest tests/test_lightbar_doors_renderer.py -x -vv -o faulthandler_timeout=120
+
       - name: Run test suite inside the built image
         # Batched, not a single `pytest tests/` invocation. Real CI
         # failure found live (2026-08-28, run 33169124736): the whole

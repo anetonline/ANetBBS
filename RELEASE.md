@@ -1,3 +1,33 @@
+# ANetBBS v1.1.84 — optional Lightbar Door Menus
+
+- Add Lightbar Door Menus to Admin → Add-ons, with an off-by-default
+  switch that takes effect on the next Games visit without a restart.
+- Route the Game Center and door/category lists to the installed add-on
+  when enabled, bypassing text-menu artwork while preserving stock menus
+  when disabled or unavailable.
+- Add native PETSCII cursor/function-key handling for the shared picker
+  input API; retain PETSCII's existing Number Guessing-only availability.
+- Keep optional renderer files outside the stock release and Docker image.
+  Installed packages and settings live under shared DATA_DIR and survive
+  core upgrades.
+- Document installation, controls, terminal sizes, menu precedence and
+  packaging in the new Lightbar Door Menus guide, Add-ons and Games guides.
+
+The optional renderer is published separately as
+ANetBBS-LightbarDoors-addon-v1.0.0.tar.gz on the addons release. It supports
+ANSI, wide ANSI, ASCII, the Enhanced Client and native PETSCII menus.
+Rows use columns minus one (79/80, 131/132, 39/40) with height-aware lists,
+category submenus and remembered selection. Existing launchers and
+catalog permissions/order are reused. No database migration is needed.
+
+Validation: 188 targeted regression tests and 32 subtests passed; the final
+renderer/integration check passed all 68 tests. The extracted stock release
+passed 27 checks with the optional renderer correctly skipped, and installed
+add-on smoke checks passed in all five terminal modes. Full-suite CI and
+live-terminal checks remain separate.
+
+---
+
 # ANetBBS v1.1.83 — background scan logging and CI reliability
 
 - Report background file-listing failures on the owning Eventlet thread,

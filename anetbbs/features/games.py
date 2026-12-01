@@ -25,6 +25,9 @@ class GameManager:
         to this live GameManager instance as data/mods/core/chat_menu.py.
         See core/mods_override.py and docs/35-mods-directory.md.
         """
+        from .door_menu_addon import try_show
+        if await try_show('center', self.session, self):
+            return
         from ..core.mods_override import call_core_override
         await call_core_override(
             'game_center', 'show_game_center_menu', self._stock_show_menu,
@@ -138,6 +141,12 @@ class GameManager:
                 _combined.append((g['sort_order'], 'game', g))
         _combined.sort(key=lambda t: t[0])
         top_level_order = [(kind, payload) for (_, kind, payload) in _combined]
+
+        from .door_menu_addon import try_show
+        if await try_show('doors', self.session, self, {
+                'games': game_list, 'names': cat_names,
+                'order': top_level_order, 'numbers': cat_sort_order}):
+            return
 
         if not game_list:
             await self.session.write("\r\n\r\nNo door games are configured yet.\r\n"

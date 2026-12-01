@@ -463,6 +463,12 @@ class Config:
     # add-on still needs ENHANCED_ENABLED=true and a restart to do
     # anything), so there's no downside to every stock install's
     # button working out of the box the same way the font pack's does.
+    # Optional renderer; enabled separately via Admin -> Add-ons.
+    LIGHTBAR_DOORS_ADDON_URL = os.environ.get(
+        'LIGHTBAR_DOORS_ADDON_URL',
+        'https://github.com/anetonline/ANetBBS/releases/download/addons/'
+        'ANetBBS-LightbarDoors-addon-v1.0.0.tar.gz')
+
     ENHANCED_CLIENT_ADDON_URL = os.environ.get(
         'ENHANCED_CLIENT_ADDON_URL',
         'https://github.com/anetonline/ANetBBS/releases/download/addons/'

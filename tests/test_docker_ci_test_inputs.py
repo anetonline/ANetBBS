@@ -91,6 +91,12 @@ def _tracked_files():
 # Files that are deliberately absent from the image, read only by tests that
 # cover the bare-metal bundle and skip cleanly when the file is missing.
 INTENTIONALLY_ABSENT = {
+    # Optional renderer is exercised in its own read-only mounted CI
+    # step; the stock-image pass intentionally has no installed add-on.
+    # Integration tests also mention these as synthetic archive paths.
+    'anetbbs/addons/lightbar_doors/__init__.py': 'optional renderer; separate mounted CI test step',
+    'anetbbs/addons/lightbar_doors/renderer.py': 'optional renderer; separate mounted CI test step',
+    'anetbbs/addons/lightbar_doors/README.txt': 'optional renderer package manifest; skipped with absent module',
     'vendor/games/anetdraw/anetdraw-x64': 'bare-metal bundled door binary; '
         'test_anetdraw_bundled_door_seed skipUnless it is present',
     'vendor/games/anetdraw/anetdraw-arm64': 'bare-metal bundled door binary; '
@@ -169,3 +175,15 @@ class DockerCiTestInputs(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_optional_lightbar_renderer_has_separate_read_only_ci_coverage():
+    if yaml is None:
+        return
+    with open(WORKFLOW) as fh:
+        workflow=yaml.safe_load(fh)
+    steps=workflow['jobs']['build-and-test']['steps']
+    step=next(s for s in steps if s.get('name')=='Test optional Lightbar Door Menus separately')
+    assert '"$PWD/anetbbs/addons/lightbar_doors:/app/anetbbs/addons/lightbar_doors:ro"' in step['run']
+    assert 'tests/test_lightbar_doors_renderer.py' in step['run']
+    assert _ignored('anetbbs/addons/lightbar_doors/renderer.py', _ignore_patterns())

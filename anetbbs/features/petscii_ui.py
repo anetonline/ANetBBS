@@ -1391,6 +1391,10 @@ async def _profile_edit_mail(session):
 async def _games_menu(session):
     """Only Number Guessing -- see module docstring for why door games
     and other doors aren't offered here."""
+    from .door_menu_addon import try_show
+    from .games import GameManager
+    if await try_show('center', session, GameManager(session)):
+        return
     while True:
         await _header(session, 'Games')
         await session.write('  1. Number Guessing\r\n  Q. Back\r\n')

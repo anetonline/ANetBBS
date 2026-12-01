@@ -385,6 +385,10 @@ async def _act_games(ui, args):
     if f and f.no_games:
         return await _suspended(ui.session, 'games')
     await ui.session.write(_CLR)
+    from .door_menu_addon import available
+    if available():
+        await ui.session.games.show_menu()
+        return None
     return await _picker_goto_or_stock('game_center', 'game_center', ui.session.games.show_menu)
 
 
@@ -953,6 +957,23 @@ async def run_menu(session, start='main'):
             await check_new_notifications(session)
         except Exception:
             pass
+
+        from .door_menu_addon import available as lightbar_available
+        if current == 'game_center' and lightbar_available():
+            from anetbbs.models import User as _LightbarUser, db as _lightbar_db
+            with _app().app_context():
+                live_user = _lightbar_db.session.get(_LightbarUser, session.user.get('id'))
+                if live_user is not None:
+                    session.user['access_level'] = live_user.access_level
+                    session.user['is_admin'] = bool(live_user.is_admin)
+                target = BbsMenu.query.filter_by(name=current).first()
+                allowed = target is None or target.min_access <= _user_access_level(session.user)
+            if allowed:
+                await session.games.show_menu()
+            else:
+                await session.write('\r\nAccess denied.\r\n')
+            current = 'main'
+            continue
 
         with _app().app_context():
             # Real gap found in a security/performance audit: `access`

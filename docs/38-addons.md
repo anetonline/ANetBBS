@@ -1,7 +1,7 @@
 # Add-ons (Admin → Add-ons)
 
 One admin page for the optional, not-in-the-stock-release pieces --
-currently the [Enhanced Client](37-enhanced-client.md) and the
+including [Lightbar Door Menus](41-lightbar-door-menus.md), the [Enhanced Client](37-enhanced-client.md) and the
 [TheDraw font pack](36-ansi-editor.md#thedraw-tdf-font-picker) -- each
 fetched from a GitHub Release asset URL you configure, with a single
 **Download & Install** button per item instead of a manual scp +
@@ -11,6 +11,19 @@ Nothing here is fetched automatically or on a schedule. The page just
 shows, for each add-on: whether it's already installed, whether a
 Release URL is configured for it, and (if configured) a button that
 downloads and extracts it on click.
+
+## Lightbar Door Menus
+
+[Lightbar Door Menus](41-lightbar-door-menus.md) adds scrollable game
+menus and category submenus across the supported terminal modes. Install
+it, then enable **Use Lightbar Door Menus** on its card. The switch is
+off by default, takes effect on the next Games visit and needs no restart.
+When on, it bypasses game-menu artwork; off restores the normal menus.
+
+The optional renderer is stored under `DATA_DIR/addons/lightbar_doors/`,
+shared by the web and terminal services and preserved across core updates.
+`LIGHTBAR_DOORS_ADDON_URL` selects the package and
+`LIGHTBAR_DOORS_ADDON_SHA256` is its optional integrity pin.
 
 ## Enhanced Client
 
@@ -45,7 +58,8 @@ scans `TDF_FONTS_DIR` fresh on every request.
 ## Download integrity
 
 Each add-on's URL setting has a matching optional SHA-256 pin:
-`ENHANCED_CLIENT_ADDON_SHA256` and `TDF_FONTS_PACK_SHA256`. Set it
+`ENHANCED_CLIENT_ADDON_SHA256`, `LIGHTBAR_DOORS_ADDON_SHA256`, and
+`TDF_FONTS_PACK_SHA256`. Set it
 (64 hex characters) in `.env` and restart the web service; the download
 is then refused unless it matches exactly. Without a pin, the URL must be
 https. Plain http is accepted only when a pin is set, or when the host

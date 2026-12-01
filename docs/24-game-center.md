@@ -1,5 +1,11 @@
 # Game Center — built-in web games catalog
 
+Optional menu presentation: [Lightbar Door Menus](41-lightbar-door-menus.md)
+provides scrolling lists and category submenus. Install it from Admin →
+Add-ons and enable its toggle to bypass game-menu artwork; disable it
+to restore the normal menus. Door configuration and launching are shared.
+
+
 This is the player-facing catalog of every `builtin_web` game
 registered in `anetbbs/games/web_games.py` (the `WEB_GAMES` list),
 served from `/games/`. For the door-game *types* (DOS, Synchronet,

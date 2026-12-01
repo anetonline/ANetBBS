@@ -1049,6 +1049,17 @@ class BBSSession:
                 # Telnet-consumed, not a disconnect -- see read_key()'s
                 # identical check for the full reasoning.
                 continue
+            if getattr(self, 'term_mode', 'ansi') == 'petscii':
+                # Real Commodore cursor/function bytes, not ANSI CSI.
+                native_keys = {0x91: 'UP', 0x11: 'DOWN', 0x9D: 'LEFT',
+                               0x1D: 'RIGHT', 0x13: 'HOME', 0x14: 'LEFT',
+                               0x85: 'PGUP', 0x86: 'PGDN',
+                               0x87: 'HOME', 0x88: 'END'}
+                if ch[0] in native_keys:
+                    return native_keys[ch[0]]
+                if ch[0] >= 32 and ch != b'\x1b':
+                    from ..features.petscii_codec import decode
+                    return decode(ch).upper()
             if ch == b'\r':
                 return 'ENTER'
             if ch == b'\n':

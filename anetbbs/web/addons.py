@@ -23,10 +23,11 @@ anetbbs/web/admin.py already shows for other restart-requiring
 settings changes, never a triggered restart.
 """
 import os
+import importlib
 import tarfile
 import zipfile
 
-from flask import Blueprint, current_app, jsonify, render_template
+from flask import Blueprint, current_app, jsonify, render_template, request
 from flask_login import login_required
 
 from .access_control import require_admin_or_403
@@ -63,10 +64,31 @@ def _tdf_fonts_installed(app):
     return bool(fonts_dir and tdf_fonts.scan_fonts(fonts_dir))
 
 
+def _lightbar_doors_installed(app):
+    from ..features.door_menu_addon import installed
+    return installed(app.config)
+
+
 # Fixed, in-code registry -- these are deploy-time options (which
 # GitHub Release a sysop pointed each URL config key at), not database
 # rows, same spirit as TDF_FONTS_PACK_URL itself being a config var.
 ADDONS = [
+    {
+        'id': 'lightbar_doors',
+        'name': 'Lightbar Door Menus',
+        'description': ('Scrollable game and door menus with category submenus, '
+                        'keyboard navigation and layouts that fit your terminal. '
+                        'When enabled, replaces game-menu artwork.'),
+        'url_config_key': 'LIGHTBAR_DOORS_ADDON_URL',
+        'archive_format': 'tar.gz',
+        'extract_mode': 'addon_data',
+        'archive_prefix': 'anetbbs/addons/lightbar_doors/',
+        'data_subdir': 'addons/lightbar_doors',
+        'allowed_prefixes': ('__init__.py', 'renderer.py', 'README.txt'),
+        'needs_restart': None,
+        'installed_check': _lightbar_doors_installed,
+        'toggleable': True,
+    },
     {
         'id': 'enhanced_client',
         'name': 'Enhanced Client',
@@ -230,8 +252,34 @@ def index():
             'installed': installed,
             'url_config_key': entry['url_config_key'],
             'needs_restart': entry.get('needs_restart'),
+            'toggleable': entry.get('toggleable', False),
+            'enabled': _lightbar_enabled() if entry.get('toggleable') else False,
         })
     return render_template('admin/addons.html', items=items)
+
+
+def _lightbar_enabled():
+    from ..features.door_menu_addon import enabled
+    return enabled(current_app.config)
+
+
+@addons_bp.route('/lightbar_doors/toggle', methods=['POST'])
+@login_required
+def toggle_lightbar_doors():
+    require_admin_or_403()
+    payload = request.get_json(silent=True) or {}
+    value = payload.get('enabled') if isinstance(payload, dict) else None
+    if not isinstance(value, bool):
+        return jsonify({'error': 'enabled must be true or false'}), 400
+    if value and not _lightbar_doors_installed(current_app):
+        return jsonify({'error': 'Install Lightbar Door Menus before enabling it.'}), 409
+    from ..features.door_menu_addon import set_enabled
+    try:
+        set_enabled(current_app.config, value)
+    except OSError:
+        current_app.logger.exception('Could not save Lightbar Door Menus setting')
+        return jsonify({'error': 'Could not save the menu setting.'}), 500
+    return jsonify({'enabled': value})
 
 
 @addons_bp.route('/<addon_id>/install', methods=['POST'])
@@ -258,7 +306,14 @@ def install_addon(addon_id):
     try:
         entries = list(_iter_archive_entries(tmp_path, entry['archive_format']))
 
-        if entry['extract_mode'] == 'flatten':
+        if entry['extract_mode'] == 'addon_data':
+            prefix = entry['archive_prefix']
+            selected = ((name[len(prefix):], data) for name, data in entries
+                        if name.startswith(prefix))
+            dest = os.path.join(current_app.config['DATA_DIR'], entry['data_subdir'])
+            installed, skipped = _extract_preserve_paths(
+                selected, dest, entry['allowed_prefixes'])
+        elif entry['extract_mode'] == 'flatten':
             dest_dir = current_app.config.get(entry['dest_dir_config_key'], '')
             if not dest_dir:
                 return jsonify({'error': f"{entry['dest_dir_config_key']} is not configured"}), 400
@@ -278,6 +333,7 @@ def install_addon(addon_id):
     if installed == 0:
         return jsonify({'error': 'downloaded archive contained no matching files'}), 500
 
+    importlib.invalidate_caches()
     result = {'installed': installed, 'skipped': skipped}
     if entry.get('needs_restart'):
         result['restart_hint'] = ('Installed. Some changes require a service '

@@ -1,5 +1,11 @@
 # Door games
 
+Optional menu presentation: [Lightbar Door Menus](41-lightbar-door-menus.md)
+provides scrolling lists and category submenus. Install it from Admin →
+Add-ons and enable its toggle to bypass game-menu artwork; disable it
+to restore the normal menus. Door configuration and launching are shared.
+
+
 ANetBBS runs several flavours of "door" — the BBS term for an
 external program a caller can launch from the menu and interact with
 through their terminal:

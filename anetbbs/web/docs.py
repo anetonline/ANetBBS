@@ -143,6 +143,7 @@ DOC_CATEGORIES = [
     ('Doors & Games', 'bi-controller', [
         '05-external-programs', '14-door-games', '15-synchronet-compat',
         '26-synchronet-json-rpc-doors', '24-game-center', '40-mud',
+        '41-lightbar-door-menus',
     ]),
     ('Terminals & Clients', 'bi-terminal', [
         '25-petscii', '37-enhanced-client',

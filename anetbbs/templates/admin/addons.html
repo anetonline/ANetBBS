@@ -55,6 +55,17 @@
               URL (a GitHub Release asset) to enable this.
             </div>
           {% endif %}
+          {% if item.toggleable %}
+          <div class="form-check form-switch mt-3">
+            <input class="form-check-input addon-toggle" type="checkbox"
+                   id="toggle-{{ item.id }}" data-id="{{ item.id }}"
+                   {% if item.enabled and item.installed %}checked{% endif %}
+                   {% if not item.installed %}disabled{% endif %}>
+            <label class="form-check-label" for="toggle-{{ item.id }}">Use Lightbar Door Menus</label>
+          </div>
+          <p class="small text-muted mt-1">Off uses your current menus. Changes apply the next time a caller opens Games; no restart needed.</p>
+          <a class="small" href="{{ url_for('docs.view', slug='41-lightbar-door-menus') }}">Setup and terminal controls</a>
+          {% endif %}
           <div class="addon-result"></div>
         </div>
       </div>
@@ -80,6 +91,31 @@
     }
   }
 
+  document.querySelectorAll('.addon-toggle').forEach(toggle => {
+    toggle.addEventListener('change', async () => {
+      const wanted = toggle.checked;
+      const resultBox = toggle.closest('[data-addon-id]').querySelector('.addon-result');
+      toggle.disabled = true;
+      try {
+        const {ok, json} = await fetchJson('/admin/addons/' + toggle.dataset.id + '/toggle', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({enabled: wanted})
+        });
+        if (!ok) {
+          toggle.checked = !wanted;
+          resultBox.textContent = json.error || 'Could not save the setting.';
+        } else {
+          resultBox.textContent = wanted ? 'Lightbar menus enabled for the next Games visit.' : 'Your usual game menus are restored for the next Games visit.';
+        }
+      } catch (error) {
+        toggle.checked = !wanted;
+        resultBox.textContent = 'Connection failed. Reload to check the saved setting.';
+      } finally {
+        toggle.disabled = false;
+      }
+    });
+  });
+
   document.querySelectorAll('.addon-install-btn').forEach(btn => {
     btn.addEventListener('click', async () => {
       const id = btn.dataset.id;
@@ -102,6 +138,8 @@
       if (j.restart_hint) {
         resultBox.innerHTML += '<div class="addon-restart-hint">' + j.restart_hint + '</div>';
       }
+      const toggle = card.querySelector('.addon-toggle');
+      if (toggle) toggle.disabled = false;
       const statusEl = card.querySelector('.card-header span');
       if (statusEl) {
         statusEl.className = 'addon-status-installed';
