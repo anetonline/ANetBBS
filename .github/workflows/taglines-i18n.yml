@@ -20,7 +20,6 @@ jobs:
     timeout-minutes: 15
     env:
       FLASK_ENV: testing
-      ANETBBS_TEST_RUNTIME_DIR: ${{ runner.temp }}/taglines-runtime
       PYTHONPATH: .
     steps:
       - uses: actions/checkout@v7
@@ -31,6 +30,8 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install -r requirements-dev.txt
       - name: Exercise stock, custom, web and terminal taglines
+        env:
+          ANETBBS_TEST_RUNTIME_DIR: ${{ runner.temp }}/taglines-runtime
         run: >-
           python -m pytest -q --disable-warnings
           tests/test_taglines_i18n.py
