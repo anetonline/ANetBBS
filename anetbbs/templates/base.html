@@ -49,6 +49,10 @@
             --bs-dropdown-link-hover-color: var(--theme-text);
             --bs-dropdown-link-hover-bg: var(--theme-card-bg);
         }
+        /* Command Deck's important link color must not dim the active choice. */
+        #site-language-menu .dropdown-item.active {
+            color: var(--bs-dropdown-link-active-color) !important;
+        }
 
         /* A native language form must not remain inside a themed mobile drawer. */
         #navbarNav.language-native-fallback {

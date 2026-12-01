@@ -135,14 +135,25 @@ def main(out, case):
                                 const s = getComputedStyle(e);
                                 return [s.color, s.backgroundColor, getComputedStyle(e.closest('form')).backgroundColor];
                             }''')
-                            def luminance(color):
-                                channels = [float(v) / 255 for v in re.findall(r'[0-9.]+', color)[:3]]
-                                assert len(channels) == 3, color
+                            def rgba(color):
+                                values = [float(v) for v in re.findall(r'[0-9.]+', color)]
+                                assert len(values) in (3, 4), color
+                                return values[:3], values[3] if len(values) == 4 else 1
+                            def composite(color, background):
+                                channels, alpha = rgba(color)
+                                return [value * alpha + base * (1 - alpha) for value, base in zip(channels, background)]
+                            def luminance(rgb):
+                                channels = [value / 255 for value in rgb]
                                 linear = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4 for v in channels]
                                 return sum(v * weight for v, weight in zip(linear, (.2126, .7152, .0722)))
-                            background = colors[2] if colors[1] == 'rgba(0, 0, 0, 0)' else colors[1]
-                            light, dark = sorted((luminance(colors[0]), luminance(background)), reverse=True)
-                            assert (light + .05) / (dark + .05) >= 4.5, (colors, (light + .05) / (dark + .05))
+                            menu, alpha = rgba(colors[2])
+                            assert alpha == 1, colors
+                            background = composite(colors[1], menu)
+                            foreground = composite(colors[0], background)
+                            light, dark = sorted((luminance(foreground), luminance(background)), reverse=True)
+                            ratio = (light + .05) / (dark + .05)
+                            assert ratio >= 4.5, (colors, ratio)
+                            result['minimum_menu_contrast'] = min(result.get('minimum_menu_contrast', ratio), ratio)
 
                     def change(page, language, mobile):
                         previous = page.url
@@ -340,6 +351,7 @@ if __name__ == '__main__':
             combined = {'all_passed': all(r['all_passed'] for r in results),
                         'platform': results[0]['platform'], 'chromium': results[0]['chromium'],
                         'checks': [check for r in results for check in r['checks']],
-                        'mobile': results[0]['mobile'], 'isolated_scenarios': 3}
+                        'mobile': results[0]['mobile'], 'isolated_scenarios': 3,
+                        'minimum_menu_contrast': min(r['minimum_menu_contrast'] for r in results)}
             (args.out / 'browser-results.json').write_text(json.dumps(combined, ensure_ascii=False, indent=2), encoding='utf-8')
             print(json.dumps(combined, ensure_ascii=False))
