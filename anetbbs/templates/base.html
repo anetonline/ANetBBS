@@ -41,6 +41,26 @@
             border-bottom: 2px solid var(--theme-primary);
         }
 
+        #site-language-menu {
+            --bs-dropdown-bg: var(--theme-bg-dark);
+            --bs-dropdown-border-color: var(--theme-border);
+            --bs-dropdown-color: var(--theme-text);
+            --bs-dropdown-link-color: var(--theme-text);
+            --bs-dropdown-link-hover-color: var(--theme-text);
+            --bs-dropdown-link-hover-bg: var(--theme-card-bg);
+        }
+        /* Command Deck's important link color must not dim the active choice. */
+        #site-language-menu .dropdown-item.active {
+            color: var(--bs-dropdown-link-active-color) !important;
+        }
+
+        /* A native language form must not remain inside a themed mobile drawer. */
+        #navbarNav.language-native-fallback {
+            display: block; position: static; transform: none;
+            width: 100%; max-width: none; height: auto; overflow: visible;
+            padding: 0; border: 0; box-shadow: none;
+        }
+
         /* Real gap found live (Pi3 screenshot across multiple themes):
            Bootstrap's own .bg-dark utility class hardcodes #212529
            with !important -- used on the secondary search bar wrapper
@@ -591,6 +611,26 @@
                             </a>
                         </li>
                     {% endif %}
+                    <li class="nav-item dropdown">
+                        <button id="site-language" class="nav-link dropdown-toggle" type="button"
+                                data-bs-toggle="dropdown" data-bs-display="static" aria-expanded="false" aria-controls="site-language-menu"
+                                aria-label="{{ t("language.label", "Language") }} ({{ current_language | upper }})">
+                            <i class="bi bi-globe2" aria-hidden="true"></i> {{ current_language | upper }}
+                        </button>
+                        <form id="site-language-menu" class="dropdown-menu dropdown-menu-end" aria-labelledby="site-language"
+                              method="post" action="{{ url_for('set_language') }}">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <input type="hidden" name="return_to" value="{{ request.full_path or request.path }}">
+                            {% if current_language not in ('en', 'es') %}
+                            <span class="dropdown-item-text" aria-current="true">{{ current_language }}</span>
+                            {% endif %}
+                            {% for code, label in (('es', 'Español'), ('en', 'English')) %}
+                            <button type="submit" name="language" value="{{ code }}" lang="{{ code }}"
+                                    class="dropdown-item{% if current_language == code %} active{% endif %}"
+                                    {% if current_language == code %}aria-current="true"{% endif %}>{{ label }}</button>
+                            {% endfor %}
+                        </form>
+                    </li>
                     {# Hackers (1995) secret easter egg — only visible with the Hackers theme #}
                     {% if effective_theme and effective_theme.is_active and effective_theme.css_variables and '"hackers"' in effective_theme.css_variables %}
                     <li class="nav-item">
@@ -601,6 +641,16 @@
             </div>
         </div>
     </nav>
+
+    <noscript><style>
+        #site-language, .navbar-toggler { display: none; }
+        #site-language-menu { display: block; position: static; }
+        #navbarNav.collapse {
+            display: block; position: static; transform: none;
+            width: 100%; max-width: none; height: auto; overflow: visible;
+            padding: 0; border: 0; box-shadow: none;
+        }
+    </style></noscript>
 
     {# Command Deck phone bottom tab bar — new, small, additive markup
        gated entirely to this one theme (see command_deck_theme.css's
@@ -639,19 +689,6 @@
                     <i class="bi bi-search"></i> {{ t("nav.search", "Search") }}
                 </button>
             </form>
-            <form class="d-flex flex-wrap align-items-center gap-2 ms-lg-auto" method="post" action="{{ url_for('set_language') }}">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <input type="hidden" name="return_to" value="{{ request.full_path or request.path }}">
-                <label for="site-language" class="small mb-0">{{ t("language.label", "Language") }}</label>
-                <select id="site-language" name="language" class="form-select form-select-sm w-auto">
-                    {% if current_language not in ('en', 'es') %}
-                    <option value="{{ current_language }}" selected>{{ current_language }}</option>
-                    {% endif %}
-                    <option value="en" {% if current_language == 'en' %}selected{% endif %}>English</option>
-                    <option value="es" {% if current_language == 'es' %}selected{% endif %}>Español</option>
-                </select>
-                <button type="submit" class="btn btn-outline-secondary btn-sm">{{ t("language.apply", "Apply") }}</button>
-            </form>
         </div>
     </div>
 
@@ -686,6 +723,20 @@
 
     <!-- Bootstrap JS -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script>
+    // Keep native submit buttons usable if the Bootstrap bundle failed to load.
+    if (!window.bootstrap) {
+        document.getElementById('site-language').hidden = true;
+        document.getElementById('site-language-menu').classList.remove('dropdown-menu');
+        document.getElementById('navbarNav').classList.remove('collapse');
+        document.getElementById('navbarNav').classList.add('language-native-fallback');
+        document.querySelector('.navbar-toggler').hidden = true;
+    }
+    // Fragments are not sent in HTTP requests; retain the current anchor too.
+    document.getElementById('site-language-menu').addEventListener('submit', function () {
+        this.elements.namedItem('return_to').value = window.location.pathname + window.location.search + window.location.hash;
+    });
+    </script>
 
     {% if effective_theme and effective_theme.is_active and effective_theme.css_variables and '"hackers"' in effective_theme.css_variables %}
     <!-- HACKERS (1995) tribute modal -->

@@ -1,0 +1,50 @@
+name: Language menu acceptance
+
+on:
+  push:
+    branches: [codex/gks-language-menu, codex/upstream-language-menu]
+  pull_request:
+    paths:
+      - 'anetbbs/templates/base.html'
+      - 'anetbbs/templates/auth/login.html'
+      - 'anetbbs/web_app.py'
+      - 'tests/test_spanish_localization.py'
+      - 'tests/test_language_navigation_flow.py'
+      - 'tests/test_command_deck_theme.py'
+      - 'tests/browser_language_menu.py'
+      - '.github/workflows/language-menu.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      FLASK_ENV: testing
+      PYTHONPATH: .
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install test dependencies and Chromium
+        run: |
+          python -m pip install -r requirements-dev.txt playwright
+          python -m playwright install --with-deps chromium
+      - name: HTTP, language persistence and CSRF regressions
+        env:
+          ANETBBS_TEST_RUNTIME_DIR: ${{ runner.temp }}/language-menu-http
+        run: python -m pytest -q --disable-warnings tests/test_language_navigation_flow.py tests/test_spanish_localization.py tests/test_menu_translation.py tests/test_command_deck_theme.py
+      - name: Real Linux Chromium desktop, keyboard and mobile acceptance
+        run: python tests/browser_language_menu.py --out "$RUNNER_TEMP/language-menu-evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: language-menu-evidence
+          path: ${{ runner.temp }}/language-menu-evidence
+          if-no-files-found: warn
+          retention-days: 7
