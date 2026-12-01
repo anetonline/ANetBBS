@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import secrets
 import shutil
 import socket
@@ -106,7 +107,7 @@ def main(out):
 
                     def loaded(page, language):
                         expect(page.locator('html')).to_have_attribute('lang', language)
-                        page.wait_for_function('window.bootstrap && window.bootstrap.Dropdown')
+                        page.wait_for_function('() => Boolean(window.bootstrap && window.bootstrap.Dropdown)')
                         expect(page.locator('#site-language')).to_contain_text(language.upper())
                         assert page.locator('#site-language').evaluate('(e) => !!e.closest("nav.navbar")')
                         assert page.locator('form[action="/language"]').count() == 1
@@ -130,7 +131,7 @@ def main(out):
                         page.locator('input[name="username"]').fill(username)
                         page.locator('input[name="password"]').fill(password)
                         page.locator('form[action="/auth/login"] [type="submit"]').click()
-                        page.wait_for_url(lambda url: url.path != '/auth/login')
+                        expect(page).not_to_have_url(re.compile(r'/auth/login(?:[?#]|$)'))
 
                     for mobile in (False, True):
                         name = 'mobile' if mobile else 'desktop'
@@ -199,7 +200,7 @@ def main(out):
                         checked(name + ': authenticated selection persists across reload; account is not SysOp')
                         # The real CSRF-protected logout form remains in the account menu.
                         page.locator('nav.navbar form[action="/auth/logout"]').first.evaluate('(form) => form.requestSubmit()')
-                        page.wait_for_url(lambda url: url.path == '/')
+                        page.wait_for_url(base + '/')
                         loaded(page, 'en')
                         page.goto(base + '/auth/login?next=' + destination.replace('&', '%26'))
                         login(page, name + '_lab')
