@@ -159,7 +159,7 @@ def test_anonymous_home_and_navigation(client, language, new_here, sign_up, home
     picker = page.select_one('form[action="/language"]')
     assert picker['method'] == 'post'
     assert picker.select_one('input[name=csrf_token]')
-    assert picker.select_one(f'option[value={language}]').has_attr('selected')
+    assert picker.select_one(f'button[value={language}]').get('aria-current') == 'true'
 
 
 @pytest.mark.parametrize('language,title,code,add,save,delete', [
