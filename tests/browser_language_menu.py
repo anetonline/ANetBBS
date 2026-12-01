@@ -130,6 +130,19 @@ def main(out, case):
                             expect(page.locator('#navbarNav')).to_be_visible()
                         activate(page.locator('#site-language'), mobile)
                         expect(page.locator('#site-language-menu')).to_be_visible()
+                        for item in page.locator('#site-language-menu button').all():
+                            colors = item.evaluate('''e => {
+                                const s = getComputedStyle(e);
+                                return [s.color, s.backgroundColor, getComputedStyle(e.closest('form')).backgroundColor];
+                            }''')
+                            def luminance(color):
+                                channels = [float(v) / 255 for v in re.findall(r'[0-9.]+', color)[:3]]
+                                assert len(channels) == 3, color
+                                linear = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4 for v in channels]
+                                return sum(v * weight for v, weight in zip(linear, (.2126, .7152, .0722)))
+                            background = colors[2] if colors[1] == 'rgba(0, 0, 0, 0)' else colors[1]
+                            light, dark = sorted((luminance(colors[0]), luminance(background)), reverse=True)
+                            assert (light + .05) / (dark + .05) >= 4.5, (colors, (light + .05) / (dark + .05))
 
                     def change(page, language, mobile):
                         previous = page.url
@@ -265,7 +278,7 @@ def main(out, case):
                         box = themed_page.locator('#site-language-menu').bounding_box()
                         assert box and 0 <= box['x'] and box['x'] + box['width'] <= 390
                         themed_page.screenshot(path=str(out / 'language-menu-command-deck-mobile-es.png'))
-                        checked('Command Deck mobile: static-position dropdown, touch selection and viewport bounds')
+                        checked('Command Deck mobile: static positioning, readable contrast, touch selection and viewport bounds')
                         themed.close()
                         for javascript in (False, True):
                             fallback = browser.new_context(java_script_enabled=javascript,
