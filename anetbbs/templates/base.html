@@ -41,6 +41,13 @@
             border-bottom: 2px solid var(--theme-primary);
         }
 
+        /* A native language form must not remain inside a themed mobile drawer. */
+        #navbarNav.language-native-fallback {
+            display: block; position: static; transform: none;
+            width: 100%; max-width: none; height: auto; overflow: visible;
+            padding: 0; border: 0; box-shadow: none;
+        }
+
         /* Real gap found live (Pi3 screenshot across multiple themes):
            Bootstrap's own .bg-dark utility class hardcodes #212529
            with !important -- used on the secondary search bar wrapper
@@ -624,7 +631,12 @@
 
     <noscript><style>
         #site-language, .navbar-toggler { display: none; }
-        #site-language-menu, #navbarNav.collapse { display: block; position: static; }
+        #site-language-menu { display: block; position: static; }
+        #navbarNav.collapse {
+            display: block; position: static; transform: none;
+            width: 100%; max-width: none; height: auto; overflow: visible;
+            padding: 0; border: 0; box-shadow: none;
+        }
     </style></noscript>
 
     {# Command Deck phone bottom tab bar — new, small, additive markup
@@ -704,6 +716,7 @@
         document.getElementById('site-language').hidden = true;
         document.getElementById('site-language-menu').classList.remove('dropdown-menu');
         document.getElementById('navbarNav').classList.remove('collapse');
+        document.getElementById('navbarNav').classList.add('language-native-fallback');
         document.querySelector('.navbar-toggler').hidden = true;
     }
     // Fragments are not sent in HTTP requests; retain the current anchor too.

@@ -43,8 +43,11 @@ def serve(runtime, port):
                       NUV_ENABLED=False, SESSION_COOKIE_SECURE=False,
                       REGISTRATION_OPEN=False, FILE_UPLOADS_ENABLED=False,
                       PASSWORD_RECOVERY_ENABLED=False, PUBLIC_BASE_URL=f'http://127.0.0.1:{port}')
-    from anetbbs.models import Board, Post, User, db
+    from anetbbs.models import Board, Post, Theme, User, db
     with app.app_context():
+        if os.environ.get('LANGUAGE_LAB_THEME') == 'command-deck':
+            Theme.query.update({'is_default': False})
+            Theme.query.filter_by(name='command-deck').one().is_default = True
         for username, language in (('desktop_lab', 'es'), ('mobile_lab', 'es'), ('english_lab', 'en')):
             user = User(username=username, email=username + '@example.invalid',
                         is_admin=False, is_active=True, is_verified=True,
@@ -67,7 +70,7 @@ def serve(runtime, port):
     make_server('127.0.0.1', port, app, threaded=True).serve_forever()
 
 
-def main(out):
+def main(out, case):
     from playwright.sync_api import sync_playwright, expect
     assert platform.system() == 'Linux', 'This acceptance must run on native Linux'
     out.mkdir(parents=True, exist_ok=True)
@@ -83,7 +86,8 @@ def main(out):
             port = sock.getsockname()[1]
         base = f'http://127.0.0.1:{port}'
         password = secrets.token_urlsafe(24)
-        env = dict(os.environ, LANGUAGE_LAB_PASSWORD=password)
+        env = dict(os.environ, LANGUAGE_LAB_PASSWORD=password,
+                   LANGUAGE_LAB_THEME='command-deck' if case == 'native' else '')
         with (runtime / 'server.log').open('w', encoding='utf-8') as log:
             proc = subprocess.Popen([sys.executable, __file__, '--serve', str(runtime), '--port', str(port)],
                                     env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -105,6 +109,12 @@ def main(out):
                     browser = pw.chromium.launch()
                     result['chromium'] = browser.version
 
+                    def activate(locator, mobile):
+                        if mobile:
+                            locator.tap()
+                        else:
+                            locator.click()
+
                     def loaded(page, language):
                         expect(page.locator('html')).to_have_attribute('lang', language)
                         page.wait_for_function('() => Boolean(window.bootstrap && window.bootstrap.Dropdown)')
@@ -115,15 +125,15 @@ def main(out):
 
                     def open_menu(page, mobile):
                         if mobile and page.locator('.navbar-toggler').get_attribute('aria-expanded') != 'true':
-                            page.locator('.navbar-toggler').click()
+                            activate(page.locator('.navbar-toggler'), mobile)
                             expect(page.locator('#navbarNav')).to_be_visible()
-                        page.locator('#site-language').click()
+                        activate(page.locator('#site-language'), mobile)
                         expect(page.locator('#site-language-menu')).to_be_visible()
 
                     def change(page, language, mobile):
                         previous = page.url
                         open_menu(page, mobile)
-                        page.locator(f'#site-language-menu button[value="{language}"]').click()
+                        activate(page.locator(f'#site-language-menu button[value="{language}"]'), mobile)
                         loaded(page, language)
                         assert page.url == previous, (previous, page.url)
 
@@ -135,6 +145,8 @@ def main(out):
 
                     for mobile in (False, True):
                         name = 'mobile' if mobile else 'desktop'
+                        if case != name:
+                            continue
                         viewport = {'width': 390, 'height': 844} if mobile else {'width': 1440, 'height': 1000}
                         context = browser.new_context(viewport=viewport, is_mobile=mobile, has_touch=mobile,
                                                       device_scale_factor=1)
@@ -209,45 +221,59 @@ def main(out):
                         page.goto(base + f'/boards/post/{post_id}?menu=thread#reply')
                         change(page, 'es', mobile)
                         open_menu(page, mobile)
-                        page.evaluate('document.fonts.ready')
-                        assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+                        assert page.evaluate('''async () => {
+                            await document.fonts.ready;
+                            return [...document.fonts].some(f => f.family.replaceAll('"', '') === 'bootstrap-icons' && f.status === 'loaded');
+                        }''')
+                        assert page.locator('#site-language .bi-globe2').evaluate('''e => {
+                            const content = getComputedStyle(e, '::before').content;
+                            return content !== 'none' && content !== 'normal' && e.getBoundingClientRect().width > 0;
+                        }''')
+                        assert page.evaluate('document.documentElement.scrollWidth') <= viewport['width']
+                        assert page.evaluate('window.innerWidth') == viewport['width']
                         page.screenshot(path=str(out / f'language-menu-{name}-es.png'), full_page=not mobile)
                         checked(name + ': normal-account thread and Spanish menu screenshot; no horizontal overflow')
                         if mobile:
                             page.set_viewport_size({'width': 360, 'height': 800})
-                            assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+                            assert page.evaluate('document.documentElement.scrollWidth') <= 360
+                            assert page.evaluate('window.innerWidth') == 360
                             expect(page.locator('#site-language-menu')).to_be_visible()
                             page.screenshot(path=str(out / 'language-menu-mobile-360-es.png'), full_page=True)
                             page.keyboard.press('Escape')
-                            page.locator('.navbar-toggler').click()
+                            page.locator('.navbar-toggler').tap()
                             expect(page.locator('#navbarNav')).not_to_be_visible()
                             page.screenshot(path=str(out / 'language-menu-mobile-closed.png'))
                             checked('mobile: 360px menu, collapse and closed-menu screenshot')
                         context.close()
 
-                    context = browser.new_context()
-                    page = context.new_page()
-                    page.goto(base + '/auth/login?next=/wiki/')
-                    change(page, 'es', False)
-                    login(page, 'english_lab')
-                    loaded(page, 'en')
-                    checked('account language wins over a conflicting anonymous preference, as before')
-                    context.close()
-                    for javascript in (False, True):
-                        fallback = browser.new_context(java_script_enabled=javascript,
-                                                       viewport={'width': 390, 'height': 844})
-                        if javascript:
-                            fallback.route('**/bootstrap.bundle.min.js', lambda route: route.abort())
-                        fallback_page = fallback.new_page()
-                        target = base + '/wiki/?menu=native-fallback'
-                        fallback_page.goto(target)
-                        native = fallback_page.locator('#site-language-menu button[value="es"]')
-                        expect(native).to_be_visible()
-                        native.click()
-                        expect(fallback_page.locator('html')).to_have_attribute('lang', 'es')
-                        assert fallback_page.url == target
-                        fallback.close()
-                        checked('native language fallback: ' + ('Bootstrap bundle blocked' if javascript else 'JavaScript disabled'))
+                    if case == 'native':
+                        context = browser.new_context()
+                        page = context.new_page()
+                        page.goto(base + '/auth/login?next=/wiki/')
+                        change(page, 'es', False)
+                        login(page, 'english_lab')
+                        loaded(page, 'en')
+                        checked('account language wins over a conflicting anonymous preference, as before')
+                        context.close()
+                        for javascript in (False, True):
+                            fallback = browser.new_context(java_script_enabled=javascript,
+                                                           viewport={'width': 390, 'height': 844})
+                            if javascript:
+                                fallback.route('**/bootstrap.bundle.min.js', lambda route: route.abort())
+                            fallback_page = fallback.new_page()
+                            target = base + '/wiki/?menu=native-fallback'
+                            fallback_page.goto(target)
+                            native = fallback_page.locator('#site-language-menu button[value="es"]')
+                            expect(native).to_be_visible()
+                            bounds = native.bounding_box()
+                            assert bounds and 0 <= bounds['x'] and bounds['x'] + bounds['width'] <= 390
+                            assert fallback_page.locator('#navbarNav').evaluate('(e) => getComputedStyle(e).position') == 'static'
+                            native.click()
+                            expect(fallback_page.locator('html')).to_have_attribute('lang', 'es')
+                            assert fallback_page.url == target
+                            fallback_page.screenshot(path=str(out / ('native-bundle-blocked.png' if javascript else 'native-no-js.png')), full_page=True)
+                            fallback.close()
+                            checked('Command Deck mobile native fallback: ' + ('Bootstrap bundle blocked' if javascript else 'JavaScript disabled'))
                     browser.close()
             finally:
                 proc.terminate()
@@ -271,8 +297,24 @@ if __name__ == '__main__':
     parser.add_argument('--serve', type=Path)
     parser.add_argument('--port', type=int)
     parser.add_argument('--out', type=Path, default=Path('language-menu-evidence'))
+    parser.add_argument('--case', choices=('desktop', 'mobile', 'native'))
     args = parser.parse_args()
     if args.serve:
         serve(args.serve, args.port)
     else:
-        main(args.out)
+        if args.case:
+            main(args.out, args.case)
+        else:
+            # Each scenario gets its own app/database/rate-limit state. Limits
+            # are left enabled, rather than relaxed for a burst of test logins.
+            results = []
+            for case in ('desktop', 'mobile', 'native'):
+                target = args.out / case
+                subprocess.run([sys.executable, __file__, '--case', case, '--out', str(target)], check=True)
+                results.append(json.loads((target / 'browser-results.json').read_text(encoding='utf-8')))
+            combined = {'all_passed': all(r['all_passed'] for r in results),
+                        'platform': results[0]['platform'], 'chromium': results[0]['chromium'],
+                        'checks': [check for r in results for check in r['checks']],
+                        'mobile': results[0]['mobile'], 'isolated_scenarios': 3}
+            (args.out / 'browser-results.json').write_text(json.dumps(combined, ensure_ascii=False, indent=2), encoding='utf-8')
+            print(json.dumps(combined, ensure_ascii=False))
