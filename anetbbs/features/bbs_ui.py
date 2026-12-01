@@ -4907,16 +4907,22 @@ async def _maybe_prompt_tagline(ui):
     call from before launch_anedit() to inside ANEdit's own send
     handling).
     """
+    language = (getattr(ui.session, 'user', None) or {}).get('language') or 'en'
     with _app().app_context():
-        from anetbbs.models import get_active_taglines
-        taglines = [(t.id, t.text) for t in get_active_taglines()]
+        from anetbbs.models import get_active_tagline_choices
+        from .i18n import get_translations
+        taglines = get_active_tagline_choices(language)
+        labels = get_translations(language, ('terminal.taglines.picker.title',
+                                             'terminal.taglines.picker.hint'))
+    from .tagline_catalogue import terminal_preview
     if not taglines:
         return None
 
     from .ansi_ui import banner, FG, RESET, ui_width
 
     async def render_header():
-        await ui.session.write(banner('Pick a Tagline', ui_width(ui.session)))
+        title = labels.get('terminal.taglines.picker.title', 'Pick a Tagline')
+        await ui.session.write(banner(terminal_preview(title, ui.session), ui_width(ui.session)))
 
     def render_row(idx, row, selected):
         # _rss_lightbar's SEL wrapper (reverse+bold) rendered the
@@ -4944,16 +4950,16 @@ async def _maybe_prompt_tagline(ui):
         # bug class found live in the compose-echomail area picker's
         # column-width math).
         _w = ui_width(ui.session)
-        text = row[1][:max(20, _w - 4)]
+        text = terminal_preview(row[1], ui.session)[:max(20, _w - 4)]
         if selected:
             return f"\x1b[0m{FG['yel']}> {text}{RESET}"
         return f"  {FG['wht']}{text}{RESET}"
 
     def render_hint(sel, total):
+        hint = labels.get('terminal.taglines.picker.hint',
+                          'Up/Dn PgUp/PgDn=scroll  Enter=use this one  Q=no tagline')
         return (f"  {FG['cyan']}{sel+1}/{total}{RESET}  "
-                f"{FG['cyan']}Up/Dn PgUp/PgDn{RESET}=scroll  "
-                f"{FG['cyan']}Enter{RESET}=use this one  "
-                f"{FG['cyan']}Q{RESET}=no tagline")
+                f"{FG['cyan']}{terminal_preview(hint, ui.session)}{RESET}")
 
     result = await ui._rss_lightbar(taglines, render_header, render_row, render_hint)
     if result[0] == 'enter':

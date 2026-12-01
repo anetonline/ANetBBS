@@ -36,7 +36,7 @@
                 <select name="tagline_id" id="tagline_id" class="form-select" size="6">
                     <option value="">{{ t('boards.no_tagline', '-- None --') }}</option>
                     {% for t in taglines %}
-                    <option value="{{ t.id }}">{{ t.text }}</option>
+                    <option value="{{ t.id }}">{{ t.localized_text() }}</option>
                     {% endfor %}
                 </select>
             </div>

@@ -37,7 +37,8 @@
             {% for t in taglines %}
                 <tr {% if not t.is_active %}class="text-muted"{% endif %}>
                     <td>{% if t.is_active %}<span class="badge bg-success">on</span>{% else %}<span class="badge bg-secondary">off</span>{% endif %}</td>
-                    <td>{{ t.text }}</td>
+                    <td>{% set localized = t.localized_text() %}{{ localized }}
+                        {% if localized != t.text %}<div class="small text-muted">{{ t.text }}</div>{% endif %}</td>
                     <td><small>{{ t.created_at|eastern('%Y-%m-%d') }}</small></td>
                     <td>
                         <form method="post" style="display:inline;">

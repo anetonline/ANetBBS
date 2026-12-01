@@ -246,7 +246,7 @@ def new_post(board_id):
             from ..models import Tagline, format_tagline_append
             _tagline = Tagline.query.filter_by(id=_tagline_id, is_active=True).first()
             if _tagline:
-                clean_content = clean_content + format_tagline_append(_tagline.text)
+                clean_content = clean_content + format_tagline_append(_tagline.localized_text())
         post = Post(
             board_id=board_id,
             author_id=current_user.id,
@@ -477,7 +477,7 @@ def reply_post(post_id):
             from ..models import Tagline, format_tagline_append
             _tagline = Tagline.query.filter_by(id=_tagline_id, is_active=True).first()
             if _tagline:
-                clean_content = clean_content + format_tagline_append(_tagline.text)
+                clean_content = clean_content + format_tagline_append(_tagline.localized_text())
         reply = Post(
             board_id=parent_post.board_id,
             author_id=current_user.id,

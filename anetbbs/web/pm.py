@@ -144,7 +144,7 @@ def compose(username=None):
             from ..models import Tagline, format_tagline_append
             _tagline = Tagline.query.filter_by(id=_tagline_id, is_active=True).first()
             if _tagline:
-                clean_content = clean_content + format_tagline_append(_tagline.text)
+                clean_content = clean_content + format_tagline_append(_tagline.localized_text())
         msg = PrivateMessage(
             sender_id=current_user.id,
             recipient_id=recipient.id,

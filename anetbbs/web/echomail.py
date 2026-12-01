@@ -518,7 +518,7 @@ def compose(area_id, reply_to_id=None):
             from ..models import Tagline, format_tagline_append
             _t = Tagline.query.filter_by(id=_tagline_id, is_active=True).first()
             if _t:
-                body = body.rstrip('\n') + format_tagline_append(_t.text)
+                body = body.rstrip('\n') + format_tagline_append(_t.localized_text())
 
         # Real Medium finding from a security/performance audit
         # (2026-09-02): the sysop-configured word-filter blocklist is
@@ -699,7 +699,7 @@ def netmail_compose():
             from ..models import Tagline, format_tagline_append
             _t = Tagline.query.filter_by(id=_tagline_id, is_active=True).first()
             if _t:
-                body = body.rstrip('\n') + format_tagline_append(_t.text)
+                body = body.rstrip('\n') + format_tagline_append(_t.localized_text())
 
         # See the sibling compose() route above for the full explanation
         # -- word-filter blocklist gap, applies here identically.
