@@ -5,6 +5,7 @@ setting is shared by the web and terminal processes, so toggles apply
 on the next menu visit without restarting either service.
 """
 import importlib
+import importlib.machinery
 import importlib.util
 import json
 import logging
@@ -15,6 +16,14 @@ import sys
 logger = logging.getLogger(__name__)
 MODULE = 'anetbbs.addons.lightbar_doors'
 SETTING = 'lightbar-door-menus.json'
+
+
+class _FreshSourceLoader(importlib.machinery.SourceFileLoader):
+    """Use installed source even when a rapid update has matching pyc metadata."""
+
+    def get_code(self, fullname):
+        source_path = self.get_filename(fullname)
+        return self.source_to_code(self.get_data(source_path), source_path)
 
 
 def settings_path(config):
@@ -78,17 +87,17 @@ def _load(config):
     renderer_path = files[1]
     renderer_name = MODULE + '.renderer'
     package = importlib.util.module_from_spec(importlib.util.spec_from_file_location(
-        MODULE, files[0], submodule_search_locations=[root]))
+        MODULE, files[0], loader=_FreshSourceLoader(MODULE, files[0]),
+        submodule_search_locations=[root]))
     package._addon_stamp = stamp
     sys.modules[MODULE] = package
     try:
         renderer = importlib.util.module_from_spec(importlib.util.spec_from_file_location(
-            renderer_name, renderer_path))
+            renderer_name, renderer_path,
+            loader=_FreshSourceLoader(renderer_name, renderer_path)))
         sys.modules[renderer_name] = renderer
-        with open(renderer_path, encoding='utf-8') as fh:
-            exec(compile(fh.read(), renderer_path, 'exec'), renderer.__dict__)
-        with open(files[0], encoding='utf-8') as fh:
-            exec(compile(fh.read(), files[0], 'exec'), package.__dict__)
+        renderer.__spec__.loader.exec_module(renderer)
+        package.__spec__.loader.exec_module(package)
         return package
     except Exception:
         sys.modules.pop(MODULE, None)

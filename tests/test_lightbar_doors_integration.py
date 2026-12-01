@@ -191,12 +191,27 @@ def test_no_games_restriction_is_still_enforced(app):
     assert not any('ADDON' in call.args[0] for call in session.write.await_args_list)
 
 
-def test_live_package_updates_reload_without_stale_bytecode(app):
+@pytest.mark.parametrize('filename', ['__init__.py', 'renderer.py'])
+def test_live_package_updates_reload_without_stale_bytecode(app, filename):
+    import os
+    import py_compile
+
     root=install_fake(app)
+    source=root/filename
+    source.write_text("LABEL='old'\n")
+    stamp=1_700_000_000_000_000_000
+    os.utime(source, ns=(stamp, stamp))
+    # A timestamp-based pyc cannot distinguish equal-size updates in one second.
+    py_compile.compile(str(source), doraise=True,
+                       invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
     first=bridge._load(app.config)
-    (root/'__init__.py').write_text("LABEL='new package'\n")
+    module_name=bridge.MODULE + ('.renderer' if filename == 'renderer.py' else '')
+    assert sys.modules[module_name].LABEL == 'old'
+    source.write_text("LABEL='new'\n")
+    os.utime(source, ns=(stamp+1, stamp+1))
     second=bridge._load(app.config)
-    assert second is not first and second.LABEL == 'new package'
+    assert second is not first
+    assert sys.modules[module_name].LABEL == 'new'
 
 
 @pytest.mark.parametrize('byte,key', [(0x91,'UP'),(0x11,'DOWN'),(0x9d,'LEFT'),
