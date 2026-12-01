@@ -22,6 +22,7 @@ import secrets
 import datetime
 import stat
 import threading
+import sys
 from flask import (Blueprint, render_template, abort, send_from_directory,
                    redirect, url_for, flash, request, current_app, send_file,
                    session as flask_session)
@@ -322,8 +323,10 @@ def _cached_area(area):
                 raise OSError('File area storage changed during refresh')
             if rescan:
                 _clear_desc_cache(fresh)
-            return _scan_area(fresh, publish=publish, strict=True)
+            return _scan_area(fresh, publish=publish, strict=True,
+                              deferred_errors=scan.deferred_errors)
 
+    scan.deferred_errors = []
     return _listing_cache().get(_listing_key(area), scan)
 
 
@@ -334,7 +337,7 @@ def _invalidate_listing(area, rescan=False):
         current_app.logger.exception('Cannot invalidate file listing for %s', area.tag)
 
 
-def _scan_area(area, publish=None, strict=False):
+def _scan_area(area, publish=None, strict=False, deferred_errors=None):
     """Scan once per refresh, publishing metadata before archive extraction.
 
     Existing TIC and manual description caches keep their precedence. A
@@ -390,9 +393,16 @@ def _scan_area(area, publish=None, strict=False):
         description = ''
         if st.st_size <= 64 * 1024 * 1024:
             try:
-                description = extract_archive_description(full) or ''
+                if deferred_errors is None:
+                    description = extract_archive_description(full) or ''
+                else:
+                    description = extract_archive_description(full, raise_errors=True) or ''
             except Exception:
-                current_app.logger.exception('Description extraction failed: %s', full)
+                if deferred_errors is None:
+                    current_app.logger.exception('Description extraction failed: %s', full)
+                else:
+                    deferred_errors.append(('Description extraction failed: ' + full,
+                                            sys.exc_info()))
         row['description'] = description
         updates[row['name']] = {'mtime': int(st.st_mtime), 'size': st.st_size,
                                 'description': description}

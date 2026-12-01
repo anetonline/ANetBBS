@@ -110,19 +110,26 @@ class FileListingCache:
                        'error': data.get('error', False)}
 
     def _run_refresh(self, key, scan):
+        errors = []
         try:
             # ANetBBS monkey-patches threading under eventlet. A stdlib
             # executor then uses green threads, which still block the web
             # hub during filesystem I/O. Offload that work to real threads.
             if self.native_offload is not None:
-                self.native_offload(self._refresh, key, scan)
+                self.native_offload(self._refresh, key, scan, errors)
             else:
-                self._refresh(key, scan)
+                self._refresh(key, scan, errors)
         finally:
-            with self.lock:
-                self.jobs.discard(key)
+            try:
+                # Eventlet logging locks belong to this thread's hub. Native
+                # tpool workers must return errors, never acquire those locks.
+                for message, exc_info in errors + getattr(scan, 'deferred_errors', []):
+                    log.error(message, exc_info=exc_info)
+            finally:
+                with self.lock:
+                    self.jobs.discard(key)
 
-    def _refresh(self, key, scan):
+    def _refresh(self, key, scan, errors):
         fd = None
         try:
             os.makedirs(self.root, exist_ok=True)
@@ -152,13 +159,13 @@ class FileListingCache:
                           and bool(generation.get('rescan')))
                 publish(scan(publish, rescan))
             except Exception:
-                log.exception('File listing refresh failed for %s', key)
+                errors.append(('File listing refresh failed for ' + key, sys.exc_info()))
                 # Keep the last good listing; throttle retries for offline NASes.
                 data = self._snapshot(path + '.json')
                 data.update(checked_at=time.time(), generation=generation, error=True)
                 self._write(path + '.json', data)
         except OSError:
-            log.exception('Cannot write local file listing cache')
+            errors.append(('Cannot write local file listing cache', sys.exc_info()))
         finally:
             if fd is not None:
                 os.close(fd)

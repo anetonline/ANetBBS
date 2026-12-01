@@ -14,6 +14,7 @@ SCRIPT = ROOT / 'anetbbs/static/js/file-description-view.js'
 def test_description_controls_do_not_target_share_dialogs():
     env = Environment(loader=DictLoader({
         'area.html': TEMPLATE.read_text(),
+        'file_areas/listing_status.html': (TEMPLATE.parent / 'listing_status.html').read_text(),
         'base.html': '{% block title %}{% endblock %}{% block content %}{% endblock %}',
     }), autoescape=True)
     env.filters.update(eastern=lambda value, fmt: value, strip_ansi=str, ansi_art=str)

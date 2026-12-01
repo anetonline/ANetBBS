@@ -150,7 +150,7 @@ jobs:
               split -n l/15 -d /tmp/tfiles.txt /tmp/tbatch_
               for f in /tmp/tbatch_*; do
                 echo "=== batch $f ==="
-                python -m pytest $(cat "$f") -x -q
+                timeout --kill-after=30s 15m python -m pytest $(cat "$f") -x -vv -o faulthandler_timeout=120
               done
             '
 

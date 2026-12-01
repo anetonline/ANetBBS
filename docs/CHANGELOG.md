@@ -1,11 +1,34 @@
 # ANetBBS Changelog
 
-Current private test candidate: **`v1.1.82`** (December 2026). This file covers `v1.0.0`
+Current private test candidate: **`v1.1.83`** (December 2026). This file covers `v1.0.0`
 onward, which follows standard semantic versioning — patch releases are
 `v1.0.1`, `v1.0.2`, and so on. The full internal beta build-number
 history (`v1.0a1.1` through `v1.0b2.239`) that got the project to this
 release is preserved in
 [`CHANGELOG-beta.md`](CHANGELOG-beta.md).
+
+# ANetBBS v1.1.83 — background scan logging and CI reliability
+
+- Report background file-listing failures on the owning Eventlet thread,
+  avoiding logging-lock deadlocks between native storage workers and the
+  web/test thread.
+- Defer archive-description error reporting to the same owner thread.
+- Use native synchronization events for native test workers, with cooperative
+  waits on Eventlet's thread.
+- Include the shared listing-status partial in the isolated description-view
+  template test fixture.
+- Print individual CI test names, dump stacks after two minutes without a
+  test completing, and bound each batch to 15 minutes.
+
+Upgrade notes: no database migration. This fixes the v1.1.82 background-scan
+error path; the local listing cache and NAS storage layout remain compatible.
+Previously signed v1.1.82 archives are unchanged.
+
+Validation: the complete previously stalled CI batch passed locally: 333
+passed, 8 skipped in 123 seconds. Includes native-thread logging and archive
+error regressions. Full-suite CI remains separate.
+
+---
 
 # ANetBBS v1.1.82 — responsive NAS file listings
 

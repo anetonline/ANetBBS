@@ -61,11 +61,13 @@ MAX_DESCRIPTION_BYTES = 4096
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024  # 1GiB
 
 
-def extract_archive_description(path):
+def extract_archive_description(path, *, raise_errors=False):
     """Return a description string pulled from the archive at *path*.
 
     Returns '' if the file isn't a recognized archive, or if no
     description-style file is present, or on any extraction error.
+    Native background workers can request raise_errors=True to report
+    exceptions on their owning thread instead of acquiring green log locks.
     """
     if not os.path.isfile(path):
         return ''
@@ -78,12 +80,14 @@ def extract_archive_description(path):
                  '.tar.xz', '.txz')):
             return _extract_from_tar(path)
         if name_lower.endswith('.7z'):
-            return _extract_from_7z(path)
+            return _extract_from_7z(path, quiet=raise_errors)
         if name_lower.endswith('.rar'):
-            return _extract_from_rar(path)
+            return _extract_from_rar(path, quiet=raise_errors)
         if name_lower.endswith(('.lzh', '.lha')):
             return _extract_from_lha(path)
     except Exception:
+        if raise_errors:
+            raise
         logger.exception('archive description extraction failed for %s', path)
     return ''
 
@@ -229,11 +233,12 @@ def _extract_from_tar(path):
     return _decode(data, match)
 
 
-def _extract_from_7z(path):
+def _extract_from_7z(path, quiet=False):
     try:
         import py7zr
     except ImportError:
-        logger.debug('py7zr not installed; skipping 7z description extract')
+        if not quiet:
+            logger.debug('py7zr not installed; skipping 7z description extract')
         return ''
     with py7zr.SevenZipFile(path, 'r') as zf:
         names = zf.getnames()
@@ -248,11 +253,12 @@ def _extract_from_7z(path):
     return _decode(data, match)
 
 
-def _extract_from_rar(path):
+def _extract_from_rar(path, quiet=False):
     try:
         import rarfile
     except ImportError:
-        logger.debug('rarfile not installed; skipping rar description extract')
+        if not quiet:
+            logger.debug('rarfile not installed; skipping rar description extract')
         return ''
     with rarfile.RarFile(path) as rf:
         names = rf.namelist()

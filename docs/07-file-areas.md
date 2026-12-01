@@ -80,6 +80,10 @@ refresh. The sysop's **Re-scan descriptions** button also queues its work
 in the background. Refresh the page to see background updates to a
 previously populated listing.
 
+Scan and archive-description failures are logged on the owning Eventlet
+thread after native storage work returns, avoiding cross-thread log-lock
+deadlocks.
+
 At most two areas refresh concurrently in each web worker, with a local
 file lock preventing different workers from scanning the same area at
 once. Archive description probing is skipped for files larger than

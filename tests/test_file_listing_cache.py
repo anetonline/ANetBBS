@@ -1,11 +1,28 @@
 """NAS listings never scan storage in a request; stale data survives outages."""
 import datetime
 import threading
+import time
+import sys
 from unittest.mock import patch
 
 import pytest
 
 from anetbbs.features.file_listing_cache import FileListingCache
+
+
+def native_event():
+    patcher = sys.modules.get('eventlet.patcher')
+    module = patcher.original('threading') if patcher else threading
+    return module.Event()
+
+
+def wait_event(event, seconds=2):
+    # The owner may be an Eventlet green thread; never block its hub on
+    # a native Event while the worker is waiting to be scheduled.
+    deadline = time.monotonic() + seconds
+    while not event.is_set() and time.monotonic() < deadline:
+        time.sleep(.005)
+    return event.is_set()
 
 
 @pytest.fixture
@@ -28,12 +45,12 @@ def wait(cache):
         with cache.lock:
             if not cache.jobs:
                 return
-        threading.Event().wait(.005)
+        time.sleep(.005)
     assert not jobs, 'background refresh did not finish'
 
 
 def test_cold_and_warm_requests_never_wait_for_nas(cache):
-    entered, release = threading.Event(), threading.Event()
+    entered, release = native_event(), native_event()
     def scan(publish, rescan):
         entered.set()
         assert release.wait(5)
@@ -41,7 +58,7 @@ def test_cold_and_warm_requests_never_wait_for_nas(cache):
     try:
         files, state = cache.get('roms', scan)
         assert files == [] and not state['ready'] and state['pending']
-        assert entered.wait(2)
+        assert wait_event(entered)
         for _ in range(10):
             assert cache.get('roms', scan)[0] == []
     finally:
@@ -55,7 +72,7 @@ def test_cold_and_warm_requests_never_wait_for_nas(cache):
 
 
 def test_metadata_visible_before_descriptions_complete(cache):
-    metadata, release = threading.Event(), threading.Event()
+    metadata, release = native_event(), native_event()
     def scan(publish, rescan):
         publish([row()])
         metadata.set()
@@ -63,7 +80,7 @@ def test_metadata_visible_before_descriptions_complete(cache):
         return [dict(row(), description='A game')]
     try:
         cache.get('roms', scan)
-        assert metadata.wait(2)
+        assert wait_event(metadata)
         assert cache.get('roms', scan)[0] == [row()]
     finally:
         release.set()
@@ -95,14 +112,14 @@ def test_stale_listing_survives_nas_outage_and_retry_is_throttled(cache):
 
 
 def test_mutation_during_scan_cannot_publish_old_listing(cache):
-    started, release = threading.Event(), threading.Event()
+    started, release = native_event(), native_event()
     def old_scan(*args):
         started.set()
         assert release.wait(5)
         return [row('deleted.zip')]
     try:
         cache.get('roms', old_scan)
-        assert started.wait(2)
+        assert wait_event(started)
         cache.invalidate('roms', rescan=True)
     finally:
         release.set()
@@ -116,14 +133,14 @@ def test_mutation_during_scan_cannot_publish_old_listing(cache):
 
 def test_cross_worker_lock_prevents_duplicate_scan(cache):
     other = FileListingCache(cache.root)
-    started, release = threading.Event(), threading.Event()
+    started, release = native_event(), native_event()
     def scan(*args):
         started.set()
         assert release.wait(5)
         return [row()]
     try:
         cache.get('roms', scan)
-        assert started.wait(2)
+        assert wait_event(started)
         other.get('roms', lambda *args: pytest.fail('duplicate scan'))
         wait(other)
     finally:
@@ -180,7 +197,7 @@ def client(app):
 
 def test_web_routes_return_before_scan_and_warm_routes_do_no_nas_io(web_app):
     from anetbbs.web import file_areas as views
-    started, release = threading.Event(), threading.Event()
+    started, release = native_event(), native_event()
     real_scan = views._scan_area
     def slow_scan(*args, **kwargs):
         started.set()
@@ -196,7 +213,7 @@ def test_web_routes_return_before_scan_and_warm_routes_do_no_nas_io(web_app):
                 patch.object(views, 'render_template', side_effect=render), \
                 patch.object(views, 'extract_archive_description', return_value='ROM'):
             assert c.get('/file-areas/').status_code == 200
-            assert started.wait(2)
+            assert wait_event(started)
             assert c.get('/file-areas/1').status_code == 200
             assert not captured[-1][1]['listing_state']['ready']
             release.set()
@@ -299,7 +316,7 @@ def test_rescan_runs_off_request_thread_and_updates_descriptions(web_app):
             patch.object(views, 'extract_archive_description', return_value='original'):
         c.get('/file-areas/1')
         wait(web_app.extensions['file_listing_cache'])
-    started, release = threading.Event(), threading.Event()
+    started, release = native_event(), native_event()
     clear = views._clear_desc_cache
     def slow_clear(area):
         started.set()
@@ -309,7 +326,7 @@ def test_rescan_runs_off_request_thread_and_updates_descriptions(web_app):
         with patch.object(views, '_clear_desc_cache', side_effect=slow_clear), \
                 patch.object(views, 'extract_archive_description', return_value='new'):
             assert c.post('/file-areas/1/rescan-descriptions').status_code == 302
-            assert started.wait(2)
+            assert wait_event(started)
             release.set()
             wait(web_app.extensions['file_listing_cache'])
     finally:
@@ -356,3 +373,57 @@ def test_listing_templates_render_pending_and_ready_states(web_app):
     assert response.status_code == 200 and b'NES ROMs' in response.data
     response = c.get('/file-areas/1/manage')
     assert response.status_code == 200 and b'game.zip' in response.data
+
+
+def test_native_scan_errors_are_logged_on_the_owner_thread(tmp_path):
+    import subprocess
+    script = '''
+import eventlet
+eventlet.monkey_patch()
+from eventlet import patcher
+import logging,sys,time
+from anetbbs.features.file_listing_cache import FileListingCache
+native_threading = patcher.original('threading')
+owner = native_threading.get_ident()
+class OwnerHandler(logging.Handler):
+    def emit(self, record):
+        assert native_threading.get_ident() == owner, 'native worker logged directly'
+handler = OwnerHandler()
+logger = logging.getLogger('anetbbs.features.file_listing_cache')
+logger.addHandler(handler)
+logger.setLevel(logging.ERROR)
+cache = FileListingCache(sys.argv[1])
+def missing(*args):
+    raise FileNotFoundError('area directory missing')
+handler.acquire()
+try:
+    cache.get('missing', missing)
+    deadline = time.monotonic() + 3
+    path = cache._path('missing') + '.json'
+    while not cache._snapshot(path).get('error') and time.monotonic() < deadline:
+        eventlet.sleep(.01)
+    assert cache._snapshot(path).get('error'), 'worker deadlocked before saving error state'
+finally:
+    handler.release()
+deadline = time.monotonic() + 3
+while cache.jobs and time.monotonic() < deadline:
+    eventlet.sleep(.01)
+assert not cache.jobs, 'error reporting did not finish'
+cache.pool.shutdown()
+'''
+    result = subprocess.run([sys.executable, '-c', script, str(tmp_path)],
+                            capture_output=True, text=True, timeout=12)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_background_archive_errors_can_be_reported_without_native_logging(tmp_path):
+    from anetbbs.features import archive_meta
+    path = tmp_path / 'game.zip'
+    path.write_bytes(b'broken')
+    with patch.object(archive_meta.zipfile, 'is_zipfile', side_effect=OSError('read failed')), \
+            patch.object(archive_meta.logger, 'exception') as log:
+        with pytest.raises(OSError, match='read failed'):
+            archive_meta.extract_archive_description(str(path), raise_errors=True)
+        log.assert_not_called()
+        assert archive_meta.extract_archive_description(str(path)) == ''
+        log.assert_called_once()

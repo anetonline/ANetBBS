@@ -1,3 +1,26 @@
+# ANetBBS v1.1.83 — background scan logging and CI reliability
+
+- Report background file-listing failures on the owning Eventlet thread,
+  avoiding logging-lock deadlocks between native storage workers and the
+  web/test thread.
+- Defer archive-description error reporting to the same owner thread.
+- Use native synchronization events for native test workers, with cooperative
+  waits on Eventlet's thread.
+- Include the shared listing-status partial in the isolated description-view
+  template test fixture.
+- Print individual CI test names, dump stacks after two minutes without a
+  test completing, and bound each batch to 15 minutes.
+
+Upgrade notes: no database migration. This fixes the v1.1.82 background-scan
+error path; the local listing cache and NAS storage layout remain compatible.
+Previously signed v1.1.82 archives are unchanged.
+
+Validation: the complete previously stalled CI batch passed locally: 333
+passed, 8 skipped in 123 seconds. Includes native-thread logging and archive
+error regressions. Full-suite CI remains separate.
+
+---
+
 # ANetBBS v1.1.82 — responsive NAS file listings
 
 - Serve web file-area counts, file lists and Manage Files from persistent

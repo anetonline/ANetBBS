@@ -160,7 +160,10 @@ class DockerCiTestInputs(unittest.TestCase):
     def test_run_keeps_all_batches_and_stop_on_failure(self):
         run = self._test_step_run()
         self.assertIn('split -n l/15', run)
-        self.assertIn('-x -q', run)
+        self.assertIn(' -x ', run)
+        self.assertIn(' -vv ', run)
+        self.assertIn('faulthandler_timeout=120', run)
+        self.assertIn('timeout --kill-after=30s 15m', run)
         self.assertIn('set -e', run)
 
 
