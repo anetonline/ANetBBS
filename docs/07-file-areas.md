@@ -59,6 +59,34 @@ that index, without touching the original file. See
 [`FILEBASE-MIGRATION.md`](FILEBASE-MIGRATION.md) for the full
 walkthrough.
 
+## Large libraries and NAS storage
+
+The web area list, individual area browser and sysop Manage Files page
+read persistent listings from `DATA_DIR/file-listings/`. Keep `DATA_DIR`
+on the VM's local disk; the large downloads can remain on an SMB/NFS NAS.
+No database migration or extra service is required.
+
+The first visit queues a background scan and shows a preparing message
+instead of waiting on the NAS. The page updates automatically while the
+first listing is pending (unless a form has been edited). Metadata is
+published before archive descriptions finish extracting. Existing
+listings remain available while a refresh runs, including during NAS
+outages. A successful empty scan is distinct from a failed scan.
+
+Listings refresh on the next visit after 60 seconds. Web uploads,
+deletions and description edits mark the affected area stale immediately;
+FTP, TIC and direct filesystem changes appear on the next periodic
+refresh. The sysop's **Re-scan descriptions** button also queues its work
+in the background. Refresh the page to see background updates to a
+previously populated listing.
+
+At most two areas refresh concurrently in each web worker, with a local
+file lock preventing different workers from scanning the same area at
+once. Archive description probing is skipped for files larger than
+64 MiB; existing manual/TIC descriptions still display for those files.
+Downloads continue to read the original file and enforce the normal
+access and quota checks. Terminal/FTP listing behavior is unchanged.
+
 ## FTP access
 
 When `FTP_ENABLED=true` in `.env` (or via **Admin → Settings**), the

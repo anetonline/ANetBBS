@@ -1,11 +1,36 @@
 # ANetBBS Changelog
 
-Current private test candidate: **`v1.1.81`** (November 2026). This file covers `v1.0.0`
+Current private test candidate: **`v1.1.82`** (December 2026). This file covers `v1.0.0`
 onward, which follows standard semantic versioning — patch releases are
 `v1.0.1`, `v1.0.2`, and so on. The full internal beta build-number
 history (`v1.0a1.1` through `v1.0b2.239`) that got the project to this
 release is preserved in
 [`CHANGELOG-beta.md`](CHANGELOG-beta.md).
+
+# ANetBBS v1.1.82 — responsive NAS file listings
+
+- Serve web file-area counts, file lists and Manage Files from persistent
+  local snapshots, keeping NAS scans off the page-load path.
+- Refresh listings in bounded background workers, publish filenames and
+  sizes before archive descriptions finish, and preserve saved listings
+  during storage outages.
+- Keep sorting, pagination, access checks and download handling intact.
+- Refresh descriptions in the background and invalidate listings after
+  web uploads, file deletions and description edits.
+- Skip automatic archive-description probing for files over 64 MiB.
+
+Upgrade notes: no database migration is required. Keep DATA_DIR on local
+VM storage; ROM/download files may remain on the NAS. The first visit
+prepares a listing in the background. Other filesystem changes appear
+on the next visit after the 60-second refresh interval. Terminal and FTP
+listing behavior is unchanged.
+
+Validation: 70 targeted cache, web, file-area, upload, download/security,
+category, concurrency and thumbnail checks passed, including an Eventlet
+blocking-I/O regression test. JavaScript syntax and patch whitespace checks
+passed. Full-suite CI and a test on the actual NAS remain separate checks.
+
+---
 
 # ANetBBS v1.1.81 — localization and echomail reliability
 

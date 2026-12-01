@@ -1,0 +1,11 @@
+{% if listing_state %}
+{% if listing_state.error %}
+<div class="alert alert-warning">The file listing could not be refreshed. Previously saved results are shown where available.</div>
+{% elif listing_state.pending %}
+<div class="alert alert-info" {% if not listing_state.ready %}data-file-listing-pending{% endif %}>
+    {% if listing_state.ready %}Updating the file listing in the background. Refresh to see changes.
+    {% else %}Preparing the file listing. This page will update shortly.{% endif %}
+</div>
+{% endif %}
+<script src="{{ url_for('static', filename='js/file-listing-status.js') }}" defer></script>
+{% endif %}

@@ -14,6 +14,13 @@
     </a>
 </div>
 
+{% if listing_pending %}
+<div class="alert alert-info" data-file-listing-pending>Preparing file listings. This page will update shortly.</div>
+{% endif %}
+{% if rows | selectattr('listing_state.error') | list %}
+<div class="alert alert-warning">Some file listings could not be refreshed. Previously saved results are shown where available.</div>
+{% endif %}
+<script src="{{ url_for('static', filename='js/file-listing-status.js') }}" defer></script>
 {% if rows %}
     {% for slug in cat_order %}
     {% set cat_rows = grouped[slug] %}
@@ -40,8 +47,8 @@
                     <tr>
                         <td class="text-truncate"><code><a href="{{ url_for('file_areas.view_area', area_id=r.area.id) }}">{{ r.area.tag }}</a></code></td>
                         <td class="text-truncate">{{ r.area.name or '' }}</td>
-                        <td>{{ r.count }}</td>
-                        <td>{{ '%.1f'|format(r.total_size / 1024) }} KB</td>
+                        <td>{% if r.listing_state.ready %}{{ r.count }}{% else %}…{% endif %}</td>
+                        <td>{% if r.listing_state.ready %}{{ '%.1f'|format(r.total_size / 1024) }} KB{% elif r.listing_state.error %}Unavailable{% else %}Pending{% endif %}</td>
                         <td class="text-truncate"><small class="text-muted">{{ r.area.description or '' }}</small></td>
                     </tr>
                 {% endfor %}

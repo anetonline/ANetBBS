@@ -4,8 +4,8 @@ File-area browser — list FidoNet/local file areas, browse contents, download.
 
 File areas store their binaries on disk under `area.storage_path` (set
 manually by sysop or auto-defaulted by the TIC processor). We list directory
-contents at view time so newly-hatched files show up without needing a DB
-row per file.
+contents in the background and keep local snapshots so network storage
+does not block a browser request.
 
 Routes:
     /file-areas/                    list all areas (filtered by visibility)
@@ -20,6 +20,8 @@ import json
 import os
 import secrets
 import datetime
+import stat
+import threading
 from flask import (Blueprint, render_template, abort, send_from_directory,
                    redirect, url_for, flash, request, current_app, send_file,
                    session as flask_session)
@@ -117,6 +119,7 @@ def _hatch_if_network_area(area, dest_path, filename, description=None,
     Best-effort: logs and swallows any error so a hatch failure never
     blocks the upload itself from succeeding.
     """
+    _invalidate_listing(area)
     if area.network_id is None:
         return
     try:
@@ -286,113 +289,119 @@ def _check_and_record_dupe(area, dest, filename):
         return None
 
 
-def _scan_area(area):
-    """List files on disk under area.storage_path. Returns list of dicts.
+_listing_init_lock = threading.Lock()
 
-    Skips dotfiles and the directory itself. Descriptions resolve in this
-    order, first hit wins:
-        1. TIC sidecar (tic_files row for this area + filename)
-        2. Cached FILE_ID.DIZ / README.* extracted from the archive
-        3. Fresh extraction from the archive (then cached on disk)
-    """
-    if not area.storage_path or not os.path.isdir(area.storage_path):
-        return []
 
-    tic_descs = {}
-    for t in (TicFile.query
-              .filter_by(file_area_id=area.id, status='filed')
-              .all()):
-        tic_descs[t.filename] = t.description or ''
+def _listing_cache():
+    from ..features.file_listing_cache import FileListingCache
+    app = current_app._get_current_object()
+    with _listing_init_lock:
+        if 'file_listing_cache' not in app.extensions:
+            app.extensions['file_listing_cache'] = FileListingCache(
+                os.path.join(app.config['DATA_DIR'], 'file-listings'))
+    return app.extensions['file_listing_cache']
 
-    cache = _read_json_sidecar(_desc_cache_path(area))
-    # Newly-extracted entries only, tracked separately from `cache` --
-    # merged into whatever's CURRENTLY on disk under lock at the end
-    # (see _update_json_sidecar's own docstring), rather than blindly
-    # overwriting with this possibly-stale, unlocked-read snapshot.
-    # Safe as an add-only merge: this loop never removes cache entries.
-    updates = {}
 
-    out = []
+def _listing_key(area):
+    # abspath is lexical: realpath would access the NAS on every request.
+    return str(area.id) + ':' + os.path.abspath(area.storage_path or '')
+
+
+def _cached_area(area):
+    if not area.storage_path:
+        return [], {'ready': True, 'pending': False, 'error': False}
+    app = current_app._get_current_object()
+    area_id = area.id
+    storage_path = area.storage_path
+
+    def scan(publish, rescan):
+        with app.app_context():
+            # Load a fresh ORM object in the background thread's own session.
+            fresh = db.session.get(FileArea, area_id)
+            if fresh is None or fresh.storage_path != storage_path:
+                raise OSError('File area storage changed during refresh')
+            if rescan:
+                _clear_desc_cache(fresh)
+            return _scan_area(fresh, publish=publish, strict=True)
+
+    return _listing_cache().get(_listing_key(area), scan)
+
+
+def _invalidate_listing(area, rescan=False):
     try:
-        for name in sorted(os.listdir(area.storage_path)):
-            if name.startswith('.'):
-                continue
-            full = os.path.join(area.storage_path, name)
-            if not os.path.isfile(full):
-                continue
-            try:
-                st = os.stat(full)
-            except OSError:
-                continue
-
-            description = tic_descs.get(name, '') or ''
-            if not description:
-                entry = cache.get(name)
-                if (isinstance(entry, dict)
-                        and entry.get('mtime') == int(st.st_mtime)
-                        and entry.get('size') == st.st_size):
-                    description = entry.get('description', '') or ''
-                else:
-                    try:
-                        description = extract_archive_description(full) or ''
-                    except Exception:
-                        description = ''
-                    updates[name] = {
-                        'mtime': int(st.st_mtime),
-                        'size': st.st_size,
-                        'description': description,
-                    }
-
-            out.append({
-                'name': name,
-                'size': st.st_size,
-                'mtime': datetime.datetime.fromtimestamp(st.st_mtime),
-                'description': description,
-                'is_image': _is_image(name),
-            })
+        _listing_cache().invalidate(_listing_key(area), rescan=rescan)
     except OSError:
-        pass
-
-    if updates:
-        def _mutate(cache):
-            cache.update(updates)
-            return cache
-        _update_json_sidecar(_desc_cache_path(area), _mutate)
-    return out
+        current_app.logger.exception('Cannot invalidate file listing for %s', area.tag)
 
 
-def _area_file_stats(area):
-    """Cheap (count, total_size) summary scan for the area-index page.
+def _scan_area(area, publish=None, strict=False):
+    """Scan once per refresh, publishing metadata before archive extraction.
 
-    Real perf bug found live: index() used to call the full
-    _scan_area() per visible area just to get these two numbers for the
-    summary row -- paying for a TicFile DB query, the description-cache
-    JSON load/save, and (for anything not already cached) an archive
-    extraction to pull FILE_ID.DIZ, on every area, on every load of the
-    area list. None of that is needed for a count and a total size, so
-    this does a plain directory scan (still real disk I/O -- can't avoid
-    that for a live count without a DB-side cached counter, a bigger
-    change than this fix -- but skips everything else _scan_area() does).
+    Existing TIC and manual description caches keep their precedence. A
+    single scandir stat per entry replaces the old isfile + stat pair.
     """
-    if not area.storage_path or not os.path.isdir(area.storage_path):
-        return 0, 0
-    count = 0
-    total_size = 0
+    if not area.storage_path:
+        return []
+    tic_descs = {t.filename: t.description or '' for t in
+                 TicFile.query.filter_by(file_area_id=area.id, status='filed').all()}
+    cache = _read_json_sidecar(_desc_cache_path(area))
+    updates = {}
+    out = []
+    missing = []
     try:
-        with os.scandir(area.storage_path) as it:
-            for entry in it:
-                if entry.name.startswith('.'):
+        with os.scandir(area.storage_path) as entries:
+            for entry in entries:
+                name = entry.name
+                if name.startswith('.'):
                     continue
                 try:
-                    if not entry.is_file():
+                    st = entry.stat()
+                    if not stat.S_ISREG(st.st_mode):
                         continue
-                    total_size += entry.stat().st_size
-                    count += 1
+                except FileNotFoundError:
+                    continue  # Removed while scanning.
                 except OSError:
+                    if strict:
+                        raise
                     continue
+                description = tic_descs.get(name, '')
+                cached = cache.get(name)
+                valid = (isinstance(cached, dict)
+                         and cached.get('mtime') == int(st.st_mtime)
+                         and cached.get('size') == st.st_size)
+                if not description and valid:
+                    description = cached.get('description', '') or ''
+                row = {'name': name, 'size': st.st_size,
+                       'mtime': datetime.datetime.fromtimestamp(st.st_mtime),
+                       'description': description, 'is_image': _is_image(name)}
+                out.append(row)
+                if not description and not valid:
+                    missing.append((row, entry.path, st))
     except OSError:
-        pass
-    return count, total_size
+        if strict:
+            raise
+        return []
+    out.sort(key=lambda row: row['name'])
+    if publish:
+        publish(out)
+    for row, full, st in missing:
+        # Avoid probing multi-GB disk images for archive descriptions.
+        # Manual/TIC descriptions still work regardless of file size.
+        description = ''
+        if st.st_size <= 64 * 1024 * 1024:
+            try:
+                description = extract_archive_description(full) or ''
+            except Exception:
+                current_app.logger.exception('Description extraction failed: %s', full)
+        row['description'] = description
+        updates[row['name']] = {'mtime': int(st.st_mtime), 'size': st.st_size,
+                                'description': description}
+    if updates:
+        def mutate(cache):
+            cache.update(updates)
+            return cache
+        _update_json_sidecar(_desc_cache_path(area), mutate)
+    return out
 
 
 @file_areas_bp.route('/')
@@ -405,8 +414,10 @@ def index():
     # Annotate with file count for the listing page.
     rows = []
     for a in visible:
-        count, total_size = _area_file_stats(a)
-        rows.append({'area': a, 'count': count, 'total_size': total_size})
+        files, state = _cached_area(a)
+        rows.append({'area': a, 'count': len(files),
+                     'total_size': sum(f['size'] for f in files),
+                     'listing_state': state})
     # Grouped-by-category display, same flat walk-and-bucket shape
     # games.py's own lobby() route + templates/games/lobby.html already
     # established for door games -- added because file areas had no
@@ -430,7 +441,10 @@ def index():
         if slug not in cat_order:
             cat_order.append(slug)
     return render_template('file_areas/index.html', rows=rows, grouped=grouped,
-                           cat_order=cat_order, cat_names=cat_names)
+                           cat_order=cat_order, cat_names=cat_names,
+                           listing_pending=any(r['listing_state']['pending']
+                                               and not r['listing_state']['ready']
+                                               for r in rows))
 
 
 @file_areas_bp.route('/<int:area_id>')
@@ -439,7 +453,7 @@ def view_area(area_id):
     area = FileArea.query.get_or_404(area_id)
     if not _visible_to(current_user, area):
         abort(403)
-    files = _scan_area(area)
+    files, listing_state = _cached_area(area)
     sort = request.args.get('sort', '-date')
     if sort not in ('name', '-name', 'date', '-date', 'size', '-size'):
         sort = '-date'
@@ -457,7 +471,8 @@ def view_area(area_id):
     page_files = pagination.slice(files)
 
     return render_template('file_areas/area.html', area=area, files=page_files,
-                           sort=sort, pagination=pagination)
+                           sort=sort, pagination=pagination,
+                           listing_state=listing_state)
 
 
 @file_areas_bp.route('/<int:area_id>/rescan-descriptions', methods=['POST'])
@@ -469,10 +484,9 @@ def rescan_descriptions(area_id):
     if not getattr(current_user, 'is_admin', False):
         abort(403)
     area = FileArea.query.get_or_404(area_id)
-    _clear_desc_cache(area)
-    files = _scan_area(area)
-    flash(f'Re-scanned descriptions for {len(files)} file(s) in '
-          f'{area.name or area.tag}.', 'success')
+    _invalidate_listing(area, rescan=True)
+    _cached_area(area)
+    flash('File descriptions will be refreshed in the background.', 'success')
     return redirect(url_for('file_areas.view_area', area_id=area.id))
 
 
@@ -1038,8 +1052,9 @@ def manage_files(area_id):
     if not getattr(current_user, 'is_admin', False):
         abort(403)
     area = FileArea.query.get_or_404(area_id)
-    files = _scan_area(area)
-    return render_template('file_areas/manage.html', area=area, files=files)
+    files, listing_state = _cached_area(area)
+    return render_template('file_areas/manage.html', area=area, files=files,
+                           listing_state=listing_state)
 
 
 @file_areas_bp.route('/<int:area_id>/manage/delete', methods=['POST'])
@@ -1076,6 +1091,7 @@ def manage_delete(area_id):
             cache.pop(filename, None)
             return cache
         _update_json_sidecar(_desc_cache_path(area), _mutate)
+        _invalidate_listing(area)
         flash(f'Deleted {filename}.', 'success')
     except OSError as exc:
         flash(f'Delete failed: {exc}', 'danger')
@@ -1130,6 +1146,7 @@ def manage_desc(area_id):
             cache[filename] = entry
             return cache
         _update_json_sidecar(_desc_cache_path(area), _mutate)
+        _invalidate_listing(area)
         flash(f'Description updated for {filename}.', 'success')
     except OSError as exc:
         flash(f'Failed: {exc}', 'danger')

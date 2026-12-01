@@ -21,6 +21,8 @@
     {% endif %}
 </div>
 
+{% include "file_areas/listing_status.html" %}
+
 <div class="card mb-3">
     <div class="card-body p-0">
     {% if files %}
@@ -86,7 +88,7 @@
             </tbody>
         </table>
     {% else %}
-        <div class="p-3 text-muted">No files in this area yet.</div>
+        <div class="p-3 text-muted">{% if listing_state and not listing_state.ready %}The file listing is not ready yet.{% else %}No files in this area yet.{% endif %}</div>
     {% endif %}
     </div>
 </div>
