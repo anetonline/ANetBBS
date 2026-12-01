@@ -591,6 +591,26 @@
                             </a>
                         </li>
                     {% endif %}
+                    <li class="nav-item dropdown">
+                        <button id="site-language" class="nav-link dropdown-toggle" type="button"
+                                data-bs-toggle="dropdown" aria-expanded="false"
+                                aria-label="{{ t("language.label", "Language") }} ({{ current_language | upper }})">
+                            <i class="bi bi-globe2" aria-hidden="true"></i> {{ current_language | upper }}
+                        </button>
+                        <form class="dropdown-menu dropdown-menu-end" aria-labelledby="site-language"
+                              method="post" action="{{ url_for('set_language') }}">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <input type="hidden" name="return_to" value="{{ request.full_path or request.path }}">
+                            {% if current_language not in ('en', 'es') %}
+                            <span class="dropdown-item-text" aria-current="true">{{ current_language }}</span>
+                            {% endif %}
+                            {% for code, label in (('es', 'Español'), ('en', 'English')) %}
+                            <button type="submit" name="language" value="{{ code }}" lang="{{ code }}"
+                                    class="dropdown-item{% if current_language == code %} active{% endif %}"
+                                    {% if current_language == code %}aria-current="true"{% endif %}>{{ label }}</button>
+                            {% endfor %}
+                        </form>
+                    </li>
                     {# Hackers (1995) secret easter egg — only visible with the Hackers theme #}
                     {% if effective_theme and effective_theme.is_active and effective_theme.css_variables and '"hackers"' in effective_theme.css_variables %}
                     <li class="nav-item">
@@ -638,19 +658,6 @@
                 <button class="btn btn-primary btn-sm" type="submit">
                     <i class="bi bi-search"></i> {{ t("nav.search", "Search") }}
                 </button>
-            </form>
-            <form class="d-flex flex-wrap align-items-center gap-2 ms-lg-auto" method="post" action="{{ url_for('set_language') }}">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <input type="hidden" name="return_to" value="{{ request.full_path or request.path }}">
-                <label for="site-language" class="small mb-0">{{ t("language.label", "Language") }}</label>
-                <select id="site-language" name="language" class="form-select form-select-sm w-auto">
-                    {% if current_language not in ('en', 'es') %}
-                    <option value="{{ current_language }}" selected>{{ current_language }}</option>
-                    {% endif %}
-                    <option value="en" {% if current_language == 'en' %}selected{% endif %}>English</option>
-                    <option value="es" {% if current_language == 'es' %}selected{% endif %}>Español</option>
-                </select>
-                <button type="submit" class="btn btn-outline-secondary btn-sm">{{ t("language.apply", "Apply") }}</button>
             </form>
         </div>
     </div>

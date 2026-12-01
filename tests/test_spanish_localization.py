@@ -585,7 +585,7 @@ def test_profile_preserves_existing_custom_language(localized_app, client, make_
     page = _soup(client.get('/profile/edit'))
     custom = page.select_one('#language option[value=eo]')
     assert custom is not None and custom.has_attr('selected')
-    assert page.select_one('#site-language option[value=eo]').has_attr('selected')
+    assert page.select_one('form[aria-labelledby=site-language] [aria-current=true]').get_text(strip=True) == 'eo'
     unchanged = _post(client, '/language', {'language': 'eo', 'return_to': '/profile/edit'},
                       token_path='/profile/edit')
     assert unchanged.status_code == 302
@@ -597,7 +597,7 @@ def test_profile_preserves_existing_custom_language(localized_app, client, make_
     with localized_app.app_context():
         assert db.session.get(User, user_id).language == 'eo'
     logged_out = _soup(_logout(client))
-    assert logged_out.select_one('#site-language option[value=eo]').has_attr('selected')
+    assert logged_out.select_one('form[aria-labelledby=site-language] [aria-current=true]').get_text(strip=True) == 'eo'
     unchanged = _post(client, '/language', {'language': 'eo'}, token_path='/auth/login')
     assert unchanged.status_code == 302
 
