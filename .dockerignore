@@ -61,3 +61,4 @@ backups/
 
 # Optional Lightbar Door Menus are installed into shared DATA_DIR by the sysop.
 anetbbs/addons/lightbar_doors/
+anetbbs/addons/console/

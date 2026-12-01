@@ -127,6 +127,7 @@ once.
 - [38 — Add-ons (admin page for optional, not-in-the-stock-release pieces)](38-addons.md)
 - [39 — fsxNet IBOL/IBLC (real InterBBS Oneliners + Last Callers)](39-fsxnet-interbbs.md)
 - [40 — The Shattered Realm (built-in native multiplayer text MUD)](40-mud.md)
+- [42 — ANetBBS Console (optional add-on: full-screen sysop console)](42-anetbbs-console.md)
 
 ### Reference
 

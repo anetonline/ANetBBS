@@ -8,3 +8,9 @@
 # importable -- `python -m unittest discover` fails on it too, not
 # just `pytest tests/`.
 pytest>=7.0.0
+
+# ANetBBS Console add-on tests (tests/test_console_addon_ui.py). The
+# add-on bundles its own copy of these; same pins as
+# tools/console_addon_requirements.txt. Not needed by the stock install.
+textual==8.2.8
+rich==15.0.0

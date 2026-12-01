@@ -127,7 +127,7 @@ DOC_CATEGORIES = [
         '09-multinode-nodespy', '11-spam-control',
         '12-upgrading', '31-social-posting', '32-node-monitor',
         '21-scheduled-events', '28-anetbbs-cfg', '33-presence-alerts',
-        '23-webhooks', '38-addons',
+        '23-webhooks', '38-addons', '42-anetbbs-console',
     ]),
     ('Messaging & Networks', 'bi-envelope', [
         '06-echomail', '19-email', '34-jam-export',

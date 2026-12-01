@@ -6,6 +6,11 @@ server`: a live node list, Today/Total activity stats, a `bbs.log`
 viewer, one-key access to `anetbbs-cfg`, a light/dark theme toggle,
 and mouse support, all in one screen.
 
+For a richer windowed version (node spy, filtered log, service status
+and built-in config editors), see the optional
+[ANetBBS Console](42-anetbbs-console.md) add-on. `anetbbs-monitor`
+stays the lightweight, no-extra-download option.
+
 It's a new front end, not new tracking: the node list's data is the
 same `NodeActivity` data the web admin's Control Center → NodeSpy
 panel and the in-BBS Sysop Tools → Node Monitor already show and can

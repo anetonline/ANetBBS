@@ -388,7 +388,7 @@ DEFAULT_TRANSLATIONS = {
         'admin.hub.section.settings': 'Configuración',
         'admin.hub.section.system': 'Sistema y herramientas del SysOp',
         'admin.hub.section.users': 'Gestión de usuarios',
-        'admin.hub.tool.addons.index.description': 'Extras opcionales como Enhanced Client y fuentes TheDraw',
+        'admin.hub.tool.addons.index.description': 'Extras opcionales como ANetBBS Console, Lightbar Door Menus, Enhanced Client y fuentes TheDraw',
         'admin.hub.tool.addons.index.label': 'Complementos',
         'admin.hub.tool.admin.activity.description': 'Actividad del sistema',
         'admin.hub.tool.admin.activity.label': 'Registro de actividad',

@@ -45,6 +45,9 @@
         </div>
         <div class="card-body">
           <p class="card-text small text-muted">{{ item.description }}</p>
+          {% if item.usage and item.installed %}
+          <p class="small mb-2"><i class="bi bi-terminal"></i> {{ item.usage }}</p>
+          {% endif %}
           {% if item.configured %}
             <button class="btn btn-sm btn-success addon-install-btn" data-id="{{ item.id }}">
               <i class="bi bi-download"></i> Download &amp; Install

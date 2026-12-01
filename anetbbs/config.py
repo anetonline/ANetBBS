@@ -469,6 +469,13 @@ class Config:
         'https://github.com/anetonline/ANetBBS/releases/download/addons/'
         'ANetBBS-LightbarDoors-addon-v1.0.0.tar.gz')
 
+    # ANetBBS Console (tools/build_console_addon.sh). Version-less asset
+    # name so this default never goes stale when the add-on is rebuilt.
+    CONSOLE_ADDON_URL = os.environ.get(
+        'CONSOLE_ADDON_URL',
+        'https://github.com/anetonline/ANetBBS/releases/download/addons/'
+        'ANetBBS-Console-addon.tar.gz')
+
     ENHANCED_CLIENT_ADDON_URL = os.environ.get(
         'ENHANCED_CLIENT_ADDON_URL',
         'https://github.com/anetonline/ANetBBS/releases/download/addons/'

@@ -1,3 +1,35 @@
+# ANetBBS v1.1.86 — optional ANetBBS Console
+
+- Add ANetBBS Console to Admin → Add-ons: a full-screen sysop console for
+  SSH or the local terminal, started with the new `anetbbs-console`
+  command. Installing it needs no restart.
+- Dashboard with today's stats, a 24-hour calls graph, every node slot
+  and recent log lines; spy on a caller's screen (the NodeSpy snapshot)
+  and kick a node, both reusing the existing NodeSpy/monitor logic.
+- Last Callers, a live `bbs.log` viewer with text and level filters and
+  bounded memory use, and read-only systemd service status with journal
+  viewing.
+- Native editors for Boards, File Areas, File Area Categories, Scheduled
+  Events and Login Modules, built on the existing `anetbbs-cfg` data
+  layer and validation rules; every other section opens in its classic
+  `anetbbs-cfg` screen.
+- Modern and Classic themes (saved per install), the command palette,
+  mouse support and a compact layout for 80×24 terminals.
+- The add-on bundles hash-pinned, pure-Python copies of Textual and its
+  dependencies, so it works on x86-64, Raspberry Pi, Alpine and Docker
+  with nothing extra to install. Reinstalling replaces the add-on
+  directory as a whole rather than merging into it.
+- `anetbbs-cfg` and `anetbbs-monitor` are unchanged. Without the add-on,
+  `anetbbs-console` explains how to install it.
+- The add-on source stays out of the stock release and Docker image and
+  has its own CI step. New guide: ANetBBS Console.
+
+The add-on is published separately as ANetBBS-Console-addon.tar.gz on the
+addons release (built by tools/build_console_addon.sh). No database
+migration is needed.
+
+---
+
 # ANetBBS v1.1.85 — Spanish taglines and navigation language menu
 
 - Localize all 215 stock taglines for Spanish accounts in web composers

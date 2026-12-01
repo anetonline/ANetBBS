@@ -24,7 +24,9 @@ settings changes, never a triggered restart.
 """
 import os
 import importlib
+import shutil
 import tarfile
+import uuid
 import zipfile
 
 from flask import Blueprint, current_app, jsonify, render_template, request
@@ -69,6 +71,11 @@ def _lightbar_doors_installed(app):
     return installed(app.config)
 
 
+def _console_installed(app):
+    from ..console_launcher import installed
+    return installed(app.config)
+
+
 # Fixed, in-code registry -- these are deploy-time options (which
 # GitHub Release a sysop pointed each URL config key at), not database
 # rows, same spirit as TDF_FONTS_PACK_URL itself being a config var.
@@ -88,6 +95,30 @@ ADDONS = [
         'needs_restart': None,
         'installed_check': _lightbar_doors_installed,
         'toggleable': True,
+    },
+    {
+        'id': 'console',
+        'name': 'ANetBBS Console',
+        'description': ('Full-screen sysop console for SSH: live dashboard, '
+                        'node spy and kick, log viewer, service status and '
+                        'configuration editors. Brings its own copy of the '
+                        'Textual library, so nothing else needs installing.'),
+        'usage': 'Run anetbbs-console from a shell on the BBS host.',
+        'url_config_key': 'CONSOLE_ADDON_URL',
+        'archive_format': 'tar.gz',
+        'extract_mode': 'addon_data',
+        'archive_prefix': 'anetbbs/addons/console/',
+        'data_subdir': 'addons/console',
+        # Kept in sync with tools/build_console_addon.sh's manifest.
+        'allowed_prefixes': ('__init__.py', 'app.py', 'data.py', 'dialogs.py',
+                             'config_specs.py', 'console.tcss', 'README.txt',
+                             '_vendor/'),
+        # Reinstalling swaps in a fresh directory instead of writing over
+        # the old one, so files a newer bundled Textual no longer ships
+        # can't linger and get imported alongside the new version.
+        'replace_existing': True,
+        'needs_restart': None,
+        'installed_check': _console_installed,
     },
     {
         'id': 'enhanced_client',
@@ -233,6 +264,30 @@ def _extract_preserve_paths(entries, install_root, allowed_prefixes):
     return installed, skipped
 
 
+def _extract_replacing(entries, dest, allowed_prefixes):
+    """Extracts into a fresh sibling directory, then swaps it in for
+    dest. If the archive holds no matching files, dest is left exactly
+    as it was. The swap is two renames on the same filesystem; a crash
+    between them leaves the previous copy at dest + '.old-*', never a
+    half-written mix of two versions."""
+    parent = os.path.dirname(dest.rstrip(os.sep))
+    os.makedirs(parent, exist_ok=True)
+    tag = uuid.uuid4().hex[:8]
+    staging = f'{dest}.new-{tag}'
+    retired = f'{dest}.old-{tag}'
+    try:
+        installed, skipped = _extract_preserve_paths(entries, staging, allowed_prefixes)
+        if installed == 0:
+            return installed, skipped
+        if os.path.exists(dest):
+            os.rename(dest, retired)
+        os.rename(staging, dest)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+        shutil.rmtree(retired, ignore_errors=True)
+    return installed, skipped
+
+
 @addons_bp.route('/')
 @login_required
 def index():
@@ -252,6 +307,7 @@ def index():
             'installed': installed,
             'url_config_key': entry['url_config_key'],
             'needs_restart': entry.get('needs_restart'),
+            'usage': entry.get('usage'),
             'toggleable': entry.get('toggleable', False),
             'enabled': _lightbar_enabled() if entry.get('toggleable') else False,
         })
@@ -311,8 +367,12 @@ def install_addon(addon_id):
             selected = ((name[len(prefix):], data) for name, data in entries
                         if name.startswith(prefix))
             dest = os.path.join(current_app.config['DATA_DIR'], entry['data_subdir'])
-            installed, skipped = _extract_preserve_paths(
-                selected, dest, entry['allowed_prefixes'])
+            if entry.get('replace_existing'):
+                installed, skipped = _extract_replacing(
+                    selected, dest, entry['allowed_prefixes'])
+            else:
+                installed, skipped = _extract_preserve_paths(
+                    selected, dest, entry['allowed_prefixes'])
         elif entry['extract_mode'] == 'flatten':
             dest_dir = current_app.config.get(entry['dest_dir_config_key'], '')
             if not dest_dir:

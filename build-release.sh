@@ -84,6 +84,7 @@ git -C "$SCRIPT_DIR" ls-tree -r --name-only HEAD \
   | grep -v '^anetbbs/features/enhanced_protocol\.py$' \
   | grep -v '^anetbbs/enhanced_client/' \
   | grep -v '^anetbbs/addons/lightbar_doors/' \
+  | grep -v '^anetbbs/addons/console/' \
   | grep -v '^anetbbs/static/fonts/Flexi_IBM_VGA_False\.' \
   > "$FILE_LIST"
 
@@ -97,6 +98,12 @@ git -C "$SCRIPT_DIR" ls-tree -r --name-only HEAD \
 # session.py/menu_engine.py/games.py behavior that ships regardless and
 # stays in the stock tarball unchanged.
 grep -v -E '^tests/test_enhanced_(server_deadconn|protocol|client_block_chars|client_hex_to_rgb)\.py$' \
+  "$FILE_LIST" > "$FILE_LIST.tmp" && mv "$FILE_LIST.tmp" "$FILE_LIST"
+
+# ANetBBS Console add-on tests import anetbbs/addons/console/ (excluded
+# above). tests/test_console_launcher_and_install.py covers the stock
+# launcher and Add-ons entry and stays in the release.
+grep -v -E '^tests/test_console_addon_(data|ui)\.py$' \
   "$FILE_LIST" > "$FILE_LIST.tmp" && mv "$FILE_LIST.tmp" "$FILE_LIST"
 
 # Door-game trees and DOS game bundles are NOT part of the release.

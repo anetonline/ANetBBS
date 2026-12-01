@@ -37,7 +37,7 @@ def _read_requirements():
 
 setup(
     name="anetbbs",
-    version="1.1.85",
+    version="1.1.86",
     packages=find_packages(),
     # Matches install.sh's own already-documented real floor (it probes
     # for python3.12/3.11/3.10 in that order and accepts 3.10+) -- found
@@ -51,6 +51,7 @@ setup(
             'anetbbs-web=anetbbs.web_app:main',
             'anetbbs-cfg=anetbbs.cfg.app:main',
             'anetbbs-monitor=anetbbs.monitor.app:main',
+            'anetbbs-console=anetbbs.console_launcher:main',
             'anetbbs-install=anetbbs.installer.wizard:main',
             'anetbbs-upgrade=anetbbs.installer.upgrade:main',
             'anetbbs-symlinks=anetbbs.installer.symlinks:main',

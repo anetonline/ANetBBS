@@ -1,0 +1,17 @@
+# Pinned, hash-checked libraries bundled into the ANetBBS Console add-on
+# (tools/build_console_addon.sh). All pure-Python py3-none-any wheels,
+# resolved for Python 3.10 (ANetBBS's minimum) so one archive works on
+# every supported platform: x86-64, Raspberry Pi, Alpine, Docker.
+# To update: bump versions, re-resolve with
+#   pip download --only-binary=:all: --python-version 3.10 \
+#     --implementation py --abi none --platform any textual==X rich==Y
+# and replace the hashes with sha256sum of the downloaded wheels.
+linkify-it-py==2.2.0 --hash=sha256:3adc40eb5af300b2605fcfdb968c24e1d780a90f1f2221af7c15e5111e94d443
+markdown-it-py==4.3.0 --hash=sha256:7aa1511a46c39138de78d9eba92ce47e63124d8003fc98b3a351909e04239efa
+mdit-py-plugins==0.7.0 --hash=sha256:7f8e30403f3dd8bfe3afcdcbc6e61066d3f2e714167507b9c26eb385ec399353
+mdurl==0.1.2 --hash=sha256:84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8
+platformdirs==4.12.4 --hash=sha256:78bfb9db2a8471ed7eebe3c3c932da413911042994e699b384fbb4493fa872d7
+pygments==2.21.0 --hash=sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9
+rich==15.0.0 --hash=sha256:33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb
+textual==8.2.8 --hash=sha256:267375fd402dc8d981457212efa71f0e3365fd17bba144ba9bb3ed7563cb374a
+typing-extensions==4.16.0 --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8

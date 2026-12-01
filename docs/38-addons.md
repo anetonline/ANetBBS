@@ -1,7 +1,7 @@
 # Add-ons (Admin → Add-ons)
 
 One admin page for the optional, not-in-the-stock-release pieces --
-including [Lightbar Door Menus](41-lightbar-door-menus.md), the [Enhanced Client](37-enhanced-client.md) and the
+including [ANetBBS Console](42-anetbbs-console.md), [Lightbar Door Menus](41-lightbar-door-menus.md), the [Enhanced Client](37-enhanced-client.md) and the
 [TheDraw font pack](36-ansi-editor.md#thedraw-tdf-font-picker) -- each
 fetched from a GitHub Release asset URL you configure, with a single
 **Download & Install** button per item instead of a manual scp +
@@ -11,6 +11,17 @@ Nothing here is fetched automatically or on a schedule. The page just
 shows, for each add-on: whether it's already installed, whether a
 Release URL is configured for it, and (if configured) a button that
 downloads and extracts it on click.
+
+## ANetBBS Console
+
+[ANetBBS Console](42-anetbbs-console.md) is a full-screen sysop console
+started with `anetbbs-console` from a shell on the BBS host. It includes
+a live dashboard, node spy and kick, a log viewer, service status and
+configuration editors. Installing it needs no restart. It is stored
+under `DATA_DIR/addons/console/` together with its own copy of the
+Textual library, and reinstalling replaces that directory as a whole.
+`CONSOLE_ADDON_URL` selects the package and `CONSOLE_ADDON_SHA256` is
+its optional integrity pin.
 
 ## Lightbar Door Menus
 
