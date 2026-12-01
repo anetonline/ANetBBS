@@ -282,8 +282,15 @@ if __name__ == '__main__':
 
 
 def test_console_addon_has_separate_read_only_ci_coverage():
+    """Checkout-only check: .dockerignore excludes .github/, so inside the
+    CI image (where the main suite runs) the workflow file doesn't exist.
+    Same skip as tests/test_docker_ci_test_inputs.py."""
+    import pytest
     root = Path(__file__).resolve().parents[1]
-    workflow = (root / '.github' / 'workflows' / 'docker-build.yml').read_text()
+    workflow_path = root / '.github' / 'workflows' / 'docker-build.yml'
+    if not (workflow_path.is_file() and (root / '.dockerignore').is_file()):
+        pytest.skip('workflow/.dockerignore not present (inside the CI image)')
+    workflow = workflow_path.read_text()
     assert '"$PWD/anetbbs/addons/console:/app/anetbbs/addons/console:ro"' in workflow
     assert 'tests/test_console_addon_data.py' in workflow
     assert 'anetbbs/addons/console/' in (root / '.dockerignore').read_text().splitlines()

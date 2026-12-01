@@ -1,11 +1,27 @@
 # ANetBBS Changelog
 
-Current private test candidate: **`v1.1.86`** (December 2026). This file covers `v1.0.0`
+Current private test candidate: **`v1.1.87`** (December 2026). This file covers `v1.0.0`
 onward, which follows standard semantic versioning — patch releases are
 `v1.0.1`, `v1.0.2`, and so on. The full internal beta build-number
 history (`v1.0a1.1` through `v1.0b2.239`) that got the project to this
 release is preserved in
 [`CHANGELOG-beta.md`](CHANGELOG-beta.md).
+
+# ANetBBS v1.1.87 — CI fix and local CI-tree check
+
+- Fix the Docker CI test run: a new ANetBBS Console test read the GitHub
+  workflow file, which the container image deliberately leaves out. The
+  test now skips inside the image, like the existing CI-input checks, and
+  still runs from a normal checkout.
+- Add `tools/ci_image_tree_check.sh`, a Docker-free local approximation of
+  the CI test step. It runs CI's 15 batches against a `git archive` of the
+  commit with `.dockerignore` applied, with the workflow's bind-mounted
+  files restored, in a venv holding only the image's dependencies.
+  Default mode lists every failure; `--exact` stops at the first, as CI
+  does. It cannot reproduce the image's root user or system packages.
+- No functional changes to the BBS since v1.1.86.
+
+---
 
 # ANetBBS v1.1.86 — optional ANetBBS Console
 

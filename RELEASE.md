@@ -1,3 +1,19 @@
+# ANetBBS v1.1.87 — CI fix and local CI-tree check
+
+- Fix the Docker CI test run: a new ANetBBS Console test read the GitHub
+  workflow file, which the container image deliberately leaves out. The
+  test now skips inside the image, like the existing CI-input checks, and
+  still runs from a normal checkout.
+- Add `tools/ci_image_tree_check.sh`, a Docker-free local approximation of
+  the CI test step. It runs CI's 15 batches against a `git archive` of the
+  commit with `.dockerignore` applied, with the workflow's bind-mounted
+  files restored, in a venv holding only the image's dependencies.
+  Default mode lists every failure; `--exact` stops at the first, as CI
+  does. It cannot reproduce the image's root user or system packages.
+- No functional changes to the BBS since v1.1.86.
+
+---
+
 # ANetBBS v1.1.86 — optional ANetBBS Console
 
 - Add ANetBBS Console to Admin → Add-ons: a full-screen sysop console for
