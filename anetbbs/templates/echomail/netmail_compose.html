@@ -49,7 +49,7 @@
             <select name="tagline_id" id="qwknm_tagline_id" class="form-select" size="6">
                 <option value="">-- None --</option>
                 {% for t in taglines %}
-                <option value="{{ t.id }}">{{ t.text }}</option>
+                <option value="{{ t.id }}">{{ t.localized_text() }}</option>
                 {% endfor %}
             </select>
         </div>

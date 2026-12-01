@@ -1210,6 +1210,18 @@ DEFAULT_TRANSLATIONS['es'].update({
 })
 
 
+# Stock phrases use the existing insert-only MenuTranslation catalogue too.
+# Importing this pure-data module does not import models or require a Flask app.
+from .tagline_catalogue import SPANISH_TAGLINES, STOCK_TAGLINE_KEYS
+DEFAULT_TRANSLATIONS.setdefault('es', {}).update({
+    STOCK_TAGLINE_KEYS[source]: text for source, text in SPANISH_TAGLINES.items()
+})
+DEFAULT_TRANSLATIONS['es'].update({
+    'terminal.taglines.picker.title': 'Elige una coletilla',
+    'terminal.taglines.picker.hint': 'Arr/Ab Re/AvPag=mover  Intro=elegir  Q=sin coletilla',
+})
+
+
 def seed_default_translations():
     """Idempotent: insert any (lang, key) pair from DEFAULT_TRANSLATIONS
     that doesn't already have a MenuTranslation row. Never overwrites an

@@ -2735,14 +2735,26 @@ class Tagline(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
-def get_random_tagline():
+    def localized_text(self, language=None, *, translations=None):
+        """Resolve stock text for a composer; never mutate the canonical row."""
+        from .features.tagline_catalogue import STOCK_TAGLINE_KEYS
+        key = STOCK_TAGLINE_KEYS.get(self.text)
+        if key is None:
+            return self.text
+        if translations is not None:
+            return translations.get(key, self.text)
+        from .features.i18n import translate
+        return translate(key, self.text, _language=language)
+
+
+def get_random_tagline(language=None):
     """Return one random active Tagline's text, or None if the pool is
     empty/all disabled. Shared helper for every compose path (web routes
     + the terminal ANEdit editor) so the selection logic lives in one
     place."""
     import random
     pool = Tagline.query.filter_by(is_active=True).all()
-    return random.choice(pool).text if pool else None
+    return random.choice(pool).localized_text(language) if pool else None
 
 
 def get_active_taglines():
@@ -2752,6 +2764,23 @@ def get_active_taglines():
     be able to see it"), replacing the earlier "add a random one, blind"
     UX with an explicit browse-and-choose one."""
     return Tagline.query.filter_by(is_active=True).order_by(Tagline.text).all()
+
+
+def get_active_tagline_choices(language=None):
+    """Detached (id, label) choices, using one batched translation lookup.
+
+    Native sessions must pass their account language explicitly: they have
+    no HTTP current_user. Close the app context before waiting on terminal I/O.
+    """
+    from .features.i18n import current_language, get_translations
+    from .features.tagline_catalogue import STOCK_TAGLINE_KEYS
+    language = current_language() if language is None else language
+    rows = get_active_taglines()
+    keys = {STOCK_TAGLINE_KEYS[row.text] for row in rows
+            if row.text in STOCK_TAGLINE_KEYS}
+    translations = get_translations(language, keys)
+    return [(row.id, row.localized_text(language, translations=translations))
+            for row in rows]
 
 
 def format_tagline_append(tagline_text):

@@ -345,7 +345,7 @@ def compose(reply_to=None):
             from ..models import Tagline, format_tagline_append
             _t = Tagline.query.filter_by(id=_tagline_id, is_active=True).first()
             if _t:
-                body = body.rstrip('\n') + format_tagline_append(_t.text)
+                body = body.rstrip('\n') + format_tagline_append(_t.localized_text())
 
         # Real Medium finding from a security/performance audit
         # (2026-09-02): the sysop-configured word-filter blocklist is

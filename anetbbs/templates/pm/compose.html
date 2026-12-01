@@ -32,7 +32,7 @@
                         <select name="tagline_id" id="pm_tagline_id" class="form-select" size="6">
                             <option value="">{{ t('messages.no_tagline', '-- None --') }}</option>
                             {% for tagline in taglines %}
-                            <option value="{{ tagline.id }}">{{ tagline.text }}</option>
+                            <option value="{{ tagline.id }}">{{ tagline.localized_text() }}</option>
                             {% endfor %}
                         </select>
                     </div>
