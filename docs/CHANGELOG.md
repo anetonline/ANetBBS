@@ -1,11 +1,35 @@
 # ANetBBS Changelog
 
-Current private test candidate: **`v1.1.84`** (December 2026). This file covers `v1.0.0`
+Current private test candidate: **`v1.1.85`** (December 2026). This file covers `v1.0.0`
 onward, which follows standard semantic versioning — patch releases are
 `v1.0.1`, `v1.0.2`, and so on. The full internal beta build-number
 history (`v1.0a1.1` through `v1.0b2.239`) that got the project to this
 release is preserved in
 [`CHANGELOG-beta.md`](CHANGELOG-beta.md).
+
+# ANetBBS v1.1.85 — Spanish taglines and navigation language menu
+
+- Localize all 215 stock taglines for Spanish accounts in web composers
+  and the shared terminal picker. Preserve custom wording, fixed profile
+  taglines, disabled entries and previously published messages.
+- Move the web language selector into the shared navigation, preserving
+  CSRF protection, account/cookie preferences and the current page.
+  Include keyboard navigation, mobile layouts and native form fallbacks.
+- Keep the language dropdown compatible with Command Deck positioning,
+  theme colors and active-choice contrast.
+- Load Lightbar Door Menus through Python's import loader, preserving
+  rapid add-on updates without stale bytecode and passing the code scan.
+- Add the stock-tagline localization guide to Messaging & Networks docs.
+
+Upgrade notes: no database migration. Spanish tagline translations use
+insert-only catalogue seeding and preserve SysOp overrides. The optional
+Lightbar Door Menus package remains v1.0.0; no add-on re-upload is needed.
+
+Validation: 228 focused release/regression tests and 758 subtests passed
+on the merged code. Bandit (medium+ severity) and Pyflakes passed. The
+merged main commit also passed GitHub's full Docker build/test workflow.
+
+---
 
 # ANetBBS v1.1.84 — optional Lightbar Door Menus
 
