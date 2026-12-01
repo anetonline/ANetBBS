@@ -8,6 +8,8 @@ on:
       - 'anetbbs/**'
       - 'tests/*tagline*'
       - 'tests/test_taglines_i18n*.py'
+      - 'tests/test_docs_categories.py'
+      - 'docs/tagline-localization.md'
       - '.github/workflows/taglines-i18n.yml'
   workflow_dispatch:
 
@@ -42,3 +44,4 @@ jobs:
           tests/test_terminal_tagline_prompt.py
           tests/test_anedit_tagline_toggle.py
           tests/test_read_echo_area_reply_tagline_prompt.py
+          tests/test_docs_categories.py

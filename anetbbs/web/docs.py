@@ -132,7 +132,7 @@ DOC_CATEGORIES = [
     ('Messaging & Networks', 'bi-envelope', [
         '06-echomail', '19-email', '34-jam-export',
         '20-federation', '39-fsxnet-interbbs', '27-mrc-chat',
-        'MSP_LOOPBACK_TEST',
+        'MSP_LOOPBACK_TEST', 'tagline-localization',
     ]),
     ('Files & Transfers', 'bi-folder2-open', [
         '07-file-areas', 'FILEBASE-MIGRATION',

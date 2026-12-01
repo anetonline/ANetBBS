@@ -61,7 +61,7 @@ python -m pytest -q tests/test_taglines_i18n.py \
   tests/test_taglines_i18n_surfaces.py tests/test_taglines_i18n_terminal.py \
   tests/test_taglines_model_and_admin.py tests/test_taglines_web_compose_integration.py \
   tests/test_terminal_tagline_prompt.py tests/test_anedit_tagline_toggle.py \
-  tests/test_read_echo_area_reply_tagline_prompt.py
+  tests/test_read_echo_area_reply_tagline_prompt.py tests/test_docs_categories.py
 ```
 
 The focused GitHub Actions workflow runs that set on Linux. It supplements the
