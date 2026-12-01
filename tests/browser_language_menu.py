@@ -119,6 +119,7 @@ def main(out, case):
                         expect(page.locator('html')).to_have_attribute('lang', language)
                         page.wait_for_function('() => Boolean(window.bootstrap && window.bootstrap.Dropdown)')
                         expect(page.locator('#site-language')).to_contain_text(language.upper())
+                        expect(page.locator('#site-language')).to_have_attribute('data-bs-display', 'static')
                         assert page.locator('#site-language').evaluate('(e) => !!e.closest("nav.navbar")')
                         assert page.locator('form[action="/language"]').count() == 1
                         assert page.locator('.bbs-search-form #site-language').count() == 0
@@ -255,6 +256,17 @@ def main(out, case):
                         loaded(page, 'en')
                         checked('account language wins over a conflicting anonymous preference, as before')
                         context.close()
+                        themed = browser.new_context(viewport={'width': 390, 'height': 844},
+                                                     is_mobile=True, has_touch=True)
+                        themed_page = themed.new_page()
+                        themed_page.goto(base + '/wiki/?menu=command-deck')
+                        change(themed_page, 'es', True)
+                        open_menu(themed_page, True)
+                        box = themed_page.locator('#site-language-menu').bounding_box()
+                        assert box and 0 <= box['x'] and box['x'] + box['width'] <= 390
+                        themed_page.screenshot(path=str(out / 'language-menu-command-deck-mobile-es.png'))
+                        checked('Command Deck mobile: static-position dropdown, touch selection and viewport bounds')
+                        themed.close()
                         for javascript in (False, True):
                             fallback = browser.new_context(java_script_enabled=javascript,
                                                            viewport={'width': 390, 'height': 844})
