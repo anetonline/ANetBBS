@@ -31,6 +31,7 @@ class ScriptedSocket:
         self.offer = None
         self.eob_attempts = 0
         self.fail_second_eob = fail_second_eob
+        self.fail_next_non_eob = False
         self.closed = False
 
     def recv(self, size):
@@ -45,6 +46,10 @@ class ScriptedSocket:
         return value
 
     def sendall(self, frame):
+        is_command = bool(int.from_bytes(frame[:2], 'big') & 0x8000)
+        if self.fail_next_non_eob and (not is_command or frame[2] != binkp.CMD_EOB):
+            self.fail_next_non_eob = False
+            raise BrokenPipeError('scripted uncertain new-batch send')
         if int.from_bytes(frame[:2], 'big') & 0x8000:
             if frame[2] == binkp.CMD_FILE:
                 self.offer = ' '.join(frame[3:].decode('ascii').split()[:3])
@@ -107,14 +112,17 @@ def test_legacy_clean_returns_do_not_fabricate_protocol_completion(frames,
 
 
 @pytest.mark.parametrize('early_eobs', [1, 2])
-def test_real_interleaved_eobs_count_towards_completion(early_eobs, tmp_path, monkeypatch):
+def test_ack_between_interleaved_eobs_invalidates_completion(early_eobs, tmp_path, monkeypatch):
     peer = ScriptedSocket([
         *[command(binkp.CMD_EOB) for _ in range(early_eobs)], got_for_offer,
         *[command(binkp.CMD_EOB) for _ in range(2 - early_eobs)],
     ])
     client = client_for(peer, monkeypatch)
     result = client.poll([_FakeMessage()], data_dir=str(tmp_path))
-    assert result['session_completed'] is True
+    # The legacy receive loop still credits early EOBs to finish promptly,
+    # but GOT interrupted their sequence. Fewer than two fresh peer EOBs
+    # were observed after it; that does not prove a complete empty round.
+    assert result['session_completed'] is False
     assert result['sent'] == 1
     assert peer.eob_attempts == 2
 
@@ -154,6 +162,60 @@ def test_complete_inbound_file_allows_session_completion(interleaved, tmp_path, 
     replies = [frame[3:].decode('ascii') for frame in peer.sent
                if int.from_bytes(frame[:2], 'big') & 0x8000 and frame[2] == binkp.CMD_GOT]
     assert replies == [f'complete.pkt {len(packet)} 17']
+
+
+@pytest.mark.parametrize('traffic', ['file-data', 'data', 'nul', 'got'])
+def test_frames_between_eobs_do_not_prove_a_completed_batch(traffic, tmp_path, monkeypatch):
+    message = _FakeMessage()
+    message.msg_id = '1:114/0 session-outcome-between-eobs'
+    packet = binkp._build_ftn_packet([message], '1:114/0', '1:114/30')
+    between = {
+        'file-data': [command(binkp.CMD_FILE, f'between.pkt {len(packet)} 17 0'),
+                      binkp._build_data(packet)],
+        'data': [binkp._build_data(b'unsolicited bytes')],
+        'nul': [command(binkp.CMD_NUL, 'synthetic info')],
+        'got': [command(binkp.CMD_GOT, 'other.pkt 1 17')],
+    }[traffic]
+    peer = ScriptedSocket([command(binkp.CMD_EOB), *between, command(binkp.CMD_EOB)])
+    client = client_for(peer, monkeypatch)
+    result = client.poll(data_dir=str(tmp_path))
+    assert result['session_completed'] is False
+    assert client.session_completed is False
+    assert result['sent'] == 0
+    assert [row['msg_id'] for row in result['received']] == (
+        [message.msg_id] if traffic == 'file-data' else [])
+    assert peer.eob_attempts == 2 and peer.closed
+
+
+@pytest.mark.parametrize('outgoing', ['command', 'data'])
+@pytest.mark.parametrize('failed_send', [False, True])
+def test_our_traffic_invalidates_previously_observed_eobs(outgoing, failed_send,
+                                                        tmp_path, monkeypatch):
+    peer = ScriptedSocket([command(binkp.CMD_EOB), command(binkp.CMD_EOB)])
+    client = client_for(peer, monkeypatch)
+    client._connect()
+    try:
+        client._handshake()
+        for _ in range(2):
+            is_command, frame = client._recv_frame_logged()
+            assert is_command and frame == bytes([binkp.CMD_EOB])
+        peer.fail_next_non_eob = failed_send
+
+        def send_new_batch():
+            if outgoing == 'command':
+                client._send_cmd(binkp.CMD_NUL, 'synthetic new batch')
+            else:
+                client._send_data(b'synthetic new batch')
+
+        if failed_send:
+            with pytest.raises(BrokenPipeError, match='uncertain new-batch send'):
+                send_new_batch()
+        else:
+            send_new_batch()
+        assert client._receive_messages(str(tmp_path)) == []
+        assert client.session_completed is False
+    finally:
+        client._disconnect()
 
 
 def test_peer_error_during_send_remains_incomplete_after_eobs(tmp_path, monkeypatch):
