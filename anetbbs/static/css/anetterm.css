@@ -1,0 +1,59 @@
+/* ANetTerm -- browser terminal for door games and dial-out. */
+.anetterm {
+    position: relative;
+    display: inline-block;
+    background: #000;
+    border: 2px solid #1f6f6f;
+    border-radius: 6px;
+    padding: 8px;
+    box-shadow: 0 0 0 1px #000, 0 10px 30px rgba(0, 0, 0, .55), inset 0 0 40px rgba(0, 170, 170, .06);
+    max-width: 100%;
+}
+.anetterm:fullscreen {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: 0;
+    width: 100vw;
+    height: 100vh;
+}
+.anetterm-screen { line-height: 0; }
+/* The screen is a fixed 80x25; xterm's own scrollbar would eat a
+   column's width and jitter as scrollback fills, so it is hidden and
+   scrollback is browsed with the wheel or Shift+PgUp/PgDn instead. */
+.anetterm .xterm-viewport { scrollbar-width: none; }
+.anetterm .xterm-viewport::-webkit-scrollbar { display: none; }
+.anetterm .xterm { padding: 0; }
+.anetterm-badge {
+    position: absolute;
+    top: 10px;
+    right: 14px;
+    z-index: 20;
+    padding: 2px 10px;
+    font: 600 12px/1.6 system-ui, sans-serif;
+    letter-spacing: .04em;
+    color: #000;
+    background: #ffff55;
+    border-radius: 3px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, .6);
+    pointer-events: none;
+}
+.anetterm-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    font-size: .85rem;
+}
+.anetterm-toolbar label { display: inline-flex; align-items: center; gap: 4px; margin: 0; white-space: nowrap; }
+.anetterm-toolbar select { width: auto; display: inline-block; padding-top: 1px; padding-bottom: 1px; }
+.anetterm-outer { display: flex; justify-content: center; overflow-x: auto; }
+.anetterm-status {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: .8rem;
+    color: #6c9;
+    padding: 4px 2px;
+}

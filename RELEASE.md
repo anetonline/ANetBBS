@@ -1,3 +1,44 @@
+# ANetBBS v1.1.88 — Web Terminal: sixel, SyncTERM graphics, JPEG XL and scrollback
+
+- Rebuild the browser terminal used for web door games and the dial-out
+  Web Terminal as one shared client (ANetTerm): a fixed 80×25 screen in
+  the CGA palette and IBM VGA font, with CP437 block and box characters
+  drawn as solid shapes, zoom, full screen, and Save .ans capture.
+- Add SyncTERM pixel graphics: the `SyncTERM:C`/`SyncTERM:P` APC
+  commands for cached and inline PPM and JPEG XL images, PBM masks,
+  pixel buffers, Copy/Paste, flip and zoom. The behaviour follows
+  SyncTERM's own source (`term.c`, `bitmap_con.c`), including cache
+  listings that give base filenames, as doors such as Minesweeper expect.
+- Add JPEG XL: decoded by the browser where supported, and otherwise by
+  the jxl-oxide WebAssembly decoder, which loads only when needed and is
+  checked against an SRI hash.
+- Answer CTerm queries the way SyncTERM does (device attributes, CTerm
+  attributes, state reports, JPEG XL query, pixel geometry), so
+  Synchronet and other BBSes send their sixel, PPM and JPEG XL graphics.
+  Only pixel operations are claimed. A toolbar switch turns this off.
+- Scale sixel images from SyncTERM's 8×16 cell geometry to the drawn
+  size, so images cover the cells the BBS expects at any zoom.
+- Add scrollback (2,000 lines by default, adjustable or off). Browse it
+  with the mouse wheel or Shift+PgUp/PgDn; a SCROLLBACK tag shows while
+  viewing, and End, Esc or any key returns to the live screen.
+- Dial-out now negotiates telnet options (binary, suppress-go-ahead,
+  echo, terminal type `ansi-bbs`/`ansi`/`cp437`, window size 80×25)
+  instead of passing them through as stray characters. Local echo
+  follows the server, a Raw TCP mode is available, and keystrokes are
+  sent as CP437 with 0xFF escaped.
+- Pin xterm.js, its add-ons and the Socket.IO client to exact versions
+  with SRI hashes. The two terminal pages get a scoped CSP that allows
+  WebAssembly compilation and the jsDelivr connection for the JPEG XL
+  decoder.
+- Enhanced Client: remove the internal build tag from the connected
+  status line, and the leftover "TEST VERSION" label from the
+  server-start log message. Admin → Add-ons now downloads the add-on
+  package built from this release
+  (`ANetBBS-EnhancedClient-addon-v1.1.88.tar.gz`).
+- New guide: docs/43-web-terminal.md.
+
+---
+
 # ANetBBS v1.1.87 — CI fix and local CI-tree check
 
 - Fix the Docker CI test run: a new ANetBBS Console test read the GitHub

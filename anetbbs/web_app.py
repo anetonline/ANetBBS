@@ -1074,6 +1074,20 @@ def create_app(config_name=None):
         "base-uri 'self'; "
         "frame-ancestors 'self'"
     )
+    # The browser terminal pages (door games, dial-out Web Terminal) can
+    # decode JPEG XL images a BBS sends. Browsers without native JPEG XL
+    # get jxl-oxide's WebAssembly decoder, fetched from jsDelivr with an
+    # SRI hash (static/js/anetterm/anetterm.js) -- that needs
+    # 'wasm-unsafe-eval' (WebAssembly compilation only, not eval()) and
+    # connect-src for the CDN. Scoped to these two pages.
+    _CSP_TERMINAL = _CSP_DEFAULT.replace(
+        "script-src 'self' 'unsafe-inline' ",
+        "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' ").replace(
+        "connect-src 'self' ws: wss:; ",
+        "connect-src 'self' ws: wss: https://cdn.jsdelivr.net; ")
+    _CSP_TERMINAL_ENDPOINTS = ('games.play', 'web_terminal.index')
+    assert _CSP_TERMINAL != _CSP_DEFAULT
+
     # games.dos_frame is a standalone, isolated page (its own COOP/COEP
     # headers already carve it out from the main app above) that loads
     # EmulatorJS from its CDN -- a WASM-based in-browser emulator that
@@ -1161,6 +1175,9 @@ def create_app(config_name=None):
         elif endpoint == 'games.dos_frame':
             response.headers['Content-Security-Policy'] = _CSP_DOS_FRAME
             response.headers['X-Frame-Options'] = 'SAMEORIGIN'
+        elif endpoint in _CSP_TERMINAL_ENDPOINTS:
+            response.headers['Content-Security-Policy'] = _CSP_TERMINAL
+            response.headers['X-Frame-Options'] = 'DENY'
         elif endpoint.startswith('watch.'):
             # The public "Watch It Live" embed page must stay
             # embeddable from ANY origin -- explicitly no

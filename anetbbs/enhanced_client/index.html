@@ -144,12 +144,6 @@
 (function () {
   'use strict';
 
-  // Bumped by hand on every client-side change -- lets a screenshot
-  // (or a sysop's bug report) instantly confirm whether a fix is
-  // actually deployed/loaded (not served from a stale browser cache)
-  // instead of guessing from visual comparison alone.
-  var CLIENT_BUILD = 'build-7-no-clip';
-
   // 18x32 = a clean 2x multiple of the IBM VGA font's native 9x16
   // bitmap metrics -- rendered via the offscreen-canvas technique
   // below, not drawn directly at 32px (see _drawRunPixelPerfect()'s
@@ -396,7 +390,7 @@
   }
 
   ws.addEventListener('open', function () {
-    statusEl.textContent = 'ANetBBS Enhanced Client (' + CLIENT_BUILD + ') -- connected';
+    statusEl.textContent = 'ANetBBS Enhanced Client -- connected';
     // Pass the server's bot-defense gate (real users press a key before
     // the login screen appears) -- see session.py's _bot_gate().
     send({ type: 'key', ch: ' ' });

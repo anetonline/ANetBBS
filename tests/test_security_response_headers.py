@@ -90,6 +90,24 @@ class SecurityResponseHeadersTests(unittest.TestCase):
         # leak into the site-wide default policy.
         self.assertNotIn("'unsafe-eval'", resp.headers['Content-Security-Policy'])
 
+    def test_terminal_pages_get_wasm_for_jpeg_xl_and_nothing_else_does(self):
+        """The door-game and dial-out terminal pages may load the
+        jxl-oxide WebAssembly decoder (SRI-pinned, from jsDelivr) for
+        JPEG XL images; only those two pages get 'wasm-unsafe-eval' and
+        the CDN in connect-src. Never 'unsafe-eval'."""
+        client = self._logged_in_client()
+        for url in ('/terminal/', '/games/no-such-game-xyz/play'):
+            resp = client.get(url)
+            csp = resp.headers.get('Content-Security-Policy', '')
+            self.assertIn("'wasm-unsafe-eval'", csp, url)
+            self.assertNotIn("'unsafe-eval'", csp, url)
+            self.assertIn('connect-src \'self\' ws: wss: https://cdn.jsdelivr.net;', csp, url)
+            self.assertIn("frame-ancestors 'self'", csp, url)
+            self.assertEqual(resp.headers.get('X-Frame-Options'), 'DENY', url)
+        home = client.get('/').headers['Content-Security-Policy']
+        self.assertNotIn('wasm-unsafe-eval', home)
+        self.assertNotIn('connect-src \'self\' ws: wss: https://cdn.jsdelivr.net', home)
+
     def test_watch_page_stays_embeddable_from_any_origin(self):
         """The regression guard watch.py's own docstring asks for: this
         route must NEVER get an X-Frame-Options or CSP frame-ancestors

@@ -146,7 +146,7 @@ DOC_CATEGORIES = [
         '41-lightbar-door-menus',
     ]),
     ('Terminals & Clients', 'bi-terminal', [
-        '25-petscii', '37-enhanced-client',
+        '25-petscii', '37-enhanced-client', '43-web-terminal',
     ]),
     ('Web Features', 'bi-globe2', [
         '10-personal-pages', '13-image-galleries', '16-rss-reader',

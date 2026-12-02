@@ -75,6 +75,14 @@ class EnhancedClientNotLabeledTestVersionTests(unittest.TestCase):
         self.assertNotIn('(TEST)', html)
         self.assertNotIn('TEST VERSION', html)
 
+    def test_no_build_tag_in_status_line(self):
+        # The status line once read "ANetBBS Enhanced Client
+        # (build-7-no-clip) -- connected"; the internal build tag is gone.
+        html = CLIENT_HTML.read_text()
+        self.assertNotIn('CLIENT_BUILD', html)
+        self.assertNotIn('build-7', html)
+        self.assertIn("'ANetBBS Enhanced Client -- connected'", html)
+
 
 if __name__ == '__main__':
     unittest.main()

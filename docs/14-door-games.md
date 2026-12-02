@@ -80,7 +80,7 @@ external binary, drop file, or emulator involved, and it's seeded
 `Active=True` by default (`anetbbs/web_app.py`), so it's playable at
 `/games/` out of the box on every install. Each player gets their own
 persistent world. It runs natively over SSH, telnet, or the built-in
-web terminal.
+[web terminal](43-web-terminal.md).
 
 **Not to be confused with ANetCRAFT-Door** — a completely separate,
 standalone project (a C# .NET 8 door game) that happens to share a

@@ -4,11 +4,12 @@ Browser-based terminal — xterm.js front-end, socketio back-end.
 
 Lets a web user open a raw TCP socket (optionally TLS-wrapped) to ANY
 host:port (defaults to the local BBS's telnet port) right inside the
-browser tab — no native client required. This is a plain telnet-style
-pipe, not a protocol client: there's no telnet IAC option negotiation
-and no SSH implementation, so it works well against telnet/rlogin-style
-servers that just stream bytes but will not complete a real SSH
-handshake. This is the closest analog to fTelnet / SyncTERM-in-browser.
+browser tab — no native client required. Telnet option negotiation
+(BINARY, SGA, ECHO, TTYPE, NAWS) is handled here, server-side, by
+web/telnet_client.py; a "raw" mode skips it for plain TCP services.
+There is no SSH implementation. Everything screen-related (CP437,
+sixel, SyncTERM/CTerm graphics, scrollback) lives in the browser
+client, static/js/anetterm/.
 
 Architecture:
     Browser <—socketio—> Flask process <—TCP—> Remote BBS
@@ -27,6 +28,7 @@ from flask_login import login_required, current_user
 from flask_socketio import emit
 
 from ..core.net_safety import resolve_safe_destination as _resolve_safe_destination_impl
+from .telnet_client import TelnetNegotiator, escape_iac
 
 
 logger = logging.getLogger(__name__)
@@ -100,13 +102,27 @@ class _TermSession:
     """One browser tab's terminal — spawned greenthread reads from the
     outbound socket and forwards bytes to the user via socketio."""
 
-    def __init__(self, sid, host, port, use_ssl=False):
+    # Largest single term_input payload accepted. Keystrokes and the
+    # terminal's own query replies are tiny; this only stops one event
+    # from pushing an unbounded blob at the remote host.
+    MAX_INPUT = 65536
+
+    def __init__(self, sid, host, port, use_ssl=False, telnet=True):
         self.sid = sid
         self.host = host
         self.port = port
         self.use_ssl = use_ssl
         self.sock = None
         self.connected = False
+        self.telnet = TelnetNegotiator() if telnet else None
+        self._send_lock = threading.Lock()
+
+    def _send(self, raw):
+        sock = self.sock
+        if sock is None or not raw:
+            return
+        with self._send_lock:
+            sock.sendall(raw)
 
     def open(self):
         # _resolve_safe_destination() (see its own docstring) is the
@@ -139,9 +155,16 @@ class _TermSession:
         if self.sock is None or not self.connected:
             return
         if isinstance(data, str):
-            data = data.encode('utf-8', errors='replace')
+            # The screen side decodes CP437, so keystrokes and pastes go
+            # out as CP437 too (a pasted box-drawing character becomes
+            # its single CP437 byte, not three UTF-8 bytes).
+            data = data[:self.MAX_INPUT].encode('cp437', errors='replace')
+        else:
+            data = bytes(data[:self.MAX_INPUT])
+        if self.telnet is not None:
+            data = escape_iac(data)
         try:
-            self.sock.sendall(data)
+            self._send(data)
         except OSError as exc:
             self._emit('term_error', {'message': f'Write failed: {exc}'})
             self.connected = False
@@ -186,6 +209,19 @@ class _TermSession:
                 if chunk is not None:
                     if not chunk:
                         break  # remote closed cleanly
+                    if self.telnet is not None:
+                        echo_before = self.telnet.server_echo
+                        chunk, reply = self.telnet.feed(chunk)
+                        if reply:
+                            try:
+                                self._send(reply)
+                            except OSError:
+                                break
+                        if self.telnet.server_echo != echo_before:
+                            self._emit('term_echo',
+                                       {'server_echo': self.telnet.server_echo})
+                        if not chunk:
+                            continue
                     try:
                         text = chunk.decode('cp437', errors='replace')
                     except Exception:
@@ -281,18 +317,20 @@ def register_socketio_handlers(socketio):
             emit('term_error', {'message': f'Port {port} is not allowed for the web terminal.'})
             return False
         use_ssl = bool(data.get('use_ssl'))
+        telnet = (data.get('protocol') or 'telnet') != 'raw'
         with _lock:
             existing = _sessions.get(sid)
         if existing:
             existing.close()
 
-        sess = _TermSession(sid, host, port, use_ssl)
+        sess = _TermSession(sid, host, port, use_ssl, telnet=telnet)
         if not sess.open():
             return
         with _lock:
             _sessions[sid] = sess
         socketio.start_background_task(sess.run)
-        emit('term_connected', {'host': host, 'port': port, 'use_ssl': use_ssl})
+        emit('term_connected', {'host': host, 'port': port, 'use_ssl': use_ssl,
+                                'protocol': 'telnet' if telnet else 'raw'})
 
     @socketio.on('term_input', namespace='/term')
     def on_input(data):
@@ -301,7 +339,9 @@ def register_socketio_handlers(socketio):
             sess = _sessions.get(sid)
         if not sess:
             return
-        sess.write(data.get('data') or '')
+        payload = data.get('data') if isinstance(data, dict) else None
+        if isinstance(payload, str) and payload:
+            sess.write(payload)
 
     @socketio.on('term_close', namespace='/term')
     def on_close():

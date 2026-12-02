@@ -365,8 +365,7 @@ def main():
                     enhanced_cfg_merged, config_class.ENHANCED_HOST,
                     config_class.ENHANCED_PORT)
                 servers_to_stop.append(enhanced_server)
-                logger.info("Starting ANetBBS Enhanced Client server on %s:%d "
-                            "(TEST VERSION)",
+                logger.info("Starting ANetBBS Enhanced Client server on %s:%d",
                             config_class.ENHANCED_HOST, config_class.ENHANCED_PORT)
                 tasks.append(asyncio.ensure_future(enhanced_server.start()))
 
