@@ -1,11 +1,33 @@
 # ANetBBS Changelog
 
-Current private test candidate: **`v1.1.90`** (December 2026). This file covers `v1.0.0`
+Current private test candidate: **`v1.1.91`** (December 2026). This file covers `v1.0.0`
 onward, which follows standard semantic versioning — patch releases are
 `v1.0.1`, `v1.0.2`, and so on. The full internal beta build-number
 history (`v1.0a1.1` through `v1.0b2.239`) that got the project to this
 release is preserved in
 [`CHANGELOG-beta.md`](CHANGELOG-beta.md).
+
+# ANetBBS v1.1.91 — Enhanced Client installs like the other add-ons
+
+- Admin → Add-ons now installs the Enhanced Client the same way as the
+  other add-ons. Its files go in `DATA_DIR/addons/enhanced_client/`
+  instead of the program tree, so the web service doesn't need write
+  access to the program files, and core upgrades no longer remove it.
+  Reinstalling swaps in a fresh copy.
+- Add a "Run the Enhanced Client listener" switch to its Add-ons card.
+  `ENHANCED_ENABLED=true` still works. The listener starts with
+  `anetbbs.service`, so a change takes effect on the next restart.
+- The default download is now the version-less
+  `ANetBBS-EnhancedClient-addon.tar.gz` on the `addons` release, so it
+  doesn't go stale when the add-on is rebuilt.
+  `tools/build_enhanced_client_addon.sh` writes that file and its
+  `.sha256` alongside the versioned archive.
+- The older manual install into the program tree still works. When both
+  copies exist, the one installed from Add-ons is used.
+- The on/off switch is now shared by Lightbar Door Menus and the
+  Enhanced Client. The Lightbar switch behaves as before.
+
+---
 
 # ANetBBS v1.1.90 — Web Terminal wraps at column 80 like a BBS terminal
 

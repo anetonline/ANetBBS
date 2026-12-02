@@ -454,15 +454,6 @@ class Config:
         'TDF_FONTS_PACK_URL',
         'https://github.com/anetonline/ANetBBS/releases/download/addons/tdf-fonts.zip')
 
-    # Direct-download URL for the Enhanced Client add-on zip (see
-    # tools/build_enhanced_client_addon.sh) -- Admin -> Add-ons'
-    # install button fetches this and extracts it over the live
-    # install. Same reasoning and same "addons" release as
-    # TDF_FONTS_PACK_URL just above -- defaulting this doesn't enable
-    # anything by itself: installing just drops inert files (the
-    # add-on still needs ENHANCED_ENABLED=true and a restart to do
-    # anything), so there's no downside to every stock install's
-    # button working out of the box the same way the font pack's does.
     # Optional renderer; enabled separately via Admin -> Add-ons.
     LIGHTBAR_DOORS_ADDON_URL = os.environ.get(
         'LIGHTBAR_DOORS_ADDON_URL',
@@ -476,10 +467,15 @@ class Config:
         'https://github.com/anetonline/ANetBBS/releases/download/addons/'
         'ANetBBS-Console-addon.tar.gz')
 
+    # Direct-download URL for the Enhanced Client add-on (see
+    # tools/build_enhanced_client_addon.sh) -- Admin -> Add-ons installs
+    # it under DATA_DIR/addons/enhanced_client. Installing doesn't
+    # enable anything by itself: the listener needs its Add-ons switch
+    # (or ENHANCED_ENABLED=true) and a restart.
     ENHANCED_CLIENT_ADDON_URL = os.environ.get(
         'ENHANCED_CLIENT_ADDON_URL',
         'https://github.com/anetonline/ANetBBS/releases/download/addons/'
-        'ANetBBS-EnhancedClient-addon-v1.1.90.tar.gz')
+        'ANetBBS-EnhancedClient-addon.tar.gz')
 
     # Security — country blocking via ip-api.com (free, no registration).
     # Comma-separated ISO 3166-1 alpha-2 codes to block (e.g. CN,RU,KP).

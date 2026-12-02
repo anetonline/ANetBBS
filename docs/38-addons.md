@@ -38,24 +38,20 @@ shared by the web and terminal services and preserved across core updates.
 
 ## Enhanced Client
 
-`ENHANCED_CLIENT_ADDON_URL` already defaults to a direct-download URL
-for `ANetBBS-EnhancedClient-addon-<version>.tar.gz` on the upstream
-repo's own `addons` Release (see
-[37 — Enhanced Client](37-enhanced-client.md) for what's in that
-archive and how it's built), so a stock install's button works with no
-configuration -- override it to point at a different version or a
-self-hosted mirror if needed. Installing writes the archive's files to
-their real paths under the install root -- only paths matching a fixed
-allowlist kept in sync with `tools/build_enhanced_client_addon.sh`'s
-own file manifest; anything else in the archive is skipped and never
-written, regardless of what the archive claims to contain.
+Works like the other add-ons. `ENHANCED_CLIENT_ADDON_URL` defaults to
+the version-less `ANetBBS-EnhancedClient-addon.tar.gz` on the `addons`
+release, and `ENHANCED_CLIENT_ADDON_SHA256` is its optional integrity
+pin. Installing writes the files, keeping their `anetbbs/...` layout,
+to `DATA_DIR/addons/enhanced_client/`. Only paths on a fixed allowlist,
+kept in sync with `tools/build_enhanced_client_addon.sh`, are written,
+and a reinstall swaps in a fresh copy. Core upgrades leave it in place.
 
-**A restart is required afterward** (`sudo systemctl restart
-anetbbs.service`) -- the install response says so plainly. This isn't
-a file-permission limitation; it's simply that Python only imports
-`enhanced_server.py` once, at process startup, so a process already
-running won't pick up a just-added file. You still need to set
-`ENHANCED_ENABLED=true` separately, same as a by-hand install.
+The card has a **Run the Enhanced Client listener** switch.
+`ENHANCED_ENABLED=true` in the environment still works too. The listener
+starts with `anetbbs.service`, so after installing or changing the
+switch, restart it: `sudo systemctl restart anetbbs.service`. The page
+reminds you. See [37 — Enhanced Client](37-enhanced-client.md) for what
+is in the package and how to use it.
 
 ## TheDraw Font Pack
 
@@ -86,8 +82,9 @@ puts itself into a detached systemd unit internally once it's
 running, so it survives the web service's own restart partway through
 -- because a self-upgrade replaces every file in the install and must
 swap atomically out from under the running service. An add-on install
-only *adds* a small, fixed set of new files under well-known
-subdirectories and never touches or replaces anything existing -- the
+only writes a small, fixed set of files under its own folder in the
+data directory (or the font directory) and never touches the program
+files -- the
 same permission level the web process already writes `TDF_FONTS_DIR`,
 the database, and the log file with is enough, so this page adds no
 new privilege-escalation surface at all. Where a restart genuinely

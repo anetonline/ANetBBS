@@ -56,8 +56,10 @@ def _install_root(cfg):
 
 
 def _enhanced_client_installed(app):
-    root = _install_root(app.config)
-    return os.path.exists(os.path.join(root, 'anetbbs', 'core', 'enhanced_server.py'))
+    # Admin-installed copy in DATA_DIR, or the older manual overlay
+    # extracted into the install tree.
+    from ..enhanced_addon import installed
+    return installed(app.config)
 
 
 def _tdf_fonts_installed(app):
@@ -95,6 +97,13 @@ ADDONS = [
         'needs_restart': None,
         'installed_check': _lightbar_doors_installed,
         'toggleable': True,
+        'toggle_label': 'Use Lightbar Door Menus',
+        'toggle_note': ('Off uses your current menus. Changes apply the next time '
+                        'a caller opens Games; no restart needed.'),
+        'toggle_on_msg': 'Lightbar menus enabled for the next Games visit.',
+        'toggle_off_msg': 'Your usual game menus are restored for the next Games visit.',
+        'docs_slug': '41-lightbar-door-menus',
+        'docs_label': 'Setup and terminal controls',
     },
     {
         'id': 'console',
@@ -123,12 +132,21 @@ ADDONS = [
     {
         'id': 'enhanced_client',
         'name': 'Enhanced Client',
-        'description': ('Browser-based Canvas+WebSocket terminal client '
-                         'with its own server-side listener. Optional '
-                         'overlay -- never part of the stock release.'),
+        'description': ('Browser-based Canvas+WebSocket terminal with clickable '
+                        'menus and its own listener (port 6402 by default). '
+                        'Installed into the data directory, so core upgrades '
+                        'keep it.'),
+        'usage': ('Switch it on below, restart anetbbs.service, then open '
+                  'http://<this host>:6402/ (ENHANCED_PORT) in a browser.'),
         'url_config_key': 'ENHANCED_CLIENT_ADDON_URL',
         'archive_format': 'tar.gz',
-        'extract_mode': 'preserve_paths',
+        'extract_mode': 'addon_data',
+        # The archive keeps the files' install-tree layout (anetbbs/core/
+        # ..., anetbbs/enhanced_client/...); it is unpacked as-is under
+        # DATA_DIR/addons/enhanced_client, where anetbbs/enhanced_addon.py
+        # puts it on the package paths at startup.
+        'archive_prefix': '',
+        'data_subdir': 'addons/enhanced_client',
         # Kept in sync with tools/build_enhanced_client_addon.sh's own
         # FILES allowlist + its anetbbs/enhanced_client/ directory walk
         # -- anything in the downloaded archive outside this list is
@@ -140,8 +158,19 @@ ADDONS = [
             'anetbbs/static/fonts/Flexi_IBM_VGA_False.woff',
             'anetbbs/enhanced_client/',
         ),
+        'replace_existing': True,
         'needs_restart': 'anetbbs.service',
         'installed_check': _enhanced_client_installed,
+        'toggleable': True,
+        'toggle_label': 'Run the Enhanced Client listener',
+        'toggle_note': ('Takes effect when anetbbs.service restarts. '
+                        'ENHANCED_ENABLED=true in the environment also turns it on.'),
+        'toggle_on_msg': ('Switched on. Restart to start the listener: '
+                          'sudo systemctl restart anetbbs.service'),
+        'toggle_off_msg': ('Switched off. Restart to stop the listener: '
+                           'sudo systemctl restart anetbbs.service'),
+        'docs_slug': '37-enhanced-client',
+        'docs_label': 'Enhanced Client guide',
     },
     {
         'id': 'tdf_fonts',
@@ -309,32 +338,54 @@ def index():
             'needs_restart': entry.get('needs_restart'),
             'usage': entry.get('usage'),
             'toggleable': entry.get('toggleable', False),
-            'enabled': _lightbar_enabled() if entry.get('toggleable') else False,
+            'enabled': _toggle_get(entry['id']) if entry.get('toggleable') else False,
+            'toggle_label': entry.get('toggle_label'),
+            'toggle_note': entry.get('toggle_note'),
+            'toggle_on_msg': entry.get('toggle_on_msg'),
+            'toggle_off_msg': entry.get('toggle_off_msg'),
+            'docs_slug': entry.get('docs_slug'),
+            'docs_label': entry.get('docs_label'),
         })
     return render_template('admin/addons.html', items=items)
 
 
-def _lightbar_enabled():
-    from ..features.door_menu_addon import enabled
-    return enabled(current_app.config)
+def _toggle_module(addon_id):
+    """The setting module behind each add-on's on/off switch; both keep
+    a small JSON file in DATA_DIR that the web and terminal services
+    share."""
+    if addon_id == 'lightbar_doors':
+        from ..features import door_menu_addon
+        return door_menu_addon
+    if addon_id == 'enhanced_client':
+        from .. import enhanced_addon
+        return enhanced_addon
+    return None
 
 
-@addons_bp.route('/lightbar_doors/toggle', methods=['POST'])
+def _toggle_get(addon_id):
+    mod = _toggle_module(addon_id)
+    return bool(mod and mod.enabled(current_app.config))
+
+
+@addons_bp.route('/<addon_id>/toggle', methods=['POST'])
 @login_required
-def toggle_lightbar_doors():
+def toggle_addon(addon_id):
     require_admin_or_403()
+    entry = next((a for a in ADDONS if a['id'] == addon_id and a.get('toggleable')), None)
+    mod = _toggle_module(addon_id) if entry else None
+    if mod is None:
+        return jsonify({'error': 'unknown add-on'}), 404
     payload = request.get_json(silent=True) or {}
     value = payload.get('enabled') if isinstance(payload, dict) else None
     if not isinstance(value, bool):
         return jsonify({'error': 'enabled must be true or false'}), 400
-    if value and not _lightbar_doors_installed(current_app):
-        return jsonify({'error': 'Install Lightbar Door Menus before enabling it.'}), 409
-    from ..features.door_menu_addon import set_enabled
+    if value and not entry['installed_check'](current_app):
+        return jsonify({'error': f"Install {entry['name']} before enabling it."}), 409
     try:
-        set_enabled(current_app.config, value)
+        mod.set_enabled(current_app.config, value)
     except OSError:
-        current_app.logger.exception('Could not save Lightbar Door Menus setting')
-        return jsonify({'error': 'Could not save the menu setting.'}), 500
+        current_app.logger.exception('Could not save the %s setting', entry['name'])
+        return jsonify({'error': 'Could not save the setting.'}), 500
     return jsonify({'enabled': value})
 
 

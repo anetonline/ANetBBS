@@ -159,18 +159,24 @@ class AddonsInstallTests(unittest.TestCase):
             'TDF_FONTS_PACK_URL': self.app.config.get('TDF_FONTS_PACK_URL'),
             'ENHANCED_CLIENT_ADDON_URL': self.app.config.get('ENHANCED_CLIENT_ADDON_URL'),
             'INSTALL_DIR': self.app.config.get('INSTALL_DIR'),
+            'DATA_DIR': self.app.config.get('DATA_DIR'),
         }
         self.addCleanup(self._restore)
         self.app.config['TDF_FONTS_DIR'] = os.path.join(self._tmp.name, 'fonts')
         self.app.config['TDF_FONTS_PACK_URL'] = ''
         self.app.config['ENHANCED_CLIENT_ADDON_URL'] = ''
-        # Give enhanced_client's preserve_paths extraction a throwaway
-        # install root instead of writing into the real checkout.
+        # Throwaway install root and DATA_DIR, so nothing is written into
+        # the real checkout or data directory. The Enhanced Client now
+        # installs under DATA_DIR/addons/enhanced_client.
         self.app.config['INSTALL_DIR'] = self._tmp.name
+        self.app.config['DATA_DIR'] = os.path.join(self._tmp.name, 'data')
 
     def _restore(self):
         for k, v in self._orig.items():
             self.app.config[k] = v
+
+    def _enhanced_root(self):
+        return os.path.join(self.app.config['DATA_DIR'], 'addons', 'enhanced_client')
 
     def _admin_client(self):
         client = self.app.test_client()
@@ -201,8 +207,9 @@ class AddonsInstallTests(unittest.TestCase):
         """Real .tar.gz shaped exactly like build_enhanced_client_addon.sh's
         own output -- one shared top-level versioned directory wrapping
         the real file tree. Confirms: the topdir is stripped, allowed
-        files land at their real relative path under the install root,
-        and the response carries a restart_hint (anetbbs.service)."""
+        files keep their relative path under DATA_DIR/addons/enhanced_client
+        (nothing is written into the install tree), and the response
+        carries a restart_hint (anetbbs.service)."""
         topdir = 'ANetBBS-EnhancedClient-addon-9.9.9'
         archive = _build_targz({
             f'{topdir}/anetbbs/core/enhanced_server.py': b'# server',
@@ -222,11 +229,14 @@ class AddonsInstallTests(unittest.TestCase):
         self.assertEqual(data['skipped'], 0)
         self.assertIn('anetbbs.service', data['restart_hint'])
 
-        root = self._tmp.name
+        root = self._enhanced_root()
         self.assertTrue(os.path.exists(
             os.path.join(root, 'anetbbs', 'core', 'enhanced_server.py')))
         self.assertTrue(os.path.exists(
             os.path.join(root, 'anetbbs', 'enhanced_client', 'js', 'app.js')))
+
+        self.assertFalse(os.path.exists(
+            os.path.join(self._tmp.name, 'anetbbs', 'core', 'enhanced_server.py')))
 
         # The index listing now reports it installed.
         index_resp = client.get('/admin/addons/')
@@ -253,7 +263,7 @@ class AddonsInstallTests(unittest.TestCase):
         self.assertEqual(data['installed'], 1)
         self.assertEqual(data['skipped'], 2)
 
-        root = self._tmp.name
+        root = self._enhanced_root()
         self.assertTrue(os.path.exists(
             os.path.join(root, 'anetbbs', 'core', 'enhanced_server.py')))
         self.assertFalse(os.path.exists(os.path.join(root, 'anetbbs', 'core', 'session.py')))
@@ -302,7 +312,7 @@ class AddonsInstallTests(unittest.TestCase):
         self.assertEqual(data['installed'], 1)
         self.assertEqual(data['skipped'], 1)
 
-        root = self._tmp.name
+        root = self._enhanced_root()
         self.assertTrue(os.path.exists(
             os.path.join(root, 'anetbbs', 'core', 'enhanced_server.py')))
         self.assertFalse(os.path.exists(

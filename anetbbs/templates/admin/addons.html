@@ -62,12 +62,14 @@
           <div class="form-check form-switch mt-3">
             <input class="form-check-input addon-toggle" type="checkbox"
                    id="toggle-{{ item.id }}" data-id="{{ item.id }}"
+                   data-on-msg="{{ item.toggle_on_msg or 'Enabled.' }}"
+                   data-off-msg="{{ item.toggle_off_msg or 'Disabled.' }}"
                    {% if item.enabled and item.installed %}checked{% endif %}
                    {% if not item.installed %}disabled{% endif %}>
-            <label class="form-check-label" for="toggle-{{ item.id }}">Use Lightbar Door Menus</label>
+            <label class="form-check-label" for="toggle-{{ item.id }}">{{ item.toggle_label or ('Use ' ~ item.name) }}</label>
           </div>
-          <p class="small text-muted mt-1">Off uses your current menus. Changes apply the next time a caller opens Games; no restart needed.</p>
-          <a class="small" href="{{ url_for('docs.view', slug='41-lightbar-door-menus') }}">Setup and terminal controls</a>
+          {% if item.toggle_note %}<p class="small text-muted mt-1">{{ item.toggle_note }}</p>{% endif %}
+          {% if item.docs_slug %}<a class="small" href="{{ url_for('docs.view', slug=item.docs_slug) }}">{{ item.docs_label or 'Documentation' }}</a>{% endif %}
           {% endif %}
           <div class="addon-result"></div>
         </div>
@@ -108,7 +110,7 @@
           toggle.checked = !wanted;
           resultBox.textContent = json.error || 'Could not save the setting.';
         } else {
-          resultBox.textContent = wanted ? 'Lightbar menus enabled for the next Games visit.' : 'Your usual game menus are restored for the next Games visit.';
+          resultBox.textContent = wanted ? toggle.dataset.onMsg : toggle.dataset.offMsg;
         }
       } catch (error) {
         toggle.checked = !wanted;

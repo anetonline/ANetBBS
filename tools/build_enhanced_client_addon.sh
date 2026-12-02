@@ -86,7 +86,19 @@ tar czf "$OUT" \
 
 SIZE="$(du -h "$OUT" | cut -f1)"
 echo "Done: $OUT ($SIZE) — $(wc -l < "$FILE_LIST") files"
+
+# Version-less copy for the GitHub "addons" release, the asset Admin ->
+# Add-ons downloads (ENHANCED_CLIENT_ADDON_URL's default), so that
+# default never goes stale when the add-on is rebuilt -- same as the
+# Console add-on.
+LATEST="/tmp/ANetBBS-EnhancedClient-addon.tar.gz"
+cp "$OUT" "$LATEST"
+( cd /tmp && sha256sum "$(basename "$LATEST")" > "$(basename "$LATEST").sha256" )
+echo "Also:  $LATEST (+ .sha256) -- upload both to the 'addons' release"
 echo
-echo "Install on a target ANetBBS install:"
+echo "Install: Admin -> Add-ons -> Enhanced Client -> Download & Install,"
+echo "switch it on there, then restart anetbbs.service."
+echo
+echo "Or by hand into the install tree (older method):"
 echo "  tar -xzf $(basename "$OUT") --strip-components=1 -C /path/to/anetbbs"
 echo "  # then set ENHANCED_ENABLED=true in config and restart anetbbs.service"

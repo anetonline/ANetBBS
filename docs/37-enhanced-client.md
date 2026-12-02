@@ -33,7 +33,9 @@ archives into ANetBBS's own distribution.
 
 **What's in the add-on** (built by
 `tools/build_enhanced_client_addon.sh`, producing
-`/tmp/ANetBBS-EnhancedClient-addon-<version>.tar.gz`):
+`/tmp/ANetBBS-EnhancedClient-addon-<version>.tar.gz` and a version-less
+copy, `/tmp/ANetBBS-EnhancedClient-addon.tar.gz` plus `.sha256`, for the
+`addons` release):
 
 - `anetbbs/core/enhanced_server.py` -- the WebSocket listener.
 - `anetbbs/features/enhanced_protocol.py` -- the JSON message protocol
@@ -63,35 +65,45 @@ listener; telnet/SSH/rlogin/PETSCII/FTP all start normally regardless.
 
 ## Installing
 
-**From Admin -> Add-ons** (the easier path): set
-`ENHANCED_CLIENT_ADDON_URL` to a direct-download URL for the add-on
-archive (a GitHub Release asset works well, no auth needed for a
-public asset), then click **Download & Install** on that page --
-it fetches the archive and extracts it over the install automatically.
-See [38 — Add-ons](38-addons.md) for how this page works and what it
-checks before writing anything.
+**From Admin → Add-ons** (recommended), like the other add-ons:
 
-**By hand:**
+1. Open **Admin → Add-ons → Enhanced Client** and click **Download &
+   Install**. It downloads `ANetBBS-EnhancedClient-addon.tar.gz` from
+   the [ANetBBS Add-on Assets](https://github.com/anetonline/ANetBBS/releases/tag/addons)
+   release (`ENHANCED_CLIENT_ADDON_URL` can point elsewhere;
+   `ENHANCED_CLIENT_ADDON_SHA256` is an optional pin). The files go in
+   `DATA_DIR/addons/enhanced_client/`, so core upgrades keep them.
+   Reinstalling swaps in a fresh copy.
+2. Turn on **Run the Enhanced Client listener** on the same card.
+3. Restart `anetbbs.service`. The listener starts with the terminal
+   service, so the switch takes effect on the next restart.
+4. Open `http://<your-host>:6402/` in a browser. `ENHANCED_HOST`
+   (default `0.0.0.0`) and `ENHANCED_PORT` (default `6402`) still set
+   where it listens.
+
+`ENHANCED_ENABLED=true` in the environment also turns the listener on,
+as before. Either one is enough.
+
+**By hand into the install tree** (the older method, still supported):
 
 1. Build or obtain `ANetBBS-EnhancedClient-addon-<version>.tar.gz`.
-2. Extract it over an existing ANetBBS install, same workflow as any
-   other update:
+2. Extract it over the install:
    ```
    tar -xzf ANetBBS-EnhancedClient-addon-<version>.tar.gz --strip-components=1 -C /path/to/anetbbs
    ```
+3. Turn on the switch in Admin → Add-ons (or set `ENHANCED_ENABLED=true`)
+   and restart `anetbbs.service`.
 
-**Either way, then:**
-
-3. Set `ENHANCED_ENABLED=true` in your config (defaults:
-   `ENHANCED_HOST=0.0.0.0`, `ENHANCED_PORT=6402` -- override either if
-   that doesn't fit).
-4. Restart `anetbbs.service`.
-5. Open `http://<your-host>:6402/` in a browser.
+A core upgrade replaces the install tree, so a hand-installed copy has
+to be applied again afterwards; the Admin → Add-ons copy doesn't. When
+both exist, the Admin → Add-ons copy is used.
 
 ### Uninstalling / reverting to stock
 
-Set `ENHANCED_ENABLED=false` and restart. The add-on's files can stay
-in place (inert) or be deleted -- neither affects any other client.
+Turn the switch off in Admin → Add-ons (and make sure
+`ENHANCED_ENABLED` isn't `true`), then restart `anetbbs.service`. The
+add-on's files can stay in place (inert) or be deleted
+(`DATA_DIR/addons/enhanced_client/`); neither affects any other client.
 
 ## Architecture
 

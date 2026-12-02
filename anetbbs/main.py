@@ -168,7 +168,14 @@ def main():
     ftp_enabled = getattr(config_class, 'FTP_ENABLED', False)
     petscii40_enabled = getattr(config_class, 'PETSCII40_ENABLED', False)
     petscii80_enabled = getattr(config_class, 'PETSCII80_ENABLED', False)
-    enhanced_enabled = getattr(config_class, 'ENHANCED_ENABLED', False)
+    # ENHANCED_ENABLED, or the switch in Admin -> Add-ons (a setting in
+    # DATA_DIR; see anetbbs/enhanced_addon.py).
+    try:
+        from anetbbs.enhanced_addon import listener_wanted as _enhanced_wanted
+        enhanced_enabled = _enhanced_wanted(config_class)
+    except Exception:
+        logger.exception("Could not read the Enhanced Client setting")
+        enhanced_enabled = getattr(config_class, 'ENHANCED_ENABLED', False)
 
     if not telnet_enabled and not ssh_enabled and not rlogin_enabled \
             and not ftp_enabled and not petscii40_enabled and not petscii80_enabled \
@@ -350,15 +357,18 @@ def main():
             # warning and skipped instead, exactly like a mis-typed/
             # missing optional dependency anywhere else in this file.
             try:
+                # Admin -> Add-ons installs it under DATA_DIR; put that
+                # copy first on the package paths before importing.
+                from anetbbs.enhanced_addon import activate as _enhanced_activate
+                _enhanced_activate(config_class)
                 from anetbbs.core.enhanced_server import EnhancedServer
             except ModuleNotFoundError:
                 logger.warning(
-                    "ENHANCED_ENABLED is true but the Enhanced Client "
-                    "add-on isn't installed (anetbbs/core/"
-                    "enhanced_server.py not found) -- see "
-                    "anetbbs/enhanced_client/README.md to fetch and "
-                    "apply it, or set ENHANCED_ENABLED=false. Skipping "
-                    "this listener; every other protocol starts normally.")
+                    "The Enhanced Client is switched on but its add-on "
+                    "isn't installed -- install it from Admin -> Add-ons "
+                    "(or switch it off there / set ENHANCED_ENABLED="
+                    "false). Skipping this listener; every other "
+                    "protocol starts normally.")
             else:
                 enhanced_cfg_merged = {**bbs_config, **enhanced_cfg}
                 enhanced_server = EnhancedServer(

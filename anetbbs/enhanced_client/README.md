@@ -30,20 +30,31 @@ files actually reach a live session live in ANetBBS's own core files
 (`session.py`, `menu_engine.py`, `games.py`, `main.py`, `config.py`)
 and ship with every stock ANetBBS install already, the same way
 PETSCII's own always-present-but-disabled-by-default support does --
-completely inert until both `ENHANCED_ENABLED=true` is set AND this
-add-on's files are actually present.
+completely inert until the listener is switched on (Admin -> Add-ons,
+or `ENHANCED_ENABLED=true`) AND this add-on's files are present.
 
 ## Installing
 
-1. Download/build the add-on tarball (`tools/build_enhanced_client_addon.sh`
-   produces `/tmp/ANetBBS-EnhancedClient-addon-<version>.tar.gz`).
-2. Extract it over an existing ANetBBS install, same as any other
-   update:
+**Admin -> Add-ons** (recommended): click Download & Install on the
+Enhanced Client card. The files go in `DATA_DIR/addons/enhanced_client/`,
+so core upgrades keep them. Turn on "Run the Enhanced Client listener"
+on the same card, restart `anetbbs.service`, and open
+`http://<your-host>:6402/` in a browser.
+
+**By hand** (older method):
+
+1. Build the add-on tarball (`tools/build_enhanced_client_addon.sh`
+   produces `/tmp/ANetBBS-EnhancedClient-addon-<version>.tar.gz`, plus
+   the version-less `/tmp/ANetBBS-EnhancedClient-addon.tar.gz` that
+   Admin -> Add-ons downloads from the `addons` release).
+2. Extract it over an existing ANetBBS install:
    ```
    tar -xzf ANetBBS-EnhancedClient-addon-<version>.tar.gz --strip-components=1 -C /path/to/anetbbs
    ```
-3. Set `ENHANCED_ENABLED=true` in your config (defaults: `ENHANCED_HOST=0.0.0.0`,
-   `ENHANCED_PORT=6402` -- override either if that doesn't fit your setup).
+   A core upgrade replaces these files, so re-apply after upgrading.
+3. Switch the listener on in Admin -> Add-ons (or set
+   `ENHANCED_ENABLED=true`; defaults `ENHANCED_HOST=0.0.0.0`,
+   `ENHANCED_PORT=6402`).
 4. Restart `anetbbs.service`.
 5. Open `http://<your-host>:6402/` in a browser -- the Enhanced Client
    has its own small built-in web server (same `anetbbs.service`
@@ -51,14 +62,15 @@ add-on's files are actually present.
    `anetbbs-web` app) that serves the page at `/` and the live
    connection at `/ws` on that port.
 
-If `ENHANCED_ENABLED=true` is set without this add-on's files present,
+If the listener is switched on without this add-on's files present,
 `anetbbs.service` logs a warning and skips just that listener --
 telnet/SSH/rlogin/PETSCII/FTP all start normally regardless.
 
 ## Uninstalling / going back to stock
 
-Set `ENHANCED_ENABLED=false` and restart. The add-on's files can be
-left in place (inert) or deleted; neither affects any other client.
+Switch it off in Admin -> Add-ons (and leave `ENHANCED_ENABLED` unset or
+`false`), then restart. The add-on's files can be left in place (inert)
+or deleted; neither affects any other client.
 
 ## License
 
