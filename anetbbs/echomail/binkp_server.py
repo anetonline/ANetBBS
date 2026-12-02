@@ -995,6 +995,14 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
     try:
         recv_state = {'name': None, 'size': 0, 'buf': bytearray()}
         inbound_files = []
+        if net_id is not None and os.environ.get('BINKP_DURABLE_ECHOMAIL') == 'true':
+            def persist_echomail(filename, packet):
+                with app.app_context():
+                    return _import_acked_echomail(
+                        filename, packet, net_id, remote_addr, downstream_node_id,
+                    )
+
+            recv_state['persist_echomail'] = persist_echomail
         sent_count = 0
         with app.app_context():
             if downstream_node_id is not None:
@@ -1307,7 +1315,7 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
         # just always from the event-loop thread until now), so no new
         # threading primitive is needed here beyond to_thread() itself.
         def _import_and_log():
-            imported_total = 0
+            imported_total = recv_state.get('imported_echomail', 0)
             # Real gap found live: a session that received a large TIC
             # binary + manifest (nothing else) showed "Received: 0" in
             # the admin Poll Log even though real data clearly came in
@@ -1802,7 +1810,14 @@ async def _consume_inbound_file_frame(is_cmd, payload, peer, writer, state, file
         return True
     state['buf'].extend(payload)
     if len(state['buf']) >= state['size']:
-        files.append((state['name'], bytes(state['buf'][:state['size']])))
+        filename = state['name']
+        packet = bytes(state['buf'][:state['size']])
+        persist_echomail = state.get('persist_echomail')
+        if persist_echomail and filename.lower().endswith('.pkt'):
+            imported = await asyncio.to_thread(persist_echomail, filename, packet)
+            state['imported_echomail'] = state.get('imported_echomail', 0) + imported
+        else:
+            files.append((filename, packet))
         await _send_cmd(writer, CMD_GOT,
                         f"{state['name']} {state['size']} {state.get('mtime', '0')}",
                         transcript=transcript)
@@ -2061,6 +2076,63 @@ def _norm_ftn(addr):
     from .routing import parse_address, format_address
     p = parse_address((addr or '').split('@', 1)[0])
     return format_address(*p) if p else None
+
+
+def _import_acked_echomail(filename, packet, network_id, peer_address, downstream_node_id):
+    """Import a text Echomail packet and verify each message before acknowledging."""
+    from ..models import EchomailMessage, EchoArea, db
+    from .kludges import find_kludge
+
+    messages = _parse_ftn_packet(packet)
+    if not messages:
+        raise ValueError('Durable Echomail packet has no messages')
+
+    connection = db.session.connection()
+    sqlite = connection.dialect.name == 'sqlite'
+    if sqlite:
+        if connection.exec_driver_sql('PRAGMA main.journal_mode').scalar_one() != 'wal':
+            raise RuntimeError('Durable Echomail requires SQLite WAL mode')
+        connection.info['echomail_previous_synchronous'] = connection.exec_driver_sql(
+            'PRAGMA main.synchronous',
+        ).scalar_one()
+        connection.exec_driver_sql('PRAGMA main.synchronous=FULL')
+        if connection.exec_driver_sql('PRAGMA main.synchronous').scalar_one() != 2:
+            raise RuntimeError('Durable Echomail requires SQLite synchronous=FULL')
+
+    expected = []
+    for message in messages:
+        tag = (message.get('area_tag') or '').strip().upper()
+        msgid = find_kludge(message.get('kludges') or [], 'MSGID')
+        if not tag or not msgid:
+            raise ValueError('Durable Echomail requires an area and MSGID for every message')
+        area = EchoArea.query.filter_by(
+            network_id=network_id, tag=tag, is_active=True, is_subscribed=True,
+        ).first()
+        if area is None:
+            raise ValueError('Durable Echomail requires an active subscribed area')
+        expected.append((area.id, msgid, message['from_name'][:100], message['body']))
+    imported = _import_pkt_payload(
+        packet, network_id, filename, peer_address=peer_address,
+        downstream_node_id=downstream_node_id,
+    )
+    for area_id, msgid, author, body in expected:
+        if not EchomailMessage.query.filter_by(
+            network_id=network_id, area_id=area_id, msg_id=msgid,
+            from_name=author, body=body,
+        ).first():
+            raise RuntimeError('Echomail message missing after import')
+    if sqlite and imported < len(expected):
+        # A duplicate can predate durable reception. A read or an empty
+        # commit cannot establish that its earlier NORMAL write was synced.
+        # Release our read transaction so it cannot obstruct the checkpoint.
+        db.session.rollback()
+        with db.engine.connect() as checkpoint:
+            busy, frames, copied = checkpoint.exec_driver_sql(
+                'PRAGMA main.wal_checkpoint(FULL)',
+            ).one()
+        if busy or frames < 0 or frames != copied:
+            raise RuntimeError('Durable Echomail could not complete its SQLite checkpoint')
+    return imported
 
 
 def _import_pkt_payload(pkt_bytes: bytes, network_id: int, filename: str,

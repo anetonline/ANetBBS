@@ -37,6 +37,13 @@ def _sqlite_pragmas(dbapi_connection, connection_record):
         cursor.close()
 
 
+@event.listens_for(Engine, "checkin")
+def _restore_echomail_sqlite_synchronous(dbapi_connection, connection_record):
+    previous = connection_record.info.pop("echomail_previous_synchronous", None)
+    if dbapi_connection is not None and previous is not None:
+        dbapi_connection.execute(f"PRAGMA main.synchronous={previous}").close()
+
+
 def _default_hub_identity_id():
     """Column default for hub_identity_id FKs (see HubIdentity below) --
     resolves to the install's default hub identity at flush time. This
