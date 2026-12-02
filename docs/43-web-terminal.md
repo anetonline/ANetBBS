@@ -38,6 +38,10 @@ client and is not affected.
   before clearing it, so earlier menus and screens stay there to scroll
   back to. Empty rows at the bottom are left out. A form feed clears the
   screen and homes the cursor, as BBS terminals do.
+- **ANSI-BBS line wrap.** A character in column 80 moves the cursor to
+  the next line at once, as in ANSI.SYS and SyncTERM. xterm.js would
+  otherwise wait for the next character, and BBS art and door screens
+  drawn for 80 columns depend on the immediate wrap.
 - **Toolbar.** Zoom (Fit, or 1×–3×), scrollback length, the SyncTERM
   graphics switch, Save .ans (downloads the session so far as a CP437
   ANSI file), and full screen. Settings are saved in the browser.

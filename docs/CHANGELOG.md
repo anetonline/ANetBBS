@@ -1,11 +1,30 @@
 # ANetBBS Changelog
 
-Current private test candidate: **`v1.1.89`** (December 2026). This file covers `v1.0.0`
+Current private test candidate: **`v1.1.90`** (December 2026). This file covers `v1.0.0`
 onward, which follows standard semantic versioning — patch releases are
 `v1.0.1`, `v1.0.2`, and so on. The full internal beta build-number
 history (`v1.0a1.1` through `v1.0b2.239`) that got the project to this
 release is preserved in
 [`CHANGELOG-beta.md`](CHANGELOG-beta.md).
+
+# ANetBBS v1.1.90 — Web Terminal wraps at column 80 like a BBS terminal
+
+- Fix door and BBS screens coming apart in the Web Terminal, such as
+  title art drawn in the wrong columns or a menu screen starting several
+  lines too low. ANSI-BBS terminals (ANSI.SYS, and SyncTERM by default)
+  move to the next line as soon as a character lands in column 80, and
+  BBS art is drawn for that. xterm.js waits for the next character, so
+  a line break or cursor move sent right after a full-width line landed
+  a line or a column off. The terminal now wraps immediately, following
+  SyncTERM's `cterm_advance_char()`.
+- The terminal's own script and style files now carry the release
+  version in their URLs. Static files are cached for a day, and after an
+  upgrade browsers could keep running the previous release's terminal.
+- Admin → Add-ons now downloads the Enhanced Client package built from
+  this release (`ANetBBS-EnhancedClient-addon-v1.1.90.tar.gz`). v1.1.88
+  and v1.1.89 were never published.
+
+---
 
 # ANetBBS v1.1.89 — Web Terminal scrollback keeps cleared screens
 

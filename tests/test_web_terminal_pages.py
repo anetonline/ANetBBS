@@ -89,5 +89,40 @@ class ClearScreenScrollbackTests(unittest.TestCase):
         self.assertIn('buf.y = 0;', body)
 
 
+class AnsiBbsWrapTests(unittest.TestCase):
+    """Pi testing of v1.1.89: door title screens over rlogin (Dark Lands,
+    Arm of the Golden Griffin) came apart. ANSI-BBS terminals (ANSI.SYS,
+    SyncTERM with its Last Column Flag off, the default -- cterm.c
+    cterm_init/cterm_advance_char) wrap as soon as a character lands in
+    column 80; xterm.js defers the wrap to the next character, so a CR,
+    LF or cursor move after a full-width line lands a line or a column
+    off. Checked in Chromium: 80 chars + CRLF now leaves a blank row,
+    80 chars + CSI 5 C continues on the next line, and the bottom-right
+    cell scrolls at once."""
+
+    def setUp(self):
+        self.js = CLIENT.read_text(encoding='utf-8')
+
+    def test_print_handler_wraps_immediately_at_the_last_column(self):
+        start = self.js.index('ANetTerm.prototype._hookImmediateWrap = function')
+        body = self.js[start:self.js.index('\n  };', start)]
+        self.assertIn('ih._parser.setPrintHandler(', body)
+        self.assertIn('ih.print(data, start, end);', body)
+        self.assertIn('if (buf.x < cols || !ih._coreService.decPrivateModes.wraparound) return;', body)
+        self.assertIn('ih._bufferService.scroll(', body)
+        self.assertIn('this._hookImmediateWrap(ih);', self.js)
+
+
+class StaticCacheBustingTests(unittest.TestCase):
+    """/static is cached for a day (SEND_FILE_MAX_AGE_DEFAULT), so the
+    terminal's own files carry the release version: an upgraded BBS
+    must not keep running the previous release's script."""
+
+    def test_local_terminal_files_are_versioned(self):
+        html = ASSETS.read_text(encoding='utf-8')
+        for f in ('css/anetterm.css', 'js/anetterm/syncterm.js', 'js/anetterm/anetterm.js'):
+            self.assertIn("filename='%s', v=anetbbs_version)" % f, html)
+
+
 if __name__ == '__main__':
     unittest.main()

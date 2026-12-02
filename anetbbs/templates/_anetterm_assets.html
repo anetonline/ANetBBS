@@ -1,9 +1,12 @@
 {# ANetTerm browser terminal: xterm.js 5.5 + canvas renderer + image
    addon from jsDelivr, pinned and SRI-checked, then ANetTerm itself.
-   Shared by the door-game page and the dial-out Web Terminal. #}
+   Shared by the door-game page and the dial-out Web Terminal.
+   The local files carry ?v=<version>: /static is cached for a day, and
+   an upgraded BBS must not keep running the previous release's
+   terminal script in browsers that already have it. #}
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css"
       integrity="sha384-8Xk9wy/gzEDUKrXtrmCFa2bBuK3BpjpDuL/p0SeKQX19Khl/M+lHOgD/CyYf7efP" crossorigin="anonymous">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/anetterm.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/anetterm.css', v=anetbbs_version) }}">
 <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"
         integrity="sha384-M169f14mRZOXm3hD/v2Ti0ThIT/RnAQagXA9nlE15yHAtrW19gdePJh/HaTzUOe/" crossorigin="anonymous"></script>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-canvas@0.7.0/lib/addon-canvas.js"
@@ -12,5 +15,5 @@
         integrity="sha384-c8cp6ttBbOCWdIK+9ah6WF5Z9Kl9UMfuRUneie8t3tsEPIBD3TkSP3e5CyNT22kI" crossorigin="anonymous"></script>
 <script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.7.5/dist/socket.io.min.js"
         integrity="sha384-2huaZvOR9iDzHqslqwpR87isEmrfxqyWOF7hr7BY6KG0+hVKLoEXMPUJw3ynWuhO" crossorigin="anonymous"></script>
-<script src="{{ url_for('static', filename='js/anetterm/syncterm.js') }}"></script>
-<script src="{{ url_for('static', filename='js/anetterm/anetterm.js') }}"></script>
+<script src="{{ url_for('static', filename='js/anetterm/syncterm.js', v=anetbbs_version) }}"></script>
+<script src="{{ url_for('static', filename='js/anetterm/anetterm.js', v=anetbbs_version) }}"></script>

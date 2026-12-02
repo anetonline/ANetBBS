@@ -479,7 +479,7 @@ class Config:
     ENHANCED_CLIENT_ADDON_URL = os.environ.get(
         'ENHANCED_CLIENT_ADDON_URL',
         'https://github.com/anetonline/ANetBBS/releases/download/addons/'
-        'ANetBBS-EnhancedClient-addon-v1.1.89.tar.gz')
+        'ANetBBS-EnhancedClient-addon-v1.1.90.tar.gz')
 
     # Security — country blocking via ip-api.com (free, no registration).
     # Comma-separated ISO 3166-1 alpha-2 codes to block (e.g. CN,RU,KP).

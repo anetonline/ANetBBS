@@ -459,6 +459,7 @@
       return self._clearScreen();
     });
     var ih = this.term._core && this.term._core._inputHandler;
+    this._hookImmediateWrap(ih);
     if (ih && ih._parser && typeof ih._parser.setExecuteHandler === 'function') {
       try {
         ih._parser.setExecuteHandler('\x0c', function () {   // C0.FF
@@ -469,6 +470,44 @@
         // Internal API changed: keep xterm.js's default (FF = line feed).
         if (global.console) global.console.warn('ANetTerm: FF handler unavailable:', e);
       }
+    }
+  };
+
+  // Column-80 wrap, the ANSI-BBS way. A character printed in the last
+  // column moves the cursor to the start of the next line at once
+  // (scrolling if that was the bottom line), as in ANSI.SYS and in
+  // SyncTERM with its Last Column Flag off, the default (cterm.c
+  // cterm_advance_char; cterm_init sets last_column_flag = 0). xterm.js
+  // instead parks the cursor in column 80 until the next character, so
+  // a CR, LF or cursor move sent right after a full-width line lands a
+  // line or a column off, and BBS art drawn for ANSI-BBS comes apart.
+  ANetTerm.prototype._hookImmediateWrap = function (ih) {
+    if (!ih || !ih._parser || typeof ih._parser.setPrintHandler !== 'function' ||
+        typeof ih.print !== 'function' || !ih._bufferService || !ih._coreService ||
+        typeof ih._eraseAttrData !== 'function') {
+      return;
+    }
+    try {
+      ih._parser.setPrintHandler(function (data, start, end) {
+        ih.print(data, start, end);
+        var buf = ih._activeBuffer;
+        var cols = ih._bufferService.cols;
+        if (buf.x < cols || !ih._coreService.decPrivateModes.wraparound) return;
+        // Same steps as xterm.js's own deferred wrap in print().
+        buf.x = 0;
+        buf.y++;
+        if (buf.y === buf.scrollBottom + 1) {
+          buf.y--;
+          ih._bufferService.scroll(ih._eraseAttrData(), true);
+        } else {
+          if (buf.y >= ih._bufferService.rows) buf.y = ih._bufferService.rows - 1;
+          var line = buf.lines.get(buf.ybase + buf.y);
+          if (line) line.isWrapped = true;
+        }
+        ih._dirtyRowTracker.markDirty(buf.y);
+      });
+    } catch (e) {
+      if (global.console) global.console.warn('ANetTerm: immediate wrap unavailable:', e);
     }
   };
 
