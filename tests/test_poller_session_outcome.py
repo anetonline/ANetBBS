@@ -104,6 +104,54 @@ def test_incomplete_session_is_partial_even_with_no_outbound(app, node_poll):
 
 
 @pytest.mark.parametrize('node_poll', [False, True])
+def test_unconfirmed_message_is_confirmed_on_next_attempt(app, node_poll):
+    network, area, node = peer(node_poll)
+    message = queued(network, area, node)
+    network_id, node_id = network.id, node.id if node else None
+    message_id, msgid = message.id, message.msg_id
+    receipts = iter([0, 1])
+
+    def exchange(*args, **kwargs):
+        outbound = args[2 if node_poll else 1]
+        assert [(m.id, m.msg_id) for m in outbound] == [(message_id, msgid)]
+        return dict(sent=next(receipts), received=[], session_completed=True)
+
+    with client_result(node, side_effect=exchange):
+        first = run(app, network, node)
+        first_id = first.id
+        assert (first.status, first.messages_sent, first.messages_pending) == ('partial', 0, 1)
+        db.session.remove()
+        message = db.session.get(EchomailMessage, message_id)
+        if node_poll:
+            hold = BinkPHoldQueue.query.filter_by(node_id=node_id, message_id=message_id).one()
+            assert hold.status == 'pending' and hold.sent_at is None
+        else:
+            assert message.sent_at is None
+        network = db.session.get(EchomailNetwork, network_id)
+        node = db.session.get(BinkPNode, node_id) if node_poll else None
+        second = run(app, network, node)
+        second_id = second.id
+        assert second_id != first_id
+
+    db.session.remove()
+    logs = EchomailPollLog.query.order_by(EchomailPollLog.id).all()
+    assert [(row.id, row.status, row.session_completed, row.messages_sent, row.messages_pending)
+            for row in logs] == [
+        (first_id, 'partial', True, 0, 1), (second_id, 'success', True, 1, 0),
+    ]
+    assert logs[0].error_message and logs[1].error_message is None
+    assert all(row.completed_at is not None for row in logs)
+    assert EchomailMessage.query.count() == 1
+    message = db.session.get(EchomailMessage, message_id)
+    assert message.msg_id == msgid
+    if node_poll:
+        hold = BinkPHoldQueue.query.filter_by(node_id=node_id, message_id=message_id).one()
+        assert hold.status == 'sent' and hold.sent_at is not None
+    else:
+        assert message.sent_at is not None
+
+
+@pytest.mark.parametrize('node_poll', [False, True])
 def test_pending_is_fresh_queue_snapshot_not_batch_minus_receipts(app, node_poll):
     network, area, node = peer(node_poll)
     first = queued(network, area, node, 'first')

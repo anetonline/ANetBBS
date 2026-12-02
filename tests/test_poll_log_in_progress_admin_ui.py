@@ -74,7 +74,8 @@ class PollLogInProgressAdminUITests(unittest.TestCase):
             log = EchomailPollLog(network_id=net_id, poll_type='both',
                 started_at=datetime.utcnow(), completed_at=datetime.utcnow(),
                 status='partial', session_completed=True, messages_sent=0,
-                messages_pending=1, transcript='synthetic EOB exchange')
+                messages_pending=1, transcript='synthetic EOB exchange',
+                error_message='1 outbound message(s) still pending for this peer')
             db.session.add(log)
             db.session.commit()
             log_id = log.id
@@ -90,6 +91,20 @@ class PollLogInProgressAdminUITests(unittest.TestCase):
         self.assertIn('Session: completed.', detail)
         self.assertIn('Acknowledged messages: 0.', detail)
         self.assertIn('Pending for this peer: 1.', detail)
+        self.assertIn('<div class="alert alert-warning">1 outbound message(s) still pending for this peer</div>', detail)
+        self.assertNotIn('<div class="alert alert-danger">1 outbound message(s)', detail)
+
+    def test_failed_poll_detail_remains_an_error(self):
+        from anetbbs.models import db, EchomailPollLog
+        net_id = self._make_network()
+        with self.app.app_context():
+            log = EchomailPollLog(network_id=net_id, status='error',
+                                  transcript='synthetic failure', error_message='Synthetic connection failure')
+            db.session.add(log)
+            db.session.commit()
+            log_id = log.id
+        detail = self._admin_client().get(f'/admin/echomail/logs/{log_id}/transcript').data.decode()
+        self.assertIn('<div class="alert alert-danger">Synthetic connection failure</div>', detail)
 
     def test_running_poll_shows_in_progress_not_error(self):
         from datetime import datetime

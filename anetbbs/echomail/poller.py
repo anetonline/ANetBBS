@@ -511,7 +511,7 @@ def _do_poll(app, network):
         # is ongoing currently or not" -- this was one reason why: the
         # one signal that WOULD have existed (a running row) looked
         # exactly like a failure. Every exit path below still correctly
-        # overwrites this to 'success'/'error' before the function returns.
+        # overwrites this to 'success'/'partial'/'error' before returning.
         status='running',
     )
     db.session.add(log)

@@ -24,7 +24,7 @@
 </div>
 
 {% if log.error_message %}
-<div class="alert alert-danger">{{ log.error_message }}</div>
+<div class="alert alert-{{ 'warning' if log.status == 'partial' else 'danger' }}">{{ log.error_message }}</div>
 {% endif %}
 
 {% if not log.transcript and log.status == 'running' %}
