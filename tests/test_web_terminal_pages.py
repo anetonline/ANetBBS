@@ -58,5 +58,36 @@ class TerminalPageAssetTests(unittest.TestCase):
         self.assertIn(r"CTERM_CTDA = '\x1b[<0;4c'", js)
 
 
+class ClearScreenScrollbackTests(unittest.TestCase):
+    """Pi testing of v1.1.88: scrollback stayed empty during normal BBS
+    use. BBSes clear the screen between nearly every screen, and
+    xterm.js's ED 2 discards the screen (and treats FF as a line feed).
+    SyncTERM's cterm_clearscreen(), used for both ED 2 and FF, copies
+    the screen into scrollback first. Verified in Chromium: with the
+    handler disabled, three cleared menu screens left 5 blank lines of
+    scrollback; with it, all 21 lines."""
+
+    def setUp(self):
+        self.js = CLIENT.read_text(encoding='utf-8')
+
+    def test_ed2_and_form_feed_both_route_through_clear_screen(self):
+        self.assertIn("p.registerCsiHandler({ final: 'J' }", self.js)
+        self.assertIn("setExecuteHandler('\\x0c'", self.js)
+        self.assertEqual(self.js.count('self._clearScreen()'), 2)
+
+    def test_clear_screen_pushes_used_rows_then_clears_and_homes(self):
+        start = self.js.index('ANetTerm.prototype._clearScreen = function')
+        body = self.js[start:self.js.index('\n  };', start)]
+        self.assertIn('ih.lineFeed()', body)
+        self.assertIn('this._usedRows()', body)
+        # Never from a scroll region or the alternate screen.
+        self.assertIn("active.type === 'normal'", body)
+        self.assertIn('buf.scrollTop === 0', body)
+        self.assertIn('ih.eraseInDisplay({ params: [2] })', body)
+        self.assertLess(body.index('ih.lineFeed()'), body.index('ih.eraseInDisplay({'))
+        self.assertIn('buf.x = 0;', body)
+        self.assertIn('buf.y = 0;', body)
+
+
 if __name__ == '__main__':
     unittest.main()

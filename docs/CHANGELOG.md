@@ -1,11 +1,27 @@
 # ANetBBS Changelog
 
-Current private test candidate: **`v1.1.88`** (December 2026). This file covers `v1.0.0`
+Current private test candidate: **`v1.1.89`** (December 2026). This file covers `v1.0.0`
 onward, which follows standard semantic versioning — patch releases are
 `v1.0.1`, `v1.0.2`, and so on. The full internal beta build-number
 history (`v1.0a1.1` through `v1.0b2.239`) that got the project to this
 release is preserved in
 [`CHANGELOG-beta.md`](CHANGELOG-beta.md).
+
+# ANetBBS v1.1.89 — Web Terminal scrollback keeps cleared screens
+
+- Fix Web Terminal scrollback staying empty in normal BBS use. Clearing
+  the screen (`ESC[2J`) discarded it, and a form feed only moved down a
+  line, so menus and screens that a BBS clears between never reached
+  scrollback. Both now work like SyncTERM's `cterm_clearscreen()`: the
+  screen's lines go into scrollback, then the screen is cleared and the
+  cursor homed. Trailing empty rows are left out, so repeated clears
+  don't fill scrollback with blank lines. A clear inside a scroll region
+  doesn't add to scrollback.
+- Admin → Add-ons now downloads the Enhanced Client package built from
+  this release (`ANetBBS-EnhancedClient-addon-v1.1.89.tar.gz`); v1.1.88
+  was never published.
+
+---
 
 # ANetBBS v1.1.88 — Web Terminal: sixel, SyncTERM graphics, JPEG XL and scrollback
 

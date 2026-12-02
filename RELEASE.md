@@ -1,3 +1,19 @@
+# ANetBBS v1.1.89 — Web Terminal scrollback keeps cleared screens
+
+- Fix Web Terminal scrollback staying empty in normal BBS use. Clearing
+  the screen (`ESC[2J`) discarded it, and a form feed only moved down a
+  line, so menus and screens that a BBS clears between never reached
+  scrollback. Both now work like SyncTERM's `cterm_clearscreen()`: the
+  screen's lines go into scrollback, then the screen is cleared and the
+  cursor homed. Trailing empty rows are left out, so repeated clears
+  don't fill scrollback with blank lines. A clear inside a scroll region
+  doesn't add to scrollback.
+- Admin → Add-ons now downloads the Enhanced Client package built from
+  this release (`ANetBBS-EnhancedClient-addon-v1.1.89.tar.gz`); v1.1.88
+  was never published.
+
+---
+
 # ANetBBS v1.1.88 — Web Terminal: sixel, SyncTERM graphics, JPEG XL and scrollback
 
 - Rebuild the browser terminal used for web door games and the dial-out

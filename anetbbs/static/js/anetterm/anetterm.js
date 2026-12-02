@@ -447,6 +447,79 @@
     });
     // ESC c (RIS): drop the graphics buffers along with everything else.
     p.registerEscHandler({ final: 'c' }, function () { self.engine.reset(); return false; });
+
+    // Clear screen, the SyncTERM way (cterm.c cterm_clearscreen(), used
+    // by ED 2 and by FF): the screen's lines go into scrollback first,
+    // then the screen is cleared and the cursor homed. xterm.js's own
+    // ED 2 just discards the screen, and it treats FF as a line feed.
+    // BBSes clear between nearly every screen, so without this almost
+    // nothing ever reached scrollback.
+    p.registerCsiHandler({ final: 'J' }, function (params) {
+      if (first(params) !== 2 || params.length > 1) return false;
+      return self._clearScreen();
+    });
+    var ih = this.term._core && this.term._core._inputHandler;
+    if (ih && ih._parser && typeof ih._parser.setExecuteHandler === 'function') {
+      try {
+        ih._parser.setExecuteHandler('\x0c', function () {   // C0.FF
+          if (!self._clearScreen()) ih.lineFeed();
+          return true;
+        });
+      } catch (e) {
+        // Internal API changed: keep xterm.js's default (FF = line feed).
+        if (global.console) global.console.warn('ANetTerm: FF handler unavailable:', e);
+      }
+    }
+  };
+
+  // Returns false when the internals it needs are missing, so the
+  // caller can fall back to xterm.js's default handling.
+  ANetTerm.prototype._clearScreen = function () {
+    var core = this.term._core;
+    var ih = core && core._inputHandler;
+    var buf = core && core.buffer;
+    if (!ih || !buf || typeof ih.lineFeed !== 'function' || typeof ih.eraseInDisplay !== 'function') {
+      return false;
+    }
+    var active = this.term.buffer.active;
+    var rows = this.term.rows;
+    // Only on the normal screen with no scroll region: lines scrolled
+    // out of a region or the alternate screen never reach scrollback.
+    if (active.type === 'normal' && this.term.options.scrollback > 0 &&
+        buf.scrollTop === 0 && buf.scrollBottom === rows - 1) {
+      var keep = this._usedRows();
+      if (keep > 0) {
+        var x = buf.x;
+        buf.y = buf.scrollBottom;
+        for (var i = 0; i < keep; i++) ih.lineFeed();
+        buf.x = x;
+      }
+    }
+    ih.eraseInDisplay({ params: [2] });
+    buf.x = 0;
+    buf.y = 0;
+    return true;
+  };
+
+  // Rows down to the last one with anything on it (text, a coloured
+  // background or an image), so an empty bottom half isn't pushed into
+  // scrollback as blank lines.
+  ANetTerm.prototype._usedRows = function () {
+    var b = this.term.buffer.active;
+    var cell = b.getNullCell();
+    for (var r = this.term.rows - 1; r >= 0; r--) {
+      var line = b.getLine(b.baseY + r);
+      if (!line) continue;
+      if (line.translateToString(true).length) return r + 1;
+      for (var c = 0; c < this.term.cols; c++) {
+        if (!line.getCell(c, cell)) continue;
+        if (!cell.isBgDefault() || cell.isInverse() ||
+            (this.images && this.images.getImageAtBufferCell(c, b.baseY + r))) {
+          return r + 1;
+        }
+      }
+    }
+    return 0;
   };
 
   ANetTerm.prototype._modeList = function () {

@@ -33,8 +33,11 @@ client and is not affected.
   default). Browse them with the mouse wheel or **Shift+PgUp /
   Shift+PgDn** while the live screen keeps updating underneath. A yellow
   SCROLLBACK tag shows when you are looking at the past. **End**, **Esc**
-  or any other key returns to the live screen. A door that clears and
-  redraws the screen doesn't fill scrollback with old frames.
+  or any other key returns to the live screen. As in SyncTERM, clearing
+  the screen (`ESC[2J` or a form feed) moves the screen into scrollback
+  before clearing it, so earlier menus and screens stay there to scroll
+  back to. Empty rows at the bottom are left out. A form feed clears the
+  screen and homes the cursor, as BBS terminals do.
 - **Toolbar.** Zoom (Fit, or 1×–3×), scrollback length, the SyncTERM
   graphics switch, Save .ans (downloads the session so far as a CP437
   ANSI file), and full screen. Settings are saved in the browser.
