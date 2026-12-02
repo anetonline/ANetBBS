@@ -34,7 +34,7 @@
             <thead>
                 <tr>
                     <th>Network</th><th>Node</th><th>Started</th><th>Completed</th>
-                    <th>Type</th><th>Status</th><th>Sent</th><th>Received</th><th>Error</th><th></th>
+                    <th>Type</th><th>Status</th><th>Session</th><th>Sent</th><th title="Queued messages eligible for this dial-out; excludes held or separately routed mail">Pending for peer</th><th>Received</th><th>Detail</th><th></th>
                 </tr>
             </thead>
             <tbody>
@@ -55,7 +55,9 @@
                             <span class="live-elapsed small text-muted" data-started="{{ log.started_at.isoformat() }}Z"></span>
                         {% else %}<span style="color:#ffff00;">~ {{ log.status }}</span>{% endif %}
                     </td>
-                    <td>{{ log.messages_sent or 0 }}</td>
+                    <td>{% if log.session_completed is sameas true %}completed{% elif log.session_completed is sameas false %}incomplete{% else %}—{% endif %}</td>
+                    <td>{{ log.messages_sent or 0 }}{% if log.messages_pending is not none %} <small title="Messages acknowledged by the BinkP peer">GOT</small>{% endif %}</td>
+                    <td>{{ log.messages_pending if log.messages_pending is not none else '—' }}</td>
                     <td>{{ log.messages_received or 0 }}</td>
                     <td style="font-size:0.8rem; color:#ff6600; max-width:300px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"
                         title="{{ log.error_message or '' }}">

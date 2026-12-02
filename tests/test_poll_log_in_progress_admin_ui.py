@@ -66,6 +66,31 @@ class PollLogInProgressAdminUITests(unittest.TestCase):
             db.session.commit()
             return net.id
 
+    def test_completed_session_with_unconfirmed_mail_shows_both_outcomes(self):
+        from datetime import datetime
+        from anetbbs.models import db, EchomailPollLog
+        net_id = self._make_network()
+        with self.app.app_context():
+            log = EchomailPollLog(network_id=net_id, poll_type='both',
+                started_at=datetime.utcnow(), completed_at=datetime.utcnow(),
+                status='partial', session_completed=True, messages_sent=0,
+                messages_pending=1, transcript='synthetic EOB exchange')
+            db.session.add(log)
+            db.session.commit()
+            log_id = log.id
+        client = self._admin_client()
+        page = client.get('/admin/echomail/logs')
+        self.assertEqual(page.status_code, 200)
+        html = page.data.decode()
+        self.assertIn('<th>Session</th><th>Sent</th>', html)
+        self.assertIn('Pending for peer</th>', html)
+        self.assertIn('Messages acknowledged by the BinkP peer', html)
+        self.assertIn('data-status="partial"', html)
+        detail = client.get(f'/admin/echomail/logs/{log_id}/transcript').data.decode()
+        self.assertIn('Session: completed.', detail)
+        self.assertIn('Acknowledged messages: 0.', detail)
+        self.assertIn('Pending for this peer: 1.', detail)
+
     def test_running_poll_shows_in_progress_not_error(self):
         from datetime import datetime
         from anetbbs.models import db, EchomailPollLog

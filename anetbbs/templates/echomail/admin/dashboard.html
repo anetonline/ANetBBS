@@ -94,7 +94,7 @@
         {% if recent_logs %}
         <table class="table table-striped mb-0">
             <thead>
-                <tr><th>Network</th><th>Started</th><th>Type</th><th>Status</th><th>Sent</th><th>Received</th><th>Detail</th></tr>
+                <tr><th>Network</th><th>Started</th><th>Type</th><th>Status</th><th>Session</th><th>Sent</th><th title="Queued messages eligible for this dial-out; excludes held or separately routed mail">Pending for peer</th><th>Received</th><th>Detail</th></tr>
             </thead>
             <tbody>
                 {% for log in recent_logs %}
@@ -107,7 +107,9 @@
                         {% elif log.status == 'error' %}<span style="color:#ff0000;">✗ error</span>
                         {% else %}<span style="color:#ffff00;">~ {{ log.status }}</span>{% endif %}
                     </td>
-                    <td>{{ log.messages_sent or 0 }}</td>
+                    <td>{% if log.session_completed is sameas true %}completed{% elif log.session_completed is sameas false %}incomplete{% else %}—{% endif %}</td>
+                    <td>{{ log.messages_sent or 0 }}{% if log.messages_pending is not none %} <small title="Messages acknowledged by the BinkP peer">GOT</small>{% endif %}</td>
+                    <td>{{ log.messages_pending if log.messages_pending is not none else '—' }}</td>
                     <td>{{ log.messages_received or 0 }}</td>
                     <td style="font-size:0.8rem; max-width:420px;
                                word-break:break-word; color:#ff8888;">

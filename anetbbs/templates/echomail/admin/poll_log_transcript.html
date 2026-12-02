@@ -11,6 +11,12 @@
     </p>
 </div>
 
+{% if log.session_completed is not none or log.messages_pending is not none %}
+<p>Session: {{ 'completed' if log.session_completed is sameas true else 'incomplete' if log.session_completed is sameas false else 'not recorded' }}.
+   Acknowledged messages: {{ log.messages_sent or 0 }}.
+   Pending for this peer: {{ log.messages_pending if log.messages_pending is not none else 'not recorded' }}.</p>
+{% endif %}
+
 <div class="mb-3">
     <a href="{{ url_for('echomail_admin.logs') }}" class="btn btn-primary btn-sm">
         <i class="bi bi-arrow-left"></i> Poll Logs
