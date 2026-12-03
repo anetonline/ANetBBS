@@ -21,9 +21,9 @@ def test_configured_listener_acknowledges_only_after_persistence(storage_fails):
         return 1
 
     async def ack(writer, command, argument, **kwargs):
-        assert command == binkp_server.CMD_GOT
+        assert command == (binkp_server.CMD_SKIP if storage_fails else binkp_server.CMD_GOT)
         assert argument == 'test.pkt 3 17'
-        events.append('ack')
+        events.append('skip' if storage_fails else 'ack')
 
     state = {
         'name': 'test.pkt', 'size': 3, 'mtime': '17',
@@ -35,9 +35,10 @@ def test_configured_listener_acknowledges_only_after_persistence(storage_fails):
             False, b'abc', None, None, state, legacy_files,
         )
         if storage_fails:
-            with pytest.raises(OSError):
-                asyncio.run(receive)
-            assert events == ['persist']
+            assert asyncio.run(receive)
+            assert events == ['persist', 'skip']
+            assert state['durable_failures'] == ['test.pkt']
+            assert state['name'] is None and not state['buf']
         else:
             assert asyncio.run(receive)
             assert events == ['persist', 'ack']
@@ -104,8 +105,8 @@ def test_durable_echomail_with_sqlite_wal(tmp_path, case):
             return binkp_server._import_acked_echomail(filename, payload, network_id, None, None)
 
     async def ack(writer, command, argument, **kwargs):
-        assert command == binkp_server.CMD_GOT
-        statements.append('ACK')
+        assert command in (binkp_server.CMD_GOT, binkp_server.CMD_SKIP)
+        statements.append('ACK' if command == binkp_server.CMD_GOT else 'SKIP')
 
     state = {
         'name': 'test.pkt', 'size': len(packet), 'mtime': '17',
@@ -116,19 +117,12 @@ def test_durable_echomail_with_sqlite_wal(tmp_path, case):
             receive = binkp_server._consume_inbound_file_frame(
                 False, packet, None, None, state, [],
             )
-            if case == 'rollback':
-                with pytest.raises(OSError, match='failed after INSERT'):
-                    asyncio.run(receive)
-            elif case == 'pragma-error':
-                with pytest.raises(OSError, match='failed setting synchronous mode'):
-                    asyncio.run(receive)
-            elif case == 'busy-checkpoint':
+            if case == 'busy-checkpoint':
                 with closing(sqlite3.connect(tmp_path / 'echomail.db')) as reader:
                     reader.execute('BEGIN')
                     assert reader.execute('SELECT COUNT(*) FROM echomail_messages').fetchone() == (0,)
                     seed_legacy_message()
-                    with pytest.raises(RuntimeError, match='could not complete'):
-                        asyncio.run(receive)
+                    assert asyncio.run(receive)
             else:
                 assert asyncio.run(receive)
 
@@ -140,6 +134,7 @@ def test_durable_echomail_with_sqlite_wal(tmp_path, case):
             assert statements.index('PRAGMA main.wal_checkpoint(FULL)') < statements.index('ACK')
         else:
             assert 'ACK' not in statements
+            assert 'SKIP' in statements and state['durable_failures'] == ['test.pkt']
             if case == 'rollback':
                 assert writer_settings == [2]
                 assert 'ROLLBACK' in statements
@@ -226,7 +221,8 @@ def test_durable_packet_keeps_legacy_netmail_and_bad_area_handling(tmp_path, bad
         engine.dispose()
 
 
-def test_listener_opt_in_imports_once_before_got_and_counts_receipt(tmp_path, monkeypatch):
+@pytest.mark.parametrize('storage_fails', [False, True])
+def test_listener_opt_in_imports_once_before_got_and_counts_receipt(tmp_path, monkeypatch, storage_fails):
     from flask import Flask
 
     from anetbbs.models import db, EchoArea, EchomailMessage, EchomailNetwork, EchomailPollLog
@@ -269,7 +265,23 @@ def test_listener_opt_in_imports_once_before_got_and_counts_receipt(tmp_path, mo
         (False, packet),
         (True, _cmd_payload(binkp_server.CMD_EOB)),
     ]
+    bundle_name = None
+    if storage_fails:
+        bundle_message = _FakeMsg(area=_FakeArea('TEST'), msg_id='1:114/0 listener-bundle')
+        bundle_packet = binkp_server._build_ftn_packet([bundle_message], '1:114/0', '1:114/30')
+        bundle_name, bundle = binkp_server._build_outbound_bundle(bundle_packet, compress=True)
+        good_message = _FakeMsg(area=_FakeArea('TEST'), msg_id='1:114/0 listener-good')
+        good_packet = binkp_server._build_ftn_packet([good_message], '1:114/0', '1:114/30')
+        frames[2:2] = [
+            (True, _cmd_payload(binkp_server.CMD_FILE, f'{bundle_name} {len(bundle)} 17 0')),
+            (False, bundle),
+        ]
+        frames[-1:-1] = [
+            (True, _cmd_payload(binkp_server.CMD_FILE, f'good.pkt {len(good_packet)} 17 0')),
+            (False, good_packet),
+        ]
     got_arguments = []
+    skipped_arguments = []
 
     class Writer(_FakeWriter):
         def write(self, data):
@@ -281,12 +293,28 @@ def test_listener_opt_in_imports_once_before_got_and_counts_receipt(tmp_path, mo
                     rows = connection.execute(
                         'SELECT msg_id, from_name, body FROM echomail_messages',
                     ).fetchall()
-                assert rows == [('1:114/0 listener-opt-in', 'Tester', 'Hello')]
-                got_arguments.append(data[3:].decode('latin-1'))
+                argument = data[3:].decode('latin-1')
+                if storage_fails and argument.startswith(bundle_name + ' '):
+                    assert rows == [], 'Bundle import remains deferred until the session ends'
+                else:
+                    expected_id = '1:114/0 listener-good' if storage_fails else '1:114/0 listener-opt-in'
+                    assert rows == [(expected_id, 'Tester', 'Hello')]
+                got_arguments.append(argument)
+            elif int.from_bytes(data[:2], 'big') & 0x8000 and data[2] == binkp_server.CMD_SKIP:
+                skipped_arguments.append(data[3:].decode('latin-1'))
             super().write(data)
 
     monkeypatch.setenv('BINKP_DURABLE_ECHOMAIL', 'true')
     monkeypatch.setattr(binkp_server, '_new_app', new_app)
+    original_durable = binkp_server._import_acked_echomail
+
+    def durable_import(filename, *args, **kwargs):
+        if storage_fails and filename == 'test.pkt':
+            assert got_arguments and got_arguments[0].startswith(bundle_name + ' ')
+            raise OSError('fixture: durable storage failed for this file')
+        return original_durable(filename, *args, **kwargs)
+
+    monkeypatch.setattr(binkp_server, '_import_acked_echomail', durable_import)
     writer = Writer()
     try:
         with patch.object(binkp_server, '_import_pkt_payload',
@@ -294,15 +322,24 @@ def test_listener_opt_in_imports_once_before_got_and_counts_receipt(tmp_path, mo
             asyncio.run(binkp_server._handle_connection(
                 _ScriptedReader(frames), writer, '1:114/30', 'Test BBS',
             ))
-        assert importer.call_count == 1, 'The acknowledged packet must not be imported again at session end'
-        assert got_arguments == [f'test.pkt {len(packet)} 17']
+        assert importer.call_count == (2 if storage_fails else 1), 'Each accepted packet is imported once'
+        if storage_fails:
+            assert len(got_arguments) == 2
+            assert got_arguments[0].startswith(bundle_name + ' ') and got_arguments[1].startswith('good.pkt ')
+            assert skipped_arguments == [f'test.pkt {len(packet)} 17']
+        else:
+            assert got_arguments == [f'test.pkt {len(packet)} 17'] and skipped_arguments == []
         assert writer.closed
         with app.app_context():
-            assert EchomailMessage.query.count() == 1
+            rows = EchomailMessage.query.all()
+            assert len(rows) == (2 if storage_fails else 1)
+            if storage_fails:
+                assert {row.msg_id for row in rows} == {'1:114/0 listener-good', '1:114/0 listener-bundle'}
             logs = EchomailPollLog.query.filter_by(network_id=network_id).all()
             assert len(logs) == 1
             assert logs[0].completed_at is not None
-            assert logs[0].messages_received == 1
+            assert logs[0].messages_received == (2 if storage_fails else 1)
+            assert logs[0].status == ('partial' if storage_fails else 'success')
     finally:
         for created in apps:
             with created.app_context():

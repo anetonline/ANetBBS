@@ -1521,7 +1521,10 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
                         total_received = imported_total + files_received
                         log.poll_type = _inbound_poll_type(total_received, sent_count)
                         log.completed_at = datetime.utcnow()
-                        log.status = 'success'
+                        failures = recv_state.get('durable_failures', [])
+                        log.status = 'partial' if failures else 'success'
+                        if failures:
+                            log.error_message = f'{len(failures)} raw .pkt file(s) failed durable import'
                         log.messages_sent = sent_count
                         log.messages_received = total_received
                         # Real gap this closes: outbound polls have saved
@@ -1814,7 +1817,22 @@ async def _consume_inbound_file_frame(is_cmd, payload, peer, writer, state, file
         packet = bytes(state['buf'][:state['size']])
         persist_echomail = state.get('persist_echomail')
         if persist_echomail and filename.lower().endswith('.pkt'):
-            imported = await asyncio.to_thread(persist_echomail, filename, packet)
+            try:
+                imported = await asyncio.to_thread(persist_echomail, filename, packet)
+            except Exception:
+                # This packet stays at the sender for retry. Other files
+                # already GOT-acknowledged must still reach session-end import.
+                logger.exception('BinkP %s: durable import failed for %s; skipping file', peer, filename)
+                state.setdefault('durable_failures', []).append(filename)
+                state['name'] = None
+                state['buf'] = bytearray()
+                try:
+                    await _send_cmd(writer, CMD_SKIP,
+                                    f"{filename} {state['size']} {state.get('mtime', '0')}",
+                                    transcript=transcript)
+                except (ConnectionError, OSError):
+                    logger.warning('BinkP %s: could not send SKIP for %s', peer, filename)
+                return True
             state['imported_echomail'] = state.get('imported_echomail', 0) + imported
         else:
             files.append((filename, packet))
