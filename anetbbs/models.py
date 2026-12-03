@@ -1061,6 +1061,11 @@ class EchomailPollLog(db.Model):
     status = db.Column(db.String(20), default='running')  # 'success', 'error', 'partial', 'running'
     messages_sent = db.Column(db.Integer, default=0)
     messages_received = db.Column(db.Integer, default=0)
+    # Outbound BinkP outcomes are independent: an EOB exchange is not a
+    # message receipt. NULL preserves unknown history and other transports.
+    session_completed = db.Column(db.Boolean, nullable=True)
+    # Offered in this poll and still unsent; excludes newly queued messages.
+    messages_pending = db.Column(db.Integer, nullable=True)
     error_message = db.Column(db.Text)
     # Frame-by-frame BinkP session transcript (send/receive commands,
     # data-frame sizes, connect/disconnect, timestamped) -- lets a

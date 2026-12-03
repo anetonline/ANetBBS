@@ -90,6 +90,28 @@ class ActivityLogAndPollLogMigrationTests(unittest.TestCase):
             self.assertTrue(self._has_index('user_activities', 'caller_log_id'))
             self.assertTrue(self._has_index('echomail_poll_logs', 'node_id'))
 
+    def test_poll_outcome_columns_preserve_unknown_legacy_history(self):
+        from anetbbs.models import db, EchomailNetwork, EchomailPollLog
+        from anetbbs.web_app import _lightweight_migrate
+        with self.app.app_context():
+            network = EchomailNetwork(name='Legacy outcome', network_type='binkp')
+            db.session.add(network)
+            db.session.flush()
+            log = EchomailPollLog(network_id=network.id, status='success',
+                                  session_completed=True, messages_pending=0)
+            db.session.add(log)
+            db.session.commit()
+            log_id = log.id
+            for column in ('session_completed', 'messages_pending'):
+                db.session.execute(db.text(f'ALTER TABLE echomail_poll_logs DROP COLUMN {column}'))
+            db.session.commit()
+            _lightweight_migrate(self.app)
+            _lightweight_migrate(self.app)
+            row = db.session.execute(db.text(
+                'SELECT session_completed, messages_pending FROM echomail_poll_logs WHERE id=:id'),
+                {'id': log_id}).one()
+            self.assertEqual(tuple(row), (None, None))
+
 
 if __name__ == '__main__':
     unittest.main()

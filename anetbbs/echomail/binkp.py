@@ -1026,6 +1026,12 @@ class BinkPClient:
         # and by _consume_inbound_file_frame() the moment the peer offers
         # one.
         self._any_file_this_session = False
+        # Reporting only: a returned poll is not proof of a complete
+        # two-round BinkP/1.1 EOB exchange or an acknowledged message.
+        self.session_completed = False
+        self._session_protocol_error = False
+        self._inbound_state = None
+        self._consecutive_peer_eobs = 0
 
     def _log_transcript(self, line: str):
         ts = datetime.utcnow().strftime('%H:%M:%S.%f')[:-3]
@@ -1051,13 +1057,21 @@ class BinkPClient:
                       'sent' (count of outbound messages sent),
                       'hatched_ids' (HatchQueue ids successfully shipped),
                       'hatch_failures' (list of (item, message) tuples for
-                      hatch items that were attempted but not acked).
+                      hatch items that were attempted but not acked),
+                      'session_completed' (real two-round EOB exchange,
+                      independent of the outbound message acknowledgements),
+                      'session_error' (the peer reported M_ERR).
         """
         import os as _os
         result = {'received': [], 'sent': 0, 'hatched_ids': [], 'hatch_failures': [],
                   'outbound_dir_sent': 0, 'outbound_dir_failures': [],
-                  'freq_sent_ids': [], 'freq_failed_ids': []}
+                  'freq_sent_ids': [], 'freq_failed_ids': [],
+                  'session_completed': False, 'session_error': False}
         self.acknowledged_messages = 0
+        self.session_completed = False
+        self._session_protocol_error = False
+        self._inbound_state = None
+        self._consecutive_peer_eobs = 0
         # Persistent inbound path — the prior /tmp default was tmpfs on
         # most distros so anything stashed vanished on restart. Computed
         # once here since _wait_got()/_send_messages() may now also need
@@ -1094,6 +1108,8 @@ class BinkPClient:
                 result['received'].extend(self._interleaved_received)
         finally:
             self._disconnect()
+        result['session_completed'] = self.session_completed
+        result['session_error'] = self._session_protocol_error
         return result
 
     def _send_hatch(self, hatch_items):
@@ -1455,6 +1471,9 @@ class BinkPClient:
                 state['pending_file'] = candidate_name
                 state['pending_size'] = candidate_size
                 state['pending_skip'] = False
+                # Keep the actual dispatcher state, including a replacement
+                # offer, rather than counting offers as unfinished files.
+                self._inbound_state = state
                 # binkd's tfile_cmp() (prothlp.c, confirmed live against
                 # its actual source) requires an EXACT match on name,
                 # size, AND this mtime before it recognizes our M_GOT as
@@ -1603,11 +1622,16 @@ class BinkPClient:
     def _send_cmd(self, cmd: int, text: str = ''):
         name = CMD_NAMES.get(cmd, str(cmd))
         self._log_transcript(f'>> CMD {name}' + (f': {text}' if text else ''))
+        if cmd != CMD_EOB:
+            self._consecutive_peer_eobs = 0
         self._sock.sendall(_build_cmd(cmd, text))
 
     def _send_data(self, data: bytes):
         # Send in chunks ≤ 32 KiB
         self._log_transcript(f'>> DATA: {len(data)} bytes')
+        # A failed send may already have written bytes; do not retain an
+        # old empty-round observation when a caller handles that error.
+        self._consecutive_peer_eobs = 0
         chunk_size = 0x7FFF
         for i in range(0, len(data), chunk_size):
             self._sock.sendall(_build_data(data[i:i + chunk_size]))
@@ -1620,10 +1644,19 @@ class BinkPClient:
         is_cmd, data = _recv_frame(self._sock)
         if is_cmd:
             cmd = data[0]
+            # BinkP/1.1 starts another batch when traffic occurs between
+            # EOBs; cumulative EOBs cannot prove a completed empty round.
+            if cmd == CMD_EOB:
+                self._consecutive_peer_eobs += 1
+            else:
+                self._consecutive_peer_eobs = 0
+            if cmd == CMD_ERR:
+                self._session_protocol_error = True
             text = data[1:].decode('latin-1', errors='replace')
             name = CMD_NAMES.get(cmd, str(cmd))
             self._log_transcript(f'<< CMD {name}' + (f': {text}' if text else ''))
         else:
+            self._consecutive_peer_eobs = 0
             self._log_transcript(f'<< DATA: {len(data)} bytes')
         return is_cmd, data
 
@@ -1974,6 +2007,10 @@ class BinkPClient:
         """
         parsed = []
         sent_eob = 1
+        self.session_completed = False
+        # Keep actual observations separate from the legacy counters below:
+        # those deliberately turn EOF/timeout/ERR into got_eob=2 to exit.
+        real_sent_eob = 0
         # A peer's own EOB may have already arrived -- and been recorded,
         # not dropped, see _consume_inbound_file_frame -- while we were
         # still in our own send phase, before this method ever ran. Credit
@@ -1981,6 +2018,7 @@ class BinkPClient:
         # peer has no reason to ever send unprompted.
         got_eob = self._interleaved_eob_count
         self._send_cmd(CMD_EOB)
+        real_sent_eob += 1
         if got_eob >= 1:
             logger.info(
                 "BinkP: crediting %d EOB(s) the hub already sent during "
@@ -1989,6 +2027,7 @@ class BinkPClient:
                 try:
                     self._send_cmd(CMD_EOB)
                     sent_eob += 1
+                    real_sent_eob += 1
                 except OSError as exc:
                     logger.info(
                         "BinkP: hub closed before second EOB (clean): %s",
@@ -2094,6 +2133,7 @@ class BinkPClient:
                             try:
                                 self._send_cmd(CMD_EOB)
                                 sent_eob += 1
+                                real_sent_eob += 1
                             except OSError as exc:
                                 logger.info(
                                     "BinkP: hub closed before second EOB (clean): %s",
@@ -2154,6 +2194,7 @@ class BinkPClient:
             try:
                 self._send_cmd(CMD_EOB)
                 sent_eob += 1
+                real_sent_eob += 1
                 logger.info("BinkP: proactive post-transfer M_EOB sent OK")
             except OSError as exc:
                 # _send_cmd() logs the transcript line BEFORE attempting
@@ -2182,4 +2223,15 @@ class BinkPClient:
         except Exception:
             logger.exception('BinkP: TIC scan after receive failed')
 
+        # A refused offer is intentionally skipped, not an accepted file
+        # awaiting more bytes. Read the current state; offers can replace it.
+        inbound_unfinished = (
+            self._inbound_state is not None
+            and self._inbound_state.get('pending_file') is not None
+            and not self._inbound_state.get('pending_skip')
+        )
+        self.session_completed = (
+            real_sent_eob >= 2 and self._consecutive_peer_eobs >= 2
+            and not self._session_protocol_error and not inbound_unfinished
+        )
         return parsed

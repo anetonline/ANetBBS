@@ -406,6 +406,27 @@ def _self_referential_reason(network, app):
     return None
 
 
+def _record_binkp_outcome(log, result, pending):
+    """Record protocol completion separately from GOTs and the peer's queue.
+
+    pending counts only messages offered in this attempt that are still
+    unsent afterwards, not newly queued mail, files/FREQs or other routes.
+    Older clients may omit session_completed; keep it unknown, not guessed.
+    """
+    log.session_completed = result.get('session_completed')
+    log.messages_pending = pending
+    detail = []
+    # A legacy single-round/clean close is informational, not a delivery
+    # failure. Only an explicit peer error or unacknowledged mail is partial.
+    if result.get('session_error'):
+        detail.append('BinkP peer reported M_ERR')
+    if pending:
+        detail.append(f'{pending} outbound message(s) still pending for this peer')
+    if detail:
+        log.status = 'partial'
+        log.error_message = '; '.join(filter(None, [log.error_message, *detail]))
+
+
 def _do_poll(app, network):
     """
     Perform a poll for *network*.  Creates a PollLog entry, runs the
@@ -492,7 +513,7 @@ def _do_poll(app, network):
         # is ongoing currently or not" -- this was one reason why: the
         # one signal that WOULD have existed (a running row) looked
         # exactly like a failure. Every exit path below still correctly
-        # overwrites this to 'success'/'error' before the function returns.
+        # overwrites this to 'success'/'partial'/'error' before returning.
         status='running',
     )
     db.session.add(log)
@@ -515,15 +536,17 @@ def _do_poll(app, network):
         # - NetmailMessage is the FidoNet netmail inbox/sent table — applies
         #   to BinkP networks only. Wrapped in _NetmailAdapter so the FTS-0001
         #   packet builder can iterate over a uniform list.
-        outbound_echo = EchomailMessage.query.filter(
+        outbound_echo_query = EchomailMessage.query.filter(
             EchomailMessage.network_id == network.id,
             EchomailMessage.direction.in_(('outbound', 'netmail')),
             EchomailMessage.sent_at.is_(None),
-        ).all()
+        )
+        outbound_echo = outbound_echo_query.all()
 
         outbound_nm = []
+        outbound_nm_query = None
         if network.network_type == 'binkp':
-            outbound_nm = NetmailMessage.query.filter(
+            outbound_nm_query = NetmailMessage.query.filter(
                 NetmailMessage.network_id == network.id,
                 NetmailMessage.direction == 'outbound',
                 NetmailMessage.status == 'queued',
@@ -534,16 +557,23 @@ def _do_poll(app, network):
                 # path in binkp_server.py), just never on our schedule.
                 NetmailMessage.is_hold.isnot(True),
                 NetmailMessage.is_crash.isnot(True),
-            ).all()
+            )
+            outbound_nm = outbound_nm_query.all()
             # Scheduled retries follow the same direct route as the
             # compose-time attempt. Never put a failed crash message in
             # the hub's packet merely because it remains queued.
             if network.default_crash or network.default_direct:
                 outbound_nm = []
+                outbound_nm_query = None
 
         outbound = list(outbound_echo) + [_NetmailAdapter(nm) for nm in outbound_nm]
+        if network.network_type == 'binkp':
+            offered_echo_ids = [message.id for message in outbound_echo]
+            offered_netmail_ids = [message.id for message in outbound_nm]
 
         result = _run_client(network, outbound, app, transcript=transcript_lines)
+        if network.network_type == 'binkp':
+            log.session_completed = result.get('session_completed')
 
         # Snapshot the current max message id so the tosser can find new ones.
         from ..models import EchomailMessage as _EM_PRE
@@ -601,6 +631,18 @@ def _do_poll(app, network):
                 "Poller: %s — hub did not acknowledge outbound batch, "
                 "%d message(s) left queued for retry next poll",
                 network.name, len(outbound))
+
+        if network.network_type == 'binkp':
+            # Query fresh delivery state after ACK-gated stamping, but only
+            # for this attempt's batch. New arrivals belong to a later poll.
+            pending = outbound_echo_query.filter(
+                EchomailMessage.id.in_(offered_echo_ids),
+            ).count()
+            if outbound_nm_query is not None:
+                pending += outbound_nm_query.filter(
+                    NetmailMessage.id.in_(offered_netmail_ids),
+                ).count()
+            _record_binkp_outcome(log, result, pending)
 
         logger.info("Poller: %s — sent=%d received=%d outbound_dir_sent=%d",
                     network.name, log.messages_sent, log.messages_received,
@@ -714,6 +756,8 @@ def _do_poll_node(app, node):
         # "Poll Node".
         outbound_nm = get_pending_netmail_for_node(node)
         outbound = list(outbound_echo) + [_NetmailAdapter(nm) for nm in outbound_nm]
+        offered_echo_ids = {message.id for message in outbound_echo}
+        offered_netmail_ids = {message.id for message in outbound_nm}
 
         # Snapshot BEFORE import, same as _do_poll(), so the tosser
         # fan-out below can find exactly the rows this poll just added.
@@ -723,6 +767,7 @@ def _do_poll_node(app, node):
 
         result = _run_node_client(node, network, outbound, app,
                                   transcript=transcript_lines)
+        log.session_completed = result.get('session_completed')
 
         imported = duplicates = dropped = 0
         for msg_data in result.get('received', []):
@@ -762,6 +807,14 @@ def _do_poll_node(app, node):
                 "Poller: node %s (%s) -- did not acknowledge outbound "
                 "batch, %d message(s) left queued for retry",
                 node.name, node.ftn_address, len(outbound))
+
+        _record_binkp_outcome(
+            log, result,
+            len(offered_echo_ids.intersection(
+                message.id for message in get_pending_for_node(node.id)))
+            + len(offered_netmail_ids.intersection(
+                message.id for message in get_pending_netmail_for_node(node))),
+        )
 
         node.last_seen_at = datetime.utcnow()
 
