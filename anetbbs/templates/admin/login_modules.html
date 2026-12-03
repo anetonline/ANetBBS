@@ -80,7 +80,8 @@
         <li><code>file_bulletin</code> — Browse file bulletins (.txt/.asc/.ans) — manage which files show at
             <a href="{{ url_for('file_bulletins_admin.index') }}">Bulletins &rarr; Files</a></li>
         <li><code>shell</code> — Run a shell command (params: <code>{"command":"/path/script.sh"}</code>)</li>
-        <li><code>door_native</code> — Native Linux door binary (params: <code>{"path":"/path/door","args":"--node $NODE"}</code>)</li>
+        <li><code>door_game</code> — Launch a door from the Games list (params: <code>{"slug":"lord"}</code>). Uses the Game's own drop file type, working directory, node and time limit, exactly like launching it from a menu.</li>
+        <li><code>door_native</code> — Run a native program and show its output (params: <code>{"path":"/path/program","args":"--node $BBS_NODE"}</code>). Output only: no drop file, no caller input, 30-second limit. For an interactive door use <code>door_game</code>.</li>
         <li><code>door_python</code> — Python door module (params: <code>{"module":"anetbbs.doors.mything","func":"run"}</code>)</li>
     </ul>
 </div>

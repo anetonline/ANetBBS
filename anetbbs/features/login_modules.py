@@ -8,7 +8,16 @@ Supported module_type values:
   ansi         — display an ANSI screen slot (params: {"slot": "welcome"})
   file_bulletin — browse file bulletins (params: none; see features/file_bulletins.py)
   shell        — run a shell command (params: {"command": "/path/script.sh"})
-  door_native  — run a native Linux door binary (params: {"path": "...", "args": "..."})
+  door_game    — launch a door from the Games list (params: {"slug": "..."}) through
+                 the same PTY bridge the menus use, so the Game's own drop file
+                 type, working directory, node allocation and time limit all
+                 apply. Synchronet precedent: an external program's "Execute on
+                 Event: Logon/Logoff" setting runs the fully configured program,
+                 drop file included.
+  door_native  — run a native program and show its output (params: {"path": "...",
+                 "args": "..."}). NOT an interactive door: no drop file, no PTY,
+                 no caller input, 30s limit -- it is a shell command under
+                 another name. Use door_game for a real door.
   door_python  — import and call a Python door (params: {"module": "pkg.mod", "func": "run"})
   fsxnet_ibol  — fsxNet InterBBS Oneliners wall (params: none; see features/fsxnet_ibol.py)
   fsxnet_iblc  — fsxNet InterBBS Last Callers + BBS directory (params: none; see
@@ -103,6 +112,9 @@ async def _dispatch(session, module_type: str, params: dict) -> None:
     elif module_type == 'shell':
         await _run_shell(session, params)
 
+    elif module_type == 'door_game':
+        await _run_door_game(session, params)
+
     elif module_type == 'door_native':
         await _run_door_native(session, params)
 
@@ -192,6 +204,60 @@ async def _run_shell(session, params: dict) -> None:
             pass
     except Exception as exc:
         logger.warning('login module shell error: %s', exc)
+
+
+def _caller_gone(session) -> bool:
+    """True when the caller's side of the connection has already closed --
+    e.g. logoff modules running from the finally: block after a hang-up.
+    An interactive door has nobody to talk to then."""
+    reader = getattr(session, 'reader', None)
+    at_eof = getattr(reader, 'at_eof', None)
+    if callable(at_eof):
+        try:
+            return bool(at_eof())
+        except Exception:
+            return False
+    return False
+
+
+async def _run_door_game(session, params: dict) -> None:
+    """Launch an existing Games-list door by slug (or numeric id).
+
+    Same gating as menu_engine._act_door(): the Game must be active and
+    the user must meet its min_access_level (on top of this module's own
+    min_access_level, already checked by run_modules()). The launch goes
+    through door_runner.play_door_game_telnet(), the one entry point
+    every interactive door path funnels through.
+    """
+    ref = str(params.get('slug') or params.get('id') or '').strip()
+    if not ref:
+        logger.warning('login module door_game: no "slug" in params')
+        return
+    if _caller_gone(session):
+        return
+
+    from .bbs_ui import _app
+    from ..models import Game
+    from ..games.door_runner import play_door_game_telnet
+
+    user = session.user or {}
+    with _app().app_context():
+        g = Game.query.filter_by(slug=ref).first()
+        if g is None and ref.isdigit():
+            g = Game.query.get(int(ref))
+        if g is None or not g.is_active:
+            logger.warning('login module door_game: no active game %r', ref)
+            return
+        if (g.min_access_level or 0) > int(user.get('access_level') or 10):
+            return
+        game_name = g.name
+
+    if hasattr(session, '_heartbeat_node'):
+        try:
+            session._heartbeat_node(action=f'door: {game_name}')
+        except Exception:
+            pass
+    await play_door_game_telnet(g, session.user, session)
 
 
 async def _run_door_native(session, params: dict) -> None:

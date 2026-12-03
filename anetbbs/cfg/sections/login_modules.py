@@ -1,6 +1,6 @@
 """Login Modules section (anetbbs-cfg) -- logon/logoff actions (wall
-prompt, ANSI screen, file bulletins, shell command, native/Python
-doors, fsxNet IBOL/IBLC). params_json is edited as raw JSON text,
+prompt, ANSI screen, file bulletins, shell command, Games-list door,
+native program, Python door, fsxNet IBOL/IBLC). params_json is edited as raw JSON text,
 validated on save -- see MODULE_TYPES' help text for each type's
 expected shape (mirrors login_modules_admin.py's _params_help()).
 """
@@ -13,7 +13,7 @@ from anetbbs.models import db, LoginModule
 
 MODULE_TYPE_CHOICES = [
     "wall", "lastcallers", "ansi", "file_bulletin", "shell",
-    "door_native", "door_python", "fsxnet_ibol", "fsxnet_iblc",
+    "door_game", "door_native", "door_python", "fsxnet_ibol", "fsxnet_iblc",
 ]
 EVENT_TYPE_CHOICES = ["logon", "logoff"]
 
@@ -23,7 +23,8 @@ PARAMS_HELP = {
     "ansi": '{"slot": "welcome"}',
     "file_bulletin": '{}',
     "shell": '{"command": "/path/to/script.sh"}',
-    "door_native": '{"path": "/path/to/door", "args": "--node $NODE"}',
+    "door_game": '{"slug": "lord"}',
+    "door_native": '{"path": "/path/to/program", "args": "--node $BBS_NODE"}',
     "door_python": '{"module": "anetbbs.doors.mything", "func": "run"}',
     "fsxnet_ibol": '{}',
     "fsxnet_iblc": '{}',
@@ -43,7 +44,8 @@ FIELDS = [
 HELP = [
     "Params by type: wall/lastcallers/file_bulletin/fsxnet_ibol/fsxnet_iblc={} "
     "ansi={\"slot\":\"welcome\"} shell={\"command\":\"...\"} "
-    "door_native={\"path\":\"...\",\"args\":\"...\"} door_python={\"module\":\"...\",\"func\":\"...\"}",
+    "door_game={\"slug\":\"...\"} (Games-list door, with its drop file) "
+    "door_native={\"path\":\"...\",\"args\":\"...\"} (output only, no drop file/input) door_python={\"module\":\"...\",\"func\":\"...\"}",
 ]
 
 NEW_DEFAULTS = {

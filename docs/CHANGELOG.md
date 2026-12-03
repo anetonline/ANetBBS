@@ -1,11 +1,34 @@
 # ANetBBS Changelog
 
-Current private test candidate: **`v1.1.91`** (December 2026). This file covers `v1.0.0`
+Current private test candidate: **`v1.1.92`** (December 2026). This file covers `v1.0.0`
 onward, which follows standard semantic versioning — patch releases are
 `v1.0.1`, `v1.0.2`, and so on. The full internal beta build-number
 history (`v1.0a1.1` through `v1.0b2.239`) that got the project to this
 release is preserved in
 [`CHANGELOG-beta.md`](CHANGELOG-beta.md).
+
+# ANetBBS v1.1.92 — Logon/logoff modules can run a real door
+
+- Add a `door_game` logon/logoff module type that runs a door from the
+  Games list, set with `{"slug": "<game slug>"}`. It launches the same
+  way as from a menu, so the Game's drop file type, working directory,
+  node and time limit all apply. The Game must be active, and the
+  caller must meet its minimum access level. Synchronet works the same
+  way: an external program set to run on the Logon or Logoff event runs
+  with its full configuration, drop file included.
+- The `door_native` module type was never able to run an interactive
+  door. It runs the program as a shell command and shows its output
+  when the program exits, with no drop file, no caller input and a
+  30-second limit. It still works the same way for existing setups,
+  but it is now labelled "Native Program (output only)", and its help
+  text points to `door_game`.
+- The `door_native` help example used `$NODE`, which is never set. It
+  now uses `$BBS_NODE`.
+- A logoff door isn't started if the caller has already disconnected.
+- `door_game` is available in the web admin, `anetbbs-cfg`/Console and
+  the terminal Sysop Tools module editor.
+
+---
 
 # ANetBBS v1.1.91 — Enhanced Client installs like the other add-ons
 

@@ -7093,7 +7093,7 @@ async def _sysop_login_modules(self):
     from anetbbs.models import db, LoginModule
     from .ansi_ui import FG, RESET
 
-    _MODULE_TYPES = ('wall', 'ansi', 'shell', 'door_native', 'door_python')
+    _MODULE_TYPES = ('wall', 'ansi', 'shell', 'door_game', 'door_native', 'door_python')
 
     def _fetch_rows():
         with _app().app_context():

@@ -31,7 +31,8 @@ MODULE_TYPES = [
     ('ansi',          'ANSI Screen (slot)'),
     ('file_bulletin', 'File Bulletins (ANSI/text browser)'),
     ('shell',         'Shell Command'),
-    ('door_native',   'Native Linux Door'),
+    ('door_game',     'Door Game (from Games list, with drop file)'),
+    ('door_native',   'Native Program (output only; no drop file or input)'),
     ('door_python',   'Python Door Module'),
     ('fsxnet_ibol',   'fsxNet IBOL (InterBBS Oneliners)'),
     ('fsxnet_iblc',   'fsxNet IBLC (InterBBS Last Callers)'),
@@ -47,7 +48,12 @@ def _params_help(module_type: str) -> str:
         'file_bulletin': 'No params needed — leave as {}. Manage which files '
                           'show at Admin -> Bulletins -> Files',
         'shell':       '{"command": "/path/to/script.sh"}',
-        'door_native': '{"path": "/path/to/door", "args": "--node $NODE"}',
+        'door_game':   '{"slug": "lord"}  — the Game\'s slug from Admin -> Games. '
+                       'Runs it exactly like the menus do: its own drop file type, '
+                       'working directory, node and time limit.',
+        'door_native': '{"path": "/path/to/program", "args": "--node $BBS_NODE"}  — '
+                       'output only: no drop file, no caller input, 30s limit. '
+                       'For an interactive door use Door Game instead.',
         'door_python': '{"module": "anetbbs.doors.mything", "func": "run"}',
         'fsxnet_ibol': 'No params needed — leave as {}. Configure the feature itself '
                        'at Admin -> fsxNet IBOL/IBLC.',

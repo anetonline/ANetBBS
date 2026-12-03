@@ -221,10 +221,19 @@ isn't something to partially reimplement here.
 
 ### Login Modules
 Logon/logoff action chains (wall prompt, ANSI screen, file bulletin,
-shell command, native door, Python door) — name, description,
-event type, module type, params (raw JSON, with per-type example
-shapes shown in the form's help text), minimum access, sort order,
-active flag.
+shell command, Games-list door, native program, Python door) — name,
+description, event type, module type, params (raw JSON, with per-type
+example shapes shown in the form's help text), minimum access, sort
+order, active flag.
+
+To run a real interactive door at logon or logoff, set it up under
+Games first, then add a `door_game` module with
+`{"slug": "<the game's slug>"}`. It launches exactly like it does from
+a menu: the Game's own drop file type, working directory, node and
+time limit all apply, and the Game's own minimum access level is
+enforced too. The `door_native` module type is output-only: it runs
+a program as a shell command and shows what it prints, with no drop
+file, no caller input and a 30-second limit.
 
 ### Last Callers
 Read-only login-history viewer (most recent 300). **Web admin only:**
