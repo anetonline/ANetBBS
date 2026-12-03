@@ -235,8 +235,9 @@ def test_durable_packet_keeps_legacy_netmail_and_bad_area_handling(tmp_path, bad
         engine.dispose()
 
 
-@pytest.mark.parametrize('storage_fails', [False, True])
-def test_listener_opt_in_imports_once_before_got_and_counts_receipt(tmp_path, monkeypatch, storage_fails):
+@pytest.mark.parametrize('durable_enabled,storage_fails', [(True, False), (True, True), (False, False)])
+def test_listener_opt_in_imports_once_before_got_and_counts_receipt(
+        tmp_path, monkeypatch, durable_enabled, storage_fails):
     from flask import Flask
 
     from anetbbs.models import db, EchoArea, EchomailMessage, EchomailNetwork, EchomailPollLog
@@ -252,6 +253,7 @@ def test_listener_opt_in_imports_once_before_got_and_counts_receipt(tmp_path, mo
         app.config.update(
             SQLALCHEMY_DATABASE_URI=f'sqlite:///{database.as_posix()}',
             DATA_DIR=str(tmp_path / 'data'),
+            BINKP_DURABLE_ECHOMAIL=durable_enabled,
         )
         apps.append(app)
         return app
@@ -308,7 +310,9 @@ def test_listener_opt_in_imports_once_before_got_and_counts_receipt(tmp_path, mo
                         'SELECT msg_id, from_name, body FROM echomail_messages',
                     ).fetchall()
                 argument = data[3:].decode('latin-1')
-                if storage_fails and argument.startswith(bundle_name + ' '):
+                if not durable_enabled:
+                    assert rows == [], 'Disabled mode retains the legacy ACK-before-import order'
+                elif storage_fails and argument.startswith(bundle_name + ' '):
                     assert rows == [], 'Bundle import remains deferred until the session ends'
                 else:
                     expected_id = '1:114/0 listener-good' if storage_fails else '1:114/0 listener-opt-in'
@@ -318,11 +322,14 @@ def test_listener_opt_in_imports_once_before_got_and_counts_receipt(tmp_path, mo
                 skipped_arguments.append(data[3:].decode('latin-1'))
             super().write(data)
 
+    # App configuration is authoritative, even if raw environment differs.
     monkeypatch.setenv('BINKP_DURABLE_ECHOMAIL', 'true')
     monkeypatch.setattr(binkp_server, '_new_app', new_app)
     original_durable = binkp_server._import_acked_echomail
+    durable_calls = []
 
     def durable_import(filename, *args, **kwargs):
+        durable_calls.append(filename)
         if storage_fails and filename == 'test.pkt':
             assert got_arguments and got_arguments[0].startswith(bundle_name + ' ')
             raise OSError('fixture: durable storage failed for this file')
@@ -337,6 +344,8 @@ def test_listener_opt_in_imports_once_before_got_and_counts_receipt(tmp_path, mo
                 _ScriptedReader(frames), writer, '1:114/30', 'Test BBS',
             ))
         assert importer.call_count == (2 if storage_fails else 1), 'Each accepted packet is imported once'
+        assert durable_calls == (['test.pkt', 'good.pkt'] if storage_fails else
+                                 ['test.pkt'] if durable_enabled else [])
         if storage_fails:
             assert len(got_arguments) == 2
             assert got_arguments[0].startswith(bundle_name + ' ') and got_arguments[1].startswith('good.pkt ')
@@ -360,3 +369,20 @@ def test_listener_opt_in_imports_once_before_got_and_counts_receipt(tmp_path, mo
                 db.session.remove()
                 if 'sqlalchemy' in created.extensions:
                     db.engine.dispose()
+
+
+@pytest.mark.parametrize('setting,expected', [(None, False), ('false', False), ('true', True)])
+def test_durable_receipt_config_is_opt_in(monkeypatch, setting, expected):
+    import runpy
+    from pathlib import Path
+
+    if setting is None:
+        monkeypatch.delenv('BINKP_DURABLE_ECHOMAIL', raising=False)
+    else:
+        monkeypatch.setenv('BINKP_DURABLE_ECHOMAIL', setting)
+    # Evaluate a fresh Config without changing the imported global classes or
+    # letting an optional local .env influence the isolated configuration case.
+    with patch('dotenv.load_dotenv'):
+        config = runpy.run_path(str(Path(binkp_server.__file__).parents[1] / 'config.py'))
+    assert config['Config'].BINKP_DURABLE_ECHOMAIL is expected
+    assert config['ProductionConfig'].BINKP_DURABLE_ECHOMAIL is expected

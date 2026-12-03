@@ -999,7 +999,7 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
     try:
         recv_state = {'name': None, 'size': 0, 'buf': bytearray()}
         inbound_files = []
-        if net_id is not None and os.environ.get('BINKP_DURABLE_ECHOMAIL') == 'true':
+        if net_id is not None and app.config.get('BINKP_DURABLE_ECHOMAIL', False):
             def persist_echomail(filename, packet):
                 with app.app_context():
                     return _import_acked_echomail(
