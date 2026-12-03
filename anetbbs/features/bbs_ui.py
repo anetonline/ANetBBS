@@ -6769,12 +6769,15 @@ BBSMenuUI.sysop_wall = _sysop_wall
 
 
 async def _sysop_file_queue(self):
-    from anetbbs.models import db, FileQueueEntry
+    from anetbbs.models import db, User, FileQueueEntry
     from .file_ingest import UploadError, approve_entry, reject_entry
     from .ansi_ui import FG, RESET
 
     def _fetch_rows():
         with _app().app_context():
+            actor = db.session.get(User, self.session.user.get('id'), populate_existing=True)
+            if actor is None or not actor.is_admin or not actor.is_active or actor.is_locked:
+                return []
             rows = (FileQueueEntry.query.filter_by(status='pending')
                     .order_by(FileQueueEntry.created_at.asc()).all())
             return [(e.id, e.filename, e.file_area_id, e.size_bytes or 0,
