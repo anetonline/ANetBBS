@@ -1019,7 +1019,7 @@ def fetch_shared(token):
     # real "downloads today" number. user_id is None (the downloader
     # here is always anonymous by design -- see the quota comment above
     # attributing usage to the share's creator instead).
-    from ..models import UserActivity, FileUpload, User
+    from ..models import UserActivity
     db.session.add(UserActivity(
         user_id=None, activity_type='file_download',
         details=f'shared_file_link_id={link.id}: {link.filename}',

@@ -260,7 +260,9 @@ def _apply_migration(connection):
     columns = [row[1] for row in connection.execute('PRAGMA table_info(file_queue)')]
     column_sql = ','.join(_quote(column) for column in columns)
     connection.execute(_replacement_sql(table_sql))
-    connection.execute('INSERT INTO ' + _quote(_TEMP_TABLE) + ' (' + column_sql + ') SELECT ' +
+    # Schema preflight validates these identifiers; _quote escapes each name.
+    # No request data or column values are interpolated into this statement.
+    connection.execute('INSERT INTO ' + _quote(_TEMP_TABLE) + ' (' + column_sql + ') SELECT ' +  # nosec B608
                        column_sql + ' FROM file_queue')
     connection.execute('DROP TABLE file_queue')
     connection.execute('ALTER TABLE ' + _quote(_TEMP_TABLE) + ' RENAME TO file_queue')
