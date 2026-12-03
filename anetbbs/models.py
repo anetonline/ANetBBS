@@ -2495,7 +2495,7 @@ class CalendarEvent(db.Model):
 
 
 class FileQueueEntry(db.Model):
-    """Pending uploads awaiting sysop approval before going public."""
+    """Private contributions and their publication/review history."""
     __tablename__ = 'file_queue'
 
     id = db.Column(db.Integer, primary_key=True)

@@ -629,8 +629,8 @@ class AnetbbsFTPHandler(FTPHandler):
 
         This check runs before pyftpdlib can open, truncate or create a
         destination. QWK nodes retain their separate packet-directory
-        protocol. Read the live app configuration on every command so a
-        settings change does not leave an established FTP session exempt.
+        protocol. Every human write command takes this path, including
+        commands from an established session or a SysOp account.
         """
         if self._qwk_node_id is not None:
             return True

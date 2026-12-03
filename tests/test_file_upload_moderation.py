@@ -40,6 +40,21 @@ def wait_cache(cache):
     wait_until(idle)
 
 
+def listing_rows(response, *, required=False):
+    """Inspect file-table entries, excluding the uploader's receipt flashes.
+
+    Both real templates render filenames, download links and share controls
+    inside tbody. Gallery always has a table, including its empty-state row;
+    an empty area deliberately has no file table. Do not silently accept a
+    missing gallery table or an error response as evidence of privacy.
+    """
+    assert response.status_code == 200
+    bodies = re.findall(rb'<tbody\b[^>]*>(.*?)</tbody\s*>', response.data, re.I | re.S)
+    if required:
+        assert bodies, 'actual file gallery table was not rendered'
+    return b'\n'.join(bodies)
+
+
 @pytest.fixture(scope='module')
 def app():
     import anetbbs.config as config
@@ -142,12 +157,13 @@ class Lab:
             assert int(session['_user_id'].split(':')[0]) == (self.author_id if name == 'normal' else self.sysop_id)
         return client
 
-    def upload(self, route='area', name='contribution.txt', *, client=None, csrf=True):
+    def upload(self, route='area', name='contribution.txt', *, client=None, csrf=True, content=None):
         client = client or self.normal
         paths = {'gallery': '/files/upload', 'top': '/files/upload',
                  'area': f'/file-areas/{self.area_id}/upload', 'smart': '/file-areas/smart-upload',
                  'manage': f'/file-areas/{self.area_id}/manage/upload'}
-        data = {'file': (io.BytesIO(self.content), name), 'description': 'Synthetic contributor description',
+        data = {'file': (io.BytesIO(self.content if content is None else content), name),
+                'description': 'Synthetic contributor description',
                 'file_area_id': str(0 if route == 'top' else self.area_id), 'area_id': str(self.area_id)}
         if csrf:
             data['csrf_token'] = self.csrf(client)
@@ -176,17 +192,24 @@ class Lab:
         cache, key = self.cache_and_key()
         wait_cache(cache)
         response = self.request(self.normal, 'get', f'/file-areas/{self.area_id}')
-        assert name.encode() in response.data, 'positive control must be visible in actual hot NAS listing'
+        rows = listing_rows(response, required=True)
+        assert name.encode() in rows, 'positive control must be visible in actual hot NAS listing'
+        assert f'/file-areas/{self.area_id}/{name}'.encode() in rows
         wait_cache(cache)
         return cache, key
 
     def assert_private(self, name, record_id=1, token=None):
         for client in (self.normal, self.anonymous):
             listing = self.request(client, 'get', '/files/')
-            assert name.encode() not in listing.data
+            rows = listing_rows(listing, required=True)
+            assert name.encode() not in rows
+            assert not re.search(rb'/files/download/' + str(record_id).encode() + rb'\b', rows)
             assert self.request(client, 'get', f'/files/download/{record_id}').status_code == 404
         listing = self.request(self.normal, 'get', f'/file-areas/{self.area_id}')
-        assert listing.status_code == 200 and name.encode() not in listing.data
+        rows = listing_rows(listing)
+        assert name.encode() not in rows
+        for route in ('', 'share/', 'thumb/'):
+            assert f'/file-areas/{self.area_id}/{route}{name}'.encode() not in rows
         assert self.request(self.normal, 'get', f'/file-areas/{self.area_id}/{name}').status_code == 404
         if token:
             assert self.request(self.anonymous, 'get', '/file-areas/shared/' + token).status_code == 404
@@ -339,6 +362,71 @@ def test_csrf_and_normal_account_cannot_approve_pending(lab, scanner):
         assert db.session.get(FileQueueEntry, entry_id).status == 'pending'
         assert FileUpload.query.count() == 0
     scanner.assert_not_called()
+
+
+def test_approved_review_history_cannot_be_deleted_to_unlock_author_withdrawal(lab, scanner):
+    from anetbbs.models import db, FileQueueEntry, FileUpload
+    name = 'approved-history.txt'
+    entry_id, record_id, token = lab.approved(scanner, name)
+    with lab.app.app_context():
+        entry = db.session.get(FileQueueEntry, entry_id)
+        decision = (entry.status, entry.published_upload_id, entry.user_id,
+                    entry.reviewed_by_id, entry.reviewed_at)
+    assert lab.review(entry_id, 'delete', client=lab.normal).status_code == 403
+    assert lab.review(entry_id, 'delete').status_code == 302
+    # Removing a review row must not convert a reviewed publication into an
+    # unreviewed owner-deletable upload. Check the actual owner endpoint too.
+    response = lab.request(lab.normal, 'post', f'/files/delete/{record_id}',
+                           data={'csrf_token': lab.csrf(lab.normal)})
+    assert response.status_code == 403
+    with lab.app.app_context():
+        entry = db.session.get(FileQueueEntry, entry_id)
+        assert entry is not None
+        assert (entry.status, entry.published_upload_id, entry.user_id,
+                entry.reviewed_by_id, entry.reviewed_at) == decision
+        assert db.session.get(FileUpload, record_id).is_public
+    assert (lab.storage / name).read_bytes() == lab.content
+    response = lab.request(lab.anonymous, 'get', '/file-areas/shared/' + token)
+    assert response.status_code == 200 and response.data == lab.content
+    scanner.assert_called_once()
+
+
+def test_sysop_replacement_keeps_latest_public_version_visible_in_warm_listing(lab, scanner):
+    from anetbbs.models import db, FileQueueEntry, FileUpload
+    from anetbbs.web import file_areas as views
+    name = 'same-name.txt'
+    entry_id, old_id, token = lab.approved(scanner, name)
+    cache, key = lab.warm(name)
+    assert any(row['name'] == name for row in cache._snapshot(cache._path(key) + '.json')['files'])
+    replacement = b'Distinct new bytes from the SysOp replacement.\n'
+    response = lab.upload('manage', name, client=lab.sysop, content=replacement)
+    assert response.status_code == 302
+    with lab.app.app_context():
+        old = db.session.get(FileUpload, old_id)
+        latest = FileUpload.query.filter_by(is_public=True).one()
+        assert latest.id > old_id and latest.uploader_id == lab.sysop_id
+        assert not old.is_public and Path(old.file_path).read_bytes() == lab.content
+        assert db.session.get(FileQueueEntry, entry_id).status == 'withdrawn'
+        assert Path(latest.file_path).read_bytes() == replacement
+        latest_id = latest.id
+    # The last good NAS snapshot has the old name. While a refresh fails, the
+    # older withdrawn row must not hide the newer public row with that name.
+    with patch.object(views, '_scan_area', side_effect=OSError('synthetic NAS refresh failure')):
+        listing = lab.request(lab.normal, 'get', f'/file-areas/{lab.area_id}')
+        assert listing.status_code == 200
+        assert f'/file-areas/{lab.area_id}/{name}'.encode() in listing.data
+        wait_cache(cache)
+        listing = lab.request(lab.normal, 'get', f'/file-areas/{lab.area_id}')
+        assert f'/file-areas/{lab.area_id}/{name}'.encode() in listing.data
+    gallery = lab.request(lab.normal, 'get', '/files/')
+    assert f'/files/download/{latest_id}'.encode() in gallery.data
+    for client, url in [(lab.normal, f'/file-areas/{lab.area_id}/{name}'),
+                        (lab.anonymous, f'/files/download/{latest_id}')]:
+        download = lab.request(client, 'get', url)
+        assert download.status_code == 200 and download.data == replacement
+    assert lab.request(lab.anonymous, 'get', f'/files/download/{old_id}').status_code == 404
+    assert lab.request(lab.anonymous, 'get', '/file-areas/shared/' + token).status_code == 404
+    assert scanner.call_count == 2
 
 
 def test_withdrawal_hides_hot_and_persisted_stale_cache_without_nas_access(lab, scanner):

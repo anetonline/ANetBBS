@@ -75,4 +75,6 @@ Scanner outcomes are explicitly simulated. They cover pending privacy, fresh
 approval, scanner failure, permissions and withdrawal with hot, stale and
 in-flight NAS snapshots. Migration tests use synthetic legacy SQLite data.
 These tests do not claim a live antivirus, production migration, physical NAS
-hardware or a coordinated service shutdown.
+hardware, power-loss atomicity or a coordinated service shutdown. BinkP/FREQ
+implementations and distribution already in progress are unchanged; pending
+hatch entries are cancelled, but those transfer paths are outside this lab.

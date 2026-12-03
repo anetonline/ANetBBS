@@ -9,7 +9,7 @@ publication helper requires a completed clean scan. Library publication
 always uses that strict policy, including direct SysOp uploads.
 
 Usage:
-    from anetbbs.features.virus_scan import scan_path
+    from anetbbs.features.virus_scan import scan_path, scan_result_allows_publish
     result = scan_path('/path/to/file')
     if not scan_result_allows_publish(result):
         # Reject, or retain privately for a later successful scan.
@@ -53,21 +53,12 @@ class ScanResult(namedtuple(
         return self.status in ('clean', 'infected')
 
 
-def scan_result_allows_publish(result, *, require_clean=True):
-    """Whether *result* satisfies an explicit upload publication policy.
-
-    The default is fail-closed: missing/error/timeout/disabled scans and
-    malformed results cannot authorize publication. ``require_clean=False``
-    retains an explicit compatibility API for older callers, but library
-    publication never selects it. A positive infection is rejected under
-    either policy.
-    """
+def scan_result_allows_publish(result):
+    """Missing, failed, disabled or malformed scans cannot authorize publication."""
     if result is None or getattr(result, 'infected', True):
         return False
-    if require_clean:
-        return (getattr(result, 'status', None) == 'clean'
-                and getattr(result, 'scanner_available', False) is True)
-    return True
+    return (getattr(result, 'status', None) == 'clean'
+            and getattr(result, 'scanner_available', False) is True)
 
 
 def scan_path(filepath, timeout=None, *, enabled=True):

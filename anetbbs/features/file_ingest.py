@@ -184,7 +184,7 @@ def _validate_content(path):
                           'files.intake.scan_unchecked') from error
     # Every publication, including direct SysOp uploads, needs a completed
     # clean scan. Queuing a private submission does not need a scanner.
-    if not scan_result_allows_publish(result, require_clean=True):
+    if not scan_result_allows_publish(result):
         key = 'files.intake.infected' if getattr(result, 'infected', False) else 'files.intake.scan_unchecked'
         raise UploadError('The file did not pass the virus scan. It has not been published.', key)
     try:

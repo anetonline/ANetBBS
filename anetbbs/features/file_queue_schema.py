@@ -28,7 +28,7 @@ class FileQueueMigrationError(RuntimeError):
 
 
 _TABLE = 'file_queue'
-_TEMP_TABLE = '_gks_file_queue_migration'
+_TEMP_TABLE = '_anetbbs_file_queue_migration'
 _PUBLISHED_INDEX = 'ix_file_queue_published_upload_id'
 _OLD_TYPES = {
     'id': 'INTEGER', 'file_area_id': 'INTEGER', 'user_id': 'INTEGER',
