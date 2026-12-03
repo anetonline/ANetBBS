@@ -14,6 +14,28 @@ Hub Management admin panel. This doc covers all of them.
 - **QWK** — packet-based, popular for Dove-Net. ANetBBS can
   download / upload QWK packets over HTTP/FTP.
 
+### Durable inbound raw packets (opt-in)
+
+`BINKP_DURABLE_ECHOMAIL=false` is the default in `Config`. Set it to
+`true` in `.env` and restart the listener to enable storage checks before
+the inbound BinkP listener sends `M_GOT` for a raw `.pkt` file from a
+known, authenticated network peer. Normal echomail deduplication, netmail
+import, and Bad Area logging still apply; a duplicate's existing body is
+not required to match the retransmitted packet.
+
+On SQLite this uses WAL mode with `synchronous=FULL` on the importing
+connection. Packets containing messages that were not newly inserted
+also require a successful FULL checkpoint. A busy checkpoint is attempted
+up to three times with a 50 ms delay between attempts; each SQLite call
+still observes the configured busy timeout. A storage failure sends
+`M_SKIP` for that file without `M_GOT` and lets the session continue, so
+other files and earlier acknowledgements retain their normal handling.
+
+This setting covers **raw `.pkt` files on the inbound listener only**.
+It does not add durable receipts for ZIP/ArcMail bundles, TICs or other
+files, or messages fetched by the outbound poller. Leaving it disabled
+preserves the existing receive-then-import behavior.
+
 ### Outbound bundle compression
 
 Outbound `.pkt` bundles can be sent compressed instead of plain —

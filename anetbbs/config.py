@@ -607,6 +607,8 @@ class Config:
     # Echomail Configuration
     ECHOMAIL_ENABLED = os.environ.get('ECHOMAIL_ENABLED', 'true').lower() == 'true'
     ECHOMAIL_POLL_ENABLED = os.environ.get('ECHOMAIL_POLL_ENABLED', 'true').lower() == 'true'
+    # Opt-in durable receipt for inbound listener raw .pkt files only.
+    BINKP_DURABLE_ECHOMAIL = os.environ.get('BINKP_DURABLE_ECHOMAIL', 'false').lower() == 'true'
     ECHOMAIL_DATA_DIR = os.path.join(DATA_DIR, 'echomail')
     # Defaults to "<hostname>, Telnet:N SSH:N HTTP:N" (see
     # _default_echomail_origin above) rather than a generic ANetBBS-

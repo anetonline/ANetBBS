@@ -28,6 +28,7 @@ import struct
 import hashlib
 import hmac
 import secrets
+import time
 import zipfile
 from datetime import datetime, timedelta
 
@@ -64,6 +65,9 @@ MAX_INBOUND_FILE_SIZE = int(os.environ.get('BINKP_MAX_FILE_SIZE', 100 * 1024 * 1
 # connections each offering a just-under-the-cap file can't add up to
 # unbounded total memory.
 MAX_CONCURRENT_SESSIONS = int(os.environ.get('BINKP_MAX_CONCURRENT_SESSIONS', 20))
+
+_DURABLE_CHECKPOINT_ATTEMPTS = 3
+_DURABLE_CHECKPOINT_RETRY_DELAY = 0.05
 
 # Real gap found in a security/performance audit: MAX_INBOUND_FILE_SIZE
 # above bounds any ONE file offered in a session, but nothing bounded
@@ -995,6 +999,14 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
     try:
         recv_state = {'name': None, 'size': 0, 'buf': bytearray()}
         inbound_files = []
+        if net_id is not None and app.config.get('BINKP_DURABLE_ECHOMAIL', False):
+            def persist_echomail(filename, packet):
+                with app.app_context():
+                    return _import_acked_echomail(
+                        filename, packet, net_id, remote_addr, downstream_node_id,
+                    )
+
+            recv_state['persist_echomail'] = persist_echomail
         sent_count = 0
         with app.app_context():
             if downstream_node_id is not None:
@@ -1307,7 +1319,7 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
         # just always from the event-loop thread until now), so no new
         # threading primitive is needed here beyond to_thread() itself.
         def _import_and_log():
-            imported_total = 0
+            imported_total = recv_state.get('imported_echomail', 0)
             # Real gap found live: a session that received a large TIC
             # binary + manifest (nothing else) showed "Received: 0" in
             # the admin Poll Log even though real data clearly came in
@@ -1513,7 +1525,10 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
                         total_received = imported_total + files_received
                         log.poll_type = _inbound_poll_type(total_received, sent_count)
                         log.completed_at = datetime.utcnow()
-                        log.status = 'success'
+                        failures = recv_state.get('durable_failures', [])
+                        log.status = 'partial' if failures else 'success'
+                        if failures:
+                            log.error_message = f'{len(failures)} raw .pkt file(s) failed durable import'
                         log.messages_sent = sent_count
                         log.messages_received = total_received
                         # Real gap this closes: outbound polls have saved
@@ -1802,7 +1817,29 @@ async def _consume_inbound_file_frame(is_cmd, payload, peer, writer, state, file
         return True
     state['buf'].extend(payload)
     if len(state['buf']) >= state['size']:
-        files.append((state['name'], bytes(state['buf'][:state['size']])))
+        filename = state['name']
+        packet = bytes(state['buf'][:state['size']])
+        persist_echomail = state.get('persist_echomail')
+        if persist_echomail and filename.lower().endswith('.pkt'):
+            try:
+                imported = await asyncio.to_thread(persist_echomail, filename, packet)
+            except Exception:
+                # This packet stays at the sender for retry. Other files
+                # already GOT-acknowledged must still reach session-end import.
+                logger.exception('BinkP %s: durable import failed for %s; skipping file', peer, filename)
+                state.setdefault('durable_failures', []).append(filename)
+                state['name'] = None
+                state['buf'] = bytearray()
+                try:
+                    await _send_cmd(writer, CMD_SKIP,
+                                    f"{filename} {state['size']} {state.get('mtime', '0')}",
+                                    transcript=transcript)
+                except (ConnectionError, OSError):
+                    logger.warning('BinkP %s: could not send SKIP for %s', peer, filename)
+                return True
+            state['imported_echomail'] = state.get('imported_echomail', 0) + imported
+        else:
+            files.append((filename, packet))
         await _send_cmd(writer, CMD_GOT,
                         f"{state['name']} {state['size']} {state.get('mtime', '0')}",
                         transcript=transcript)
@@ -2063,9 +2100,59 @@ def _norm_ftn(addr):
     return format_address(*p) if p else None
 
 
+def _import_acked_echomail(filename, packet, network_id, peer_address, downstream_node_id):
+    """Apply normal packet content handling, with durable storage before GOT."""
+    from ..models import db
+
+    messages = _parse_ftn_packet(packet)
+
+    connection = db.session.connection()
+    sqlite = connection.dialect.name == 'sqlite'
+    if sqlite:
+        if connection.exec_driver_sql('PRAGMA main.journal_mode').scalar_one() != 'wal':
+            raise RuntimeError('Durable Echomail requires SQLite WAL mode')
+        connection.info['echomail_previous_synchronous'] = connection.exec_driver_sql(
+            'PRAGMA main.synchronous',
+        ).scalar_one()
+        connection.exec_driver_sql('PRAGMA main.synchronous=FULL')
+        if connection.exec_driver_sql('PRAGMA main.synchronous').scalar_one() != 2:
+            raise RuntimeError('Durable Echomail requires SQLite synchronous=FULL')
+
+    inserted = []
+    imported = _import_pkt_payload(
+        packet, network_id, filename, peer_address=peer_address,
+        downstream_node_id=downstream_node_id, inserted_messages=inserted,
+    )
+    if len(inserted) != imported:
+        raise RuntimeError('Packet import receipt does not match inserted message count')
+    for model, message_id in inserted:
+        if model.query.filter_by(id=message_id).first() is None:
+            raise RuntimeError('Inserted message missing after packet import')
+    if sqlite and imported < len(messages):
+        # A duplicate can predate durable reception. A read or an empty
+        # commit cannot establish that its earlier NORMAL write was synced.
+        # Release our read transaction so it cannot obstruct the checkpoint.
+        db.session.rollback()
+        for attempt in range(_DURABLE_CHECKPOINT_ATTEMPTS):
+            with db.engine.connect() as checkpoint:
+                busy, frames, copied = checkpoint.exec_driver_sql(
+                    'PRAGMA main.wal_checkpoint(FULL)',
+                ).one()
+            if not busy:
+                if frames < 0 or frames != copied:
+                    raise RuntimeError('Durable Echomail could not complete its SQLite checkpoint')
+                break
+            if attempt + 1 < _DURABLE_CHECKPOINT_ATTEMPTS:
+                time.sleep(_DURABLE_CHECKPOINT_RETRY_DELAY)
+        else:
+            raise RuntimeError('Durable Echomail could not complete its SQLite checkpoint')
+    return imported
+
+
 def _import_pkt_payload(pkt_bytes: bytes, network_id: int, filename: str,
                         peer_address: str = None, origin_ip: str = None,
-                        insecure: bool = None, downstream_node_id: int = None) -> int:
+                        insecure: bool = None, downstream_node_id: int = None,
+                        inserted_messages=None) -> int:
     """Parse an FTS-0001 .pkt and import each message as inbound. Returns count.
 
     Routes by AREA: kludge:
@@ -2093,6 +2180,10 @@ def _import_pkt_payload(pkt_bytes: bytes, network_id: int, filename: str,
     (see poller.py's send_direct_netmail_now()). Ignored for echomail
     and for any session that DOES have a resolvable network_id, since
     those already have a real hub/node to route a reply through.
+
+    `inserted_messages`, when supplied, receives (model, primary key)
+    receipts only for rows this call inserted. Durable callers verify those
+    rows without imposing a second content policy on duplicates or Bad Areas.
     """
     import json
     from ..models import (db, EchomailMessage, EchoArea, NetmailMessage,
@@ -2106,6 +2197,11 @@ def _import_pkt_payload(pkt_bytes: bytes, network_id: int, filename: str,
     messages = _parse_ftn_packet(pkt_bytes)
     imported = 0
     echomail_objects = []       # EchomailMessage ORM objects for post-commit toss
+    # Optional receipt for the durable caller. Content policy remains here,
+    # including netmail, Bad Areas and the existing duplicate rules.
+    bad_area_notifications = [] if inserted_messages is not None else None
+    bad_area_options = ({'notifications': bad_area_notifications}
+                        if bad_area_notifications is not None else {})
     echomail_notify_pairs = []  # (EchomailMessage, EchoArea) for post-commit reply-notify
     netmails_to_process = []   # ids of newly-inserted netmails for post-processing
     _local_addrs = None        # lazily computed for non-secure sessions (audit M-4)
@@ -2167,7 +2263,7 @@ def _import_pkt_payload(pkt_bytes: bytes, network_id: int, filename: str,
                     title=f"Unknown echomail area: {m['area_tag']} on {network.name if network else network_id}",
                     body=f"Inbound mail arrived tagged for {m['area_tag']!r}, "
                          f"which this BBS does not carry. Review under "
-                         f"Admin -> Echomail -> Bad Areas.")
+                         f"Admin -> Echomail -> Bad Areas.", **bad_area_options)
                 continue
             if not area.is_subscribed or not area.is_active:
                 _record_bad_area(
@@ -2177,7 +2273,7 @@ def _import_pkt_payload(pkt_bytes: bytes, network_id: int, filename: str,
                     body=f"Inbound mail arrived for {m['area_tag']!r}, which "
                          f"this BBS carries but is not subscribed to (or has "
                          f"deactivated). Review under Admin -> Echomail -> "
-                         f"Bad Areas.")
+                         f"Bad Areas.", **bad_area_options)
                 continue
 
             # Deduplicate by MSGID, same as poller.py's _import_message()
@@ -2388,6 +2484,17 @@ def _import_pkt_payload(pkt_bytes: bytes, network_id: int, filename: str,
         imported += 1
 
     db.session.commit()
+    if inserted_messages is not None:
+        inserted_messages.extend((EchomailMessage, message.id) for message in echomail_objects)
+        inserted_messages.extend((NetmailMessage, item[0]) for item in netmails_to_process)
+    if bad_area_notifications:
+        from ..features.notify import notify_admins
+        for details in bad_area_notifications:
+            try:
+                notify_admins('bad_area', **details)
+            except Exception:
+                db.session.rollback()
+                logger.warning('Bad Area notification failed after packet commit', exc_info=True)
     logger.info('Imported %d messages from %s into network %s',
                 imported, filename, network_id if network_id is not None else 'none (anonymous crashmail)')
 

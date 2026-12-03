@@ -1013,12 +1013,15 @@ def _run_client(network, outbound_messages, app, transcript=None):
         raise ValueError(f"Unknown network type: {network.network_type}")
 
 
-def _record_bad_area(network, area_tag, msg_data, reason, title, body):
+def _record_bad_area(network, area_tag, msg_data, reason, title, body, notifications=None):
     """Upsert a BadAreaLog row for a dropped message (see reason values in
     the model's docstring). One row per (network, tag) -- `reason` is
     overwritten with the latest classification so a tag that was, say,
     'unsubscribed' and got fully removed later would read 'unknown' on
     its next sighting instead of showing a stale reason.
+
+    A notifications list defers first-sighting notices until the caller's
+    commit, so best-effort notifications cannot commit a durable packet early.
     """
     from ..models import db, BadAreaLog
     try:
@@ -1042,8 +1045,13 @@ def _record_bad_area(network, area_tag, msg_data, reason, title, body):
             # same bad area, so this can't turn into a per-message
             # notification flood.
             from ..features.notify import notify_admins
-            notify_admins('bad_area', title=title, body=body,
-                          target_url='/admin/echomail/bad_areas')
+            details = dict(title=title, body=body, target_url='/admin/echomail/bad_areas')
+            if notifications is None:
+                notify_admins('bad_area', **details)
+            else:
+                # Durable packet import commits all message/Bad Area rows
+                # together; notify_admins() otherwise commits mid-packet.
+                notifications.append(details)
     except Exception as exc:
         logger.debug("BadAreaLog write failed (table may be absent): %s", exc)
 
