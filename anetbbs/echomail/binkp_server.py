@@ -28,6 +28,7 @@ import struct
 import hashlib
 import hmac
 import secrets
+import time
 import zipfile
 from datetime import datetime, timedelta
 
@@ -64,6 +65,9 @@ MAX_INBOUND_FILE_SIZE = int(os.environ.get('BINKP_MAX_FILE_SIZE', 100 * 1024 * 1
 # connections each offering a just-under-the-cap file can't add up to
 # unbounded total memory.
 MAX_CONCURRENT_SESSIONS = int(os.environ.get('BINKP_MAX_CONCURRENT_SESSIONS', 20))
+
+_DURABLE_CHECKPOINT_ATTEMPTS = 3
+_DURABLE_CHECKPOINT_RETRY_DELAY = 0.05
 
 # Real gap found in a security/performance audit: MAX_INBOUND_FILE_SIZE
 # above bounds any ONE file offered in a session, but nothing bounded
@@ -2129,11 +2133,18 @@ def _import_acked_echomail(filename, packet, network_id, peer_address, downstrea
         # commit cannot establish that its earlier NORMAL write was synced.
         # Release our read transaction so it cannot obstruct the checkpoint.
         db.session.rollback()
-        with db.engine.connect() as checkpoint:
-            busy, frames, copied = checkpoint.exec_driver_sql(
-                'PRAGMA main.wal_checkpoint(FULL)',
-            ).one()
-        if busy or frames < 0 or frames != copied:
+        for attempt in range(_DURABLE_CHECKPOINT_ATTEMPTS):
+            with db.engine.connect() as checkpoint:
+                busy, frames, copied = checkpoint.exec_driver_sql(
+                    'PRAGMA main.wal_checkpoint(FULL)',
+                ).one()
+            if not busy:
+                if frames < 0 or frames != copied:
+                    raise RuntimeError('Durable Echomail could not complete its SQLite checkpoint')
+                break
+            if attempt + 1 < _DURABLE_CHECKPOINT_ATTEMPTS:
+                time.sleep(_DURABLE_CHECKPOINT_RETRY_DELAY)
+        else:
             raise RuntimeError('Durable Echomail could not complete its SQLite checkpoint')
     return imported
 

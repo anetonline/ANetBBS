@@ -47,7 +47,7 @@ def test_configured_listener_acknowledges_only_after_persistence(storage_fails):
 
 
 @pytest.mark.parametrize(
-    'case', ['new', 'retry', 'collision', 'rollback', 'pragma-error', 'busy-checkpoint'],
+    'case', ['new', 'retry', 'collision', 'rollback', 'pragma-error', 'busy-checkpoint', 'busy-clears'],
 )
 def test_durable_echomail_with_sqlite_wal(tmp_path, case):
     from flask import Flask
@@ -84,15 +84,23 @@ def test_durable_echomail_with_sqlite_wal(tmp_path, case):
 
     statements = []
     writer_settings = []
+    checkpoint_calls = []
+    reader_to_release = None
 
     @event.listens_for(engine, 'checkout')
     def trace(connection, _record, _proxy):
-        if case == 'busy-checkpoint':
+        if case in ('busy-checkpoint', 'busy-clears'):
             connection.execute('PRAGMA busy_timeout=0').close()
         connection.set_trace_callback(statements.append)
 
     @event.listens_for(engine, 'after_cursor_execute')
     def check_write(connection, cursor, statement, params, context, executemany):
+        if statement == 'PRAGMA main.wal_checkpoint(FULL)':
+            checkpoint_calls.append(statement)
+            if case == 'busy-clears' and len(checkpoint_calls) == 1:
+                # The first real checkpoint saw this reader's old snapshot.
+                # Release it before the retry, without mocking its result.
+                reader_to_release.rollback()
         if case == 'pragma-error' and statement == 'PRAGMA main.synchronous=FULL':
             raise OSError('fixture: failed setting synchronous mode')
         if statement.startswith('INSERT INTO echomail_messages'):
@@ -117,8 +125,9 @@ def test_durable_echomail_with_sqlite_wal(tmp_path, case):
             receive = binkp_server._consume_inbound_file_frame(
                 False, packet, None, None, state, [],
             )
-            if case == 'busy-checkpoint':
-                with closing(sqlite3.connect(tmp_path / 'echomail.db')) as reader:
+            if case in ('busy-checkpoint', 'busy-clears'):
+                with closing(sqlite3.connect(tmp_path / 'echomail.db', check_same_thread=False)) as reader:
+                    reader_to_release = reader
                     reader.execute('BEGIN')
                     assert reader.execute('SELECT COUNT(*) FROM echomail_messages').fetchone() == (0,)
                     seed_legacy_message()
@@ -132,12 +141,17 @@ def test_durable_echomail_with_sqlite_wal(tmp_path, case):
         elif case in ('retry', 'collision'):
             assert not writer_settings
             assert statements.index('PRAGMA main.wal_checkpoint(FULL)') < statements.index('ACK')
+        elif case == 'busy-clears':
+            assert len(checkpoint_calls) == 2
+            assert 'ACK' in statements and 'SKIP' not in statements
         else:
             assert 'ACK' not in statements
             assert 'SKIP' in statements and state['durable_failures'] == ['test.pkt']
             if case == 'rollback':
                 assert writer_settings == [2]
                 assert 'ROLLBACK' in statements
+            if case == 'busy-checkpoint':
+                assert len(checkpoint_calls) == binkp_server._DURABLE_CHECKPOINT_ATTEMPTS
 
         with app.app_context():
             conn = db.session.connection()
