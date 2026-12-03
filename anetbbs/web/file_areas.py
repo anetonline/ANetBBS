@@ -1097,10 +1097,14 @@ def manage_delete(area_id):
         flash(f'{filename} not found.', 'danger')
         return redirect(url_for('file_areas.manage_files', area_id=area.id))
     try:
-        record = FileUpload.query.filter_by(file_path=full, is_public=True).first()
-        if record is None:
-            os.remove(full)
-        else:
+        # Recheck under the same barrier as publication, so a concurrent
+        # upload cannot become a tracked publication between lookup/unlink.
+        with _publication_lock(_target_directory(area)):
+            record = FileUpload.query.filter_by(file_path=full, is_public=True).populate_existing().first()
+            if record is None:
+                os.remove(full)
+        if record is not None:
+            # This acquires its own barrier and rechecks the publication.
             withdraw_upload(record, current_user)
 
         def _mutate(cache):
