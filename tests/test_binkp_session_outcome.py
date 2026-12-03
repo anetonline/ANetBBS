@@ -226,6 +226,7 @@ def test_peer_error_during_send_remains_incomplete_after_eobs(tmp_path, monkeypa
     client = client_for(peer, monkeypatch)
     result = client.poll([_FakeMessage()], data_dir=str(tmp_path))
     assert result['session_completed'] is False
+    assert result['session_error'] is True
     assert result['sent'] == 0
 
 

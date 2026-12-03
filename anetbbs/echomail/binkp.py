@@ -1059,13 +1059,14 @@ class BinkPClient:
                       'hatch_failures' (list of (item, message) tuples for
                       hatch items that were attempted but not acked),
                       'session_completed' (real two-round EOB exchange,
-                      independent of the outbound message acknowledgements).
+                      independent of the outbound message acknowledgements),
+                      'session_error' (the peer reported M_ERR).
         """
         import os as _os
         result = {'received': [], 'sent': 0, 'hatched_ids': [], 'hatch_failures': [],
                   'outbound_dir_sent': 0, 'outbound_dir_failures': [],
                   'freq_sent_ids': [], 'freq_failed_ids': [],
-                  'session_completed': False}
+                  'session_completed': False, 'session_error': False}
         self.acknowledged_messages = 0
         self.session_completed = False
         self._session_protocol_error = False
@@ -1108,6 +1109,7 @@ class BinkPClient:
         finally:
             self._disconnect()
         result['session_completed'] = self.session_completed
+        result['session_error'] = self._session_protocol_error
         return result
 
     def _send_hatch(self, hatch_items):

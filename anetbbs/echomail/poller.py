@@ -416,8 +416,10 @@ def _record_binkp_outcome(log, result, pending):
     log.session_completed = result.get('session_completed')
     log.messages_pending = pending
     detail = []
-    if log.session_completed is False:
-        detail.append('BinkP session did not complete its EOB exchange')
+    # A legacy single-round/clean close is informational, not a delivery
+    # failure. Only an explicit peer error or unacknowledged mail is partial.
+    if result.get('session_error'):
+        detail.append('BinkP peer reported M_ERR')
     if pending:
         detail.append(f'{pending} outbound message(s) still pending for this peer')
     if detail:

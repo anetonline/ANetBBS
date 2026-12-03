@@ -92,15 +92,57 @@ def test_completed_session_records_receipts_and_pending(app, node_poll, case, ac
 
 
 @pytest.mark.parametrize('node_poll', [False, True])
-def test_incomplete_session_is_partial_even_with_no_outbound(app, node_poll):
+def test_incomplete_session_alone_does_not_make_poll_partial(app, node_poll):
     network, _, node = peer(node_poll)
     with client_result(node, dict(sent=0, received=[], session_completed=False)):
         log = run(app, network, node)
-    assert log.status == 'partial'
+    assert log.status == 'success'
     assert log.completed_at is not None  # Attempt ended, protocol did not.
     assert log.session_completed is False
     assert (log.messages_sent, log.messages_pending) == (0, 0)
-    assert 'did not complete its EOB exchange' in log.error_message
+    assert log.error_message is None
+
+
+@pytest.mark.parametrize('node_poll', [False, True])
+def test_peer_error_makes_poll_partial_without_pending_mail(app, node_poll):
+    network, _, node = peer(node_poll)
+    with client_result(node, dict(sent=0, received=[], session_completed=False,
+                                 session_error=True)):
+        log = run(app, network, node)
+    assert log.status == 'partial'
+    assert log.session_completed is False
+    assert (log.messages_sent, log.messages_pending) == (0, 0)
+    assert log.error_message == 'BinkP peer reported M_ERR'
+
+
+@pytest.mark.parametrize('node_poll', [False, True])
+@pytest.mark.parametrize('has_message', [False, True], ids=['empty', 'acknowledged'])
+def test_single_round_clean_exchange_records_success(app, node_poll, has_message,
+                                                     tmp_path, monkeypatch):
+    from anetbbs.echomail import binkp
+    from tests.test_binkp_session_outcome import ScriptedSocket, command, got_for_offer
+
+    network, area, node = peer(node_poll)
+    if has_message:
+        queued(network, area, node)
+    frames = ([got_for_offer] if has_message else []) + [command(binkp.CMD_EOB)]
+    sock = ScriptedSocket(frames)
+    sock.frames[0] = command(binkp.CMD_ADR, network.hub_address)
+    monkeypatch.setattr(binkp.socket, 'create_connection', lambda *args, **kwargs: sock)
+
+    def exchange(*args, **kwargs):
+        outbound = args[2 if node_poll else 1]
+        client = binkp.BinkPClient(host='127.0.0.1', port=24554,
+            our_address=network.our_address, hub_address=network.hub_address,
+            password='synthetic')
+        return client.poll(outbound_messages=outbound, data_dir=str(tmp_path))
+
+    with client_result(node, side_effect=exchange):
+        log = run(app, network, node)
+    assert (log.status, log.session_completed) == ('success', False)
+    assert (log.messages_sent, log.messages_pending) == (int(has_message), 0)
+    assert log.error_message is None
+    assert sock.closed
 
 
 @pytest.mark.parametrize('node_poll', [False, True])
