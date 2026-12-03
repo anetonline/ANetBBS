@@ -164,6 +164,58 @@ def test_complete_inbound_file_allows_session_completion(interleaved, tmp_path, 
     assert replies == [f'complete.pkt {len(packet)} 17']
 
 
+@pytest.mark.parametrize('interleaved', [False, True])
+def test_zero_length_offer_completes_without_a_data_frame(interleaved, tmp_path, monkeypatch):
+    monkeypatch.setenv('BINKP_INBOUND_DIR', str(tmp_path / 'inbound'))
+    frames = [command(binkp.CMD_FILE, 'empty.bin 0 17 0')]
+    if interleaved:
+        frames += [got_for_offer]
+    frames += [command(binkp.CMD_EOB), command(binkp.CMD_EOB)]
+    peer = ScriptedSocket(frames)
+    client = client_for(peer, monkeypatch)
+    result = client.poll([_FakeMessage()] if interleaved else [], data_dir=str(tmp_path))
+    assert result['session_completed'] is True
+    assert result['received'] == []
+    assert client._inbound_state['pending_file'] is None
+    assert (tmp_path / 'inbound' / 'empty.bin').read_bytes() == b''
+    assert command(binkp.CMD_GOT, 'empty.bin 0 17') in peer.sent
+
+
+@pytest.mark.parametrize('interleaved', [False, True])
+@pytest.mark.parametrize('replacement_complete', [False, True])
+def test_replacement_offer_reports_current_receive_state(interleaved, replacement_complete,
+                                                         tmp_path, monkeypatch):
+    size = 3 if replacement_complete else 9
+    frames = [command(binkp.CMD_FILE, 'abandoned.bin 9 17 0'), binkp._build_data(b'old'),
+              command(binkp.CMD_FILE, f'current.bin {size} 18 0'), binkp._build_data(b'new')]
+    if interleaved:
+        frames += [got_for_offer]
+    frames += [command(binkp.CMD_EOB), command(binkp.CMD_EOB)]
+    peer = ScriptedSocket(frames)
+    client = client_for(peer, monkeypatch)
+    result = client.poll([_FakeMessage()] if interleaved else [], data_dir=str(tmp_path))
+    assert result['session_completed'] is replacement_complete
+    assert client._inbound_state['pending_file'] == (None if replacement_complete else 'current.bin')
+    replies = [frame[3:].decode('ascii') for frame in peer.sent
+               if int.from_bytes(frame[:2], 'big') & 0x8000 and frame[2] == binkp.CMD_GOT]
+    assert replies == (['current.bin 3 18'] if replacement_complete else [])
+    assert '_pending_inbound_files' not in vars(client)
+
+
+def test_intentionally_skipped_offer_is_not_an_unfinished_receive(tmp_path, monkeypatch):
+    peer = ScriptedSocket([
+        command(binkp.CMD_FILE, 'empty.bin 0 17 0'),
+        command(binkp.CMD_FILE, f'too-big.bin {binkp.MAX_INBOUND_FILE_SIZE + 1} 18 0'),
+        command(binkp.CMD_EOB), command(binkp.CMD_EOB),
+    ])
+    client = client_for(peer, monkeypatch)
+    result = client.poll(data_dir=str(tmp_path))
+    assert result['session_completed'] is True
+    assert client._inbound_state['pending_skip'] is True
+    assert any(frame[2] == binkp.CMD_SKIP for frame in peer.sent
+               if int.from_bytes(frame[:2], 'big') & 0x8000)
+
+
 @pytest.mark.parametrize('traffic', ['file-data', 'data', 'nul', 'got'])
 def test_frames_between_eobs_do_not_prove_a_completed_batch(traffic, tmp_path, monkeypatch):
     message = _FakeMessage()
@@ -270,3 +322,4 @@ def test_completion_resets_before_a_failed_connection(tmp_path, monkeypatch):
     with pytest.raises(ConnectionError, match='scripted failed connection'):
         client.poll(data_dir=str(tmp_path))
     assert client.session_completed is False
+    assert client._inbound_state is None

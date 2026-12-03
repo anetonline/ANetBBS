@@ -1030,7 +1030,7 @@ class BinkPClient:
         # two-round BinkP/1.1 EOB exchange or an acknowledged message.
         self.session_completed = False
         self._session_protocol_error = False
-        self._pending_inbound_files = 0
+        self._inbound_state = None
         self._consecutive_peer_eobs = 0
 
     def _log_transcript(self, line: str):
@@ -1070,7 +1070,7 @@ class BinkPClient:
         self.acknowledged_messages = 0
         self.session_completed = False
         self._session_protocol_error = False
-        self._pending_inbound_files = 0
+        self._inbound_state = None
         self._consecutive_peer_eobs = 0
         # Persistent inbound path — the prior /tmp default was tmpfs on
         # most distros so anything stashed vanished on restart. Computed
@@ -1471,7 +1471,9 @@ class BinkPClient:
                 state['pending_file'] = candidate_name
                 state['pending_size'] = candidate_size
                 state['pending_skip'] = False
-                self._pending_inbound_files += 1
+                # Keep the actual dispatcher state, including a replacement
+                # offer, rather than counting offers as unfinished files.
+                self._inbound_state = state
                 # binkd's tfile_cmp() (prothlp.c, confirmed live against
                 # its actual source) requires an EXACT match on name,
                 # size, AND this mtime before it recognizes our M_GOT as
@@ -1489,6 +1491,9 @@ class BinkPClient:
                 logger.debug(
                     "BinkP: receiving file %s (%d bytes expected)",
                     state['pending_file'], state['pending_size'])
+                if candidate_size == 0:
+                    # A zero-byte offer has no DATA frame to trigger this.
+                    self._complete_inbound_file(state)
                 return True
             if cmd == CMD_EOB:
                 # A spec-compliant peer sends its own M_EOB the instant its
@@ -1546,41 +1551,30 @@ class BinkPClient:
         # (see this method's three callers) so this matches it.
         state['pending_data'].extend(data)
         if state['pending_size'] > 0 and len(state['pending_data']) >= state['pending_size']:
-            fname = state['pending_file']
-            buf = bytes(state['pending_data'][:state['pending_size']])
-            inbound_dir = self._inbound_dir or 'data/binkp/inbound'
-            msgs = self._import_completed(fname, buf, inbound_dir)
-            if msgs:
-                self._interleaved_received.extend(msgs)
-                logger.info("BinkP: imported %d msg(s) from %s", len(msgs), fname)
-            try:
-                # Real bug found live (a peer sysop's poll log): a bare
-                # "GOT: filename" is missing the size and timestamp
-                # fields FTS-1026 requires (M_GOT filename size time,
-                # mirroring M_FILE's own fields) -- binkd tolerated it
-                # for the first couple of files in the batch but then
-                # replied "ERR: M_GOT: cannot parse args" and hung up.
-                # binkp_server.py (the inbound listener) already sends
-                # the correct 3-field form; this path (file receipt
-                # during a poll THIS side initiated) never got the same
-                # fix. The timestamp used to be a literal "0" placeholder
-                # here (and in binkp_server.py) -- believed at the time
-                # to match a "proven-working" format, but a real mtime
-                # (e.g. 1784314217) never equals 0, so binkd's own
-                # tfile_cmp() match against its sent-file record always
-                # failed silently and it never dequeued the file. Now
-                # echoes the real mtime parsed from the M_FILE header.
-                self._send_cmd(CMD_GOT,
-                              f'{fname} {state["pending_size"]} '
-                              f'{state.get("pending_mtime", "0")}')
-            except OSError as exc:
-                logger.info("BinkP: hub closed before GOT ack (clean): %s", exc)
-            state['pending_file'] = None
-            state['pending_size'] = 0
-            state['pending_data'] = bytearray()
-            state['pending_mtime'] = '0'
-            self._pending_inbound_files -= 1
+            self._complete_inbound_file(state)
         return True
+
+    def _complete_inbound_file(self, state):
+        """Use the same import/ack path for empty and nonempty files."""
+        fname = state['pending_file']
+        buf = bytes(state['pending_data'][:state['pending_size']])
+        inbound_dir = self._inbound_dir or 'data/binkp/inbound'
+        msgs = self._import_completed(fname, buf, inbound_dir)
+        if msgs:
+            self._interleaved_received.extend(msgs)
+            logger.info("BinkP: imported %d msg(s) from %s", len(msgs), fname)
+        try:
+            # GOT must echo the offered filename, size and real mtime so the
+            # peer can match and dequeue the file (including a zero-byte one).
+            self._send_cmd(CMD_GOT,
+                          f'{fname} {state["pending_size"]} '
+                          f'{state.get("pending_mtime", "0")}')
+        except OSError as exc:
+            logger.info("BinkP: hub closed before GOT ack (clean): %s", exc)
+        state['pending_file'] = None
+        state['pending_size'] = 0
+        state['pending_data'] = bytearray()
+        state['pending_mtime'] = '0'
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -2222,8 +2216,15 @@ class BinkPClient:
         except Exception:
             logger.exception('BinkP: TIC scan after receive failed')
 
+        # A refused offer is intentionally skipped, not an accepted file
+        # awaiting more bytes. Read the current state; offers can replace it.
+        inbound_unfinished = (
+            self._inbound_state is not None
+            and self._inbound_state.get('pending_file') is not None
+            and not self._inbound_state.get('pending_skip')
+        )
         self.session_completed = (
             real_sent_eob >= 2 and self._consecutive_peer_eobs >= 2
-            and not self._session_protocol_error and self._pending_inbound_files == 0
+            and not self._session_protocol_error and not inbound_unfinished
         )
         return parsed
