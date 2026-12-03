@@ -465,7 +465,7 @@ def _after_publish_locked(record, area, *, is_crash=False, is_hold=False):
                             files_col=FileRatio.files_uploaded, bytes_delta=record.file_size)
         except Exception:
             db.session.rollback()
-            current_app.logger.exception('file upload ratio bump failed')
+            current_app.logger.exception('file upload ratio-counter bump crashed')
         _hatch_if_network_area(area, record.file_path, record.filename, record.description,
                               is_crash=is_crash, is_hold=is_hold)
     except Exception:
