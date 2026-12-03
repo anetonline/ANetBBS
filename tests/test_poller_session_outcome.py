@@ -1,5 +1,6 @@
 """Poll completion, GOT receipts and the remaining peer queue are separate."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+import sqlite3
 from unittest.mock import patch
 
 import pytest
@@ -194,20 +195,107 @@ def test_unconfirmed_message_is_confirmed_on_next_attempt(app, node_poll):
 
 
 @pytest.mark.parametrize('node_poll', [False, True])
-def test_pending_is_fresh_queue_snapshot_not_batch_minus_receipts(app, node_poll):
+@pytest.mark.parametrize('ack', [0, 1])
+def test_new_mail_before_hub_reply_is_not_pending_for_this_attempt(app, node_poll,
+                                                                 ack, tmp_path, monkeypatch):
+    from anetbbs.echomail import binkp
+    from tests.test_binkp_session_outcome import ScriptedSocket, command, got_for_offer
+
     network, area, node = peer(node_poll)
     first = queued(network, area, node, 'first')
 
-    def exchange(*args, **kwargs):
+    def hub_reply(sock):
         queued(network, area, node, 'arrived during poll')
-        return dict(sent=1, received=[], session_completed=True)
+        return got_for_offer(sock) if ack else command(binkp.CMD_SKIP, sock.offer)
+
+    sock = ScriptedSocket([hub_reply, command(binkp.CMD_EOB), command(binkp.CMD_EOB)])
+    sock.frames[0] = command(binkp.CMD_ADR, network.hub_address)
+    monkeypatch.setattr(binkp.socket, 'create_connection', lambda *args, **kwargs: sock)
+
+    def exchange(*args, **kwargs):
+        client = binkp.BinkPClient(host='127.0.0.1', port=24554,
+            our_address=network.our_address, hub_address=network.hub_address,
+            password='synthetic')
+        return client.poll(outbound_messages=args[2 if node_poll else 1], data_dir=str(tmp_path))
 
     with client_result(node, side_effect=exchange):
         log = run(app, network, node)
-    assert (log.messages_sent, log.messages_pending, log.status) == (1, 1, 'partial')
+    assert (log.messages_sent, log.messages_pending, log.status) == (
+        ack, 1 - ack, 'success' if ack else 'partial')
     assert log.session_completed is True
-    if not node:
-        assert first.sent_at is not None
+    if node:
+        assert BinkPHoldQueue.query.filter_by(node_id=node.id, status='pending').count() == 2 - ack
+    else:
+        assert (first.sent_at is not None) == bool(ack)
+        assert EchomailMessage.query.filter_by(sent_at=None).count() == 2 - ack
+
+
+@pytest.mark.parametrize('node_poll', [False, True])
+@pytest.mark.parametrize('ack', [0, 1])
+def test_new_netmail_is_not_counted_against_the_offered_batch(app, node_poll, ack):
+    network, _, node = peer(node_poll)
+
+    def enqueue(subject):
+        message = NetmailMessage(network_id=network.id, direction='outbound',
+            status='queued', from_name='Lab', to_name='Peer', subject=subject,
+            msgid=f'65000:72/1 {subject}',
+            body='synthetic', from_address=network.our_address,
+            to_address=node.ftn_address if node else network.hub_address)
+        db.session.add(message)
+        db.session.commit()
+        return message.id
+
+    offered_id = enqueue('offered')
+    later_ids = []
+
+    def exchange(*args, **kwargs):
+        outbound = args[2 if node_poll else 1]
+        assert [message.msg_id for message in outbound] == ['65000:72/1 offered']
+        later_ids.append(enqueue('queued during poll'))
+        return dict(sent=ack, received=[], session_completed=True)
+
+    with client_result(node, side_effect=exchange):
+        log = run(app, network, node)
+    assert (log.messages_sent, log.messages_pending, log.status) == (
+        ack, 1 - ack, 'success' if ack else 'partial')
+    db.session.remove()
+    assert db.session.get(NetmailMessage, offered_id).status == ('sent' if ack else 'queued')
+    assert db.session.get(NetmailMessage, later_ids[0]).status == 'queued'
+
+
+@pytest.mark.parametrize('node_poll', [False, True])
+@pytest.mark.parametrize('netmail', [False, True])
+def test_pending_reads_fresh_delivery_state_not_cached_objects(app, node_poll, netmail):
+    network, area, node = peer(node_poll)
+    if netmail:
+        message = NetmailMessage(network_id=network.id, direction='outbound',
+            status='queued', from_name='Lab', to_name='Peer', subject='offered',
+            body='synthetic', from_address=network.our_address,
+            to_address=node.ftn_address if node else network.hub_address)
+        db.session.add(message)
+        db.session.commit()
+    else:
+        message = queued(network, area, node)
+    offered_id = message.id
+
+    def exchange(*args, **kwargs):
+        # A separate delivery can stamp an offered row while the ORM still
+        # holds its old object. Reporting must read current persisted state.
+        with closing(sqlite3.connect(db.engine.url.database)) as connection:
+            if netmail:
+                connection.execute("UPDATE netmail_messages SET status='sent' WHERE id=?", (offered_id,))
+            elif node:
+                connection.execute("UPDATE binkp_hold_queue SET status='sent' WHERE node_id=? AND message_id=?",
+                                   (node.id, offered_id))
+            else:
+                connection.execute("UPDATE echomail_messages SET sent_at='2026-12-03 00:00:00' WHERE id=?",
+                                   (offered_id,))
+            connection.commit()
+        return dict(sent=0, received=[], session_completed=True)
+
+    with client_result(node, side_effect=exchange):
+        log = run(app, network, node)
+    assert (log.messages_sent, log.messages_pending, log.status) == (0, 0, 'success')
 
 
 @pytest.mark.parametrize('direct_default', [False, True])

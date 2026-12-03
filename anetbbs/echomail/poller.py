@@ -409,9 +409,9 @@ def _self_referential_reason(network, app):
 def _record_binkp_outcome(log, result, pending):
     """Record protocol completion separately from GOTs and the peer's queue.
 
-    pending is a fresh snapshot of messages eligible for this dial-out, not
-    a count of files/FREQs or mail held for another route. Older clients may
-    omit session_completed; keep that observation unknown rather than guess.
+    pending counts only messages offered in this attempt that are still
+    unsent afterwards, not newly queued mail, files/FREQs or other routes.
+    Older clients may omit session_completed; keep it unknown, not guessed.
     """
     log.session_completed = result.get('session_completed')
     log.messages_pending = pending
@@ -567,6 +567,9 @@ def _do_poll(app, network):
                 outbound_nm_query = None
 
         outbound = list(outbound_echo) + [_NetmailAdapter(nm) for nm in outbound_nm]
+        if network.network_type == 'binkp':
+            offered_echo_ids = [message.id for message in outbound_echo]
+            offered_netmail_ids = [message.id for message in outbound_nm]
 
         result = _run_client(network, outbound, app, transcript=transcript_lines)
         if network.network_type == 'binkp':
@@ -630,11 +633,15 @@ def _do_poll(app, network):
                 network.name, len(outbound))
 
         if network.network_type == 'binkp':
-            # Query after ACK-gated stamping (and autoflush), so new queued
-            # mail is visible too. Held/crash/direct mail uses other routes.
-            pending = outbound_echo_query.count()
+            # Query fresh delivery state after ACK-gated stamping, but only
+            # for this attempt's batch. New arrivals belong to a later poll.
+            pending = outbound_echo_query.filter(
+                EchomailMessage.id.in_(offered_echo_ids),
+            ).count()
             if outbound_nm_query is not None:
-                pending += outbound_nm_query.count()
+                pending += outbound_nm_query.filter(
+                    NetmailMessage.id.in_(offered_netmail_ids),
+                ).count()
             _record_binkp_outcome(log, result, pending)
 
         logger.info("Poller: %s — sent=%d received=%d outbound_dir_sent=%d",
@@ -749,6 +756,8 @@ def _do_poll_node(app, node):
         # "Poll Node".
         outbound_nm = get_pending_netmail_for_node(node)
         outbound = list(outbound_echo) + [_NetmailAdapter(nm) for nm in outbound_nm]
+        offered_echo_ids = {message.id for message in outbound_echo}
+        offered_netmail_ids = {message.id for message in outbound_nm}
 
         # Snapshot BEFORE import, same as _do_poll(), so the tosser
         # fan-out below can find exactly the rows this poll just added.
@@ -801,7 +810,10 @@ def _do_poll_node(app, node):
 
         _record_binkp_outcome(
             log, result,
-            len(get_pending_for_node(node.id)) + len(get_pending_netmail_for_node(node)),
+            len(offered_echo_ids.intersection(
+                message.id for message in get_pending_for_node(node.id)))
+            + len(offered_netmail_ids.intersection(
+                message.id for message in get_pending_netmail_for_node(node))),
         )
 
         node.last_seen_at = datetime.utcnow()

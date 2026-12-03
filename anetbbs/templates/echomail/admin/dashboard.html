@@ -94,7 +94,7 @@
         {% if recent_logs %}
         <table class="table table-striped mb-0">
             <thead>
-                <tr><th>Network</th><th>Started</th><th>Type</th><th>Status</th><th>Session</th><th>Sent</th><th title="Queued messages eligible for this dial-out; excludes held or separately routed mail">Pending for peer</th><th>Received</th><th>Detail</th></tr>
+                <tr><th>Network</th><th>Started</th><th>Type</th><th>Status</th><th>Session</th><th>Sent</th><th title="Messages offered in this poll that remain unacknowledged">Pending for peer</th><th>Received</th><th>Detail</th></tr>
             </thead>
             <tbody>
                 {% for log in recent_logs %}

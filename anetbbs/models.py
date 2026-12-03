@@ -1057,6 +1057,7 @@ class EchomailPollLog(db.Model):
     # Outbound BinkP outcomes are independent: an EOB exchange is not a
     # message receipt. NULL preserves unknown history and other transports.
     session_completed = db.Column(db.Boolean, nullable=True)
+    # Offered in this poll and still unsent; excludes newly queued messages.
     messages_pending = db.Column(db.Integer, nullable=True)
     error_message = db.Column(db.Text)
     # Frame-by-frame BinkP session transcript (send/receive commands,
