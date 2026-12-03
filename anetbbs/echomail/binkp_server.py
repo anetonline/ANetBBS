@@ -2079,13 +2079,10 @@ def _norm_ftn(addr):
 
 
 def _import_acked_echomail(filename, packet, network_id, peer_address, downstream_node_id):
-    """Import a text Echomail packet and verify each message before acknowledging."""
-    from ..models import EchomailMessage, EchoArea, db
-    from .kludges import find_kludge
+    """Apply normal packet content handling, with durable storage before GOT."""
+    from ..models import db
 
     messages = _parse_ftn_packet(packet)
-    if not messages:
-        raise ValueError('Durable Echomail packet has no messages')
 
     connection = db.session.connection()
     sqlite = connection.dialect.name == 'sqlite'
@@ -2099,29 +2096,17 @@ def _import_acked_echomail(filename, packet, network_id, peer_address, downstrea
         if connection.exec_driver_sql('PRAGMA main.synchronous').scalar_one() != 2:
             raise RuntimeError('Durable Echomail requires SQLite synchronous=FULL')
 
-    expected = []
-    for message in messages:
-        tag = (message.get('area_tag') or '').strip().upper()
-        msgid = find_kludge(message.get('kludges') or [], 'MSGID')
-        if not tag or not msgid:
-            raise ValueError('Durable Echomail requires an area and MSGID for every message')
-        area = EchoArea.query.filter_by(
-            network_id=network_id, tag=tag, is_active=True, is_subscribed=True,
-        ).first()
-        if area is None:
-            raise ValueError('Durable Echomail requires an active subscribed area')
-        expected.append((area.id, msgid, message['from_name'][:100], message['body']))
+    inserted = []
     imported = _import_pkt_payload(
         packet, network_id, filename, peer_address=peer_address,
-        downstream_node_id=downstream_node_id,
+        downstream_node_id=downstream_node_id, inserted_messages=inserted,
     )
-    for area_id, msgid, author, body in expected:
-        if not EchomailMessage.query.filter_by(
-            network_id=network_id, area_id=area_id, msg_id=msgid,
-            from_name=author, body=body,
-        ).first():
-            raise RuntimeError('Echomail message missing after import')
-    if sqlite and imported < len(expected):
+    if len(inserted) != imported:
+        raise RuntimeError('Packet import receipt does not match inserted message count')
+    for model, message_id in inserted:
+        if model.query.filter_by(id=message_id).first() is None:
+            raise RuntimeError('Inserted message missing after packet import')
+    if sqlite and imported < len(messages):
         # A duplicate can predate durable reception. A read or an empty
         # commit cannot establish that its earlier NORMAL write was synced.
         # Release our read transaction so it cannot obstruct the checkpoint.
@@ -2137,7 +2122,8 @@ def _import_acked_echomail(filename, packet, network_id, peer_address, downstrea
 
 def _import_pkt_payload(pkt_bytes: bytes, network_id: int, filename: str,
                         peer_address: str = None, origin_ip: str = None,
-                        insecure: bool = None, downstream_node_id: int = None) -> int:
+                        insecure: bool = None, downstream_node_id: int = None,
+                        inserted_messages=None) -> int:
     """Parse an FTS-0001 .pkt and import each message as inbound. Returns count.
 
     Routes by AREA: kludge:
@@ -2165,6 +2151,10 @@ def _import_pkt_payload(pkt_bytes: bytes, network_id: int, filename: str,
     (see poller.py's send_direct_netmail_now()). Ignored for echomail
     and for any session that DOES have a resolvable network_id, since
     those already have a real hub/node to route a reply through.
+
+    `inserted_messages`, when supplied, receives (model, primary key)
+    receipts only for rows this call inserted. Durable callers verify those
+    rows without imposing a second content policy on duplicates or Bad Areas.
     """
     import json
     from ..models import (db, EchomailMessage, EchoArea, NetmailMessage,
@@ -2178,6 +2168,11 @@ def _import_pkt_payload(pkt_bytes: bytes, network_id: int, filename: str,
     messages = _parse_ftn_packet(pkt_bytes)
     imported = 0
     echomail_objects = []       # EchomailMessage ORM objects for post-commit toss
+    # Optional receipt for the durable caller. Content policy remains here,
+    # including netmail, Bad Areas and the existing duplicate rules.
+    bad_area_notifications = [] if inserted_messages is not None else None
+    bad_area_options = ({'notifications': bad_area_notifications}
+                        if bad_area_notifications is not None else {})
     echomail_notify_pairs = []  # (EchomailMessage, EchoArea) for post-commit reply-notify
     netmails_to_process = []   # ids of newly-inserted netmails for post-processing
     _local_addrs = None        # lazily computed for non-secure sessions (audit M-4)
@@ -2239,7 +2234,7 @@ def _import_pkt_payload(pkt_bytes: bytes, network_id: int, filename: str,
                     title=f"Unknown echomail area: {m['area_tag']} on {network.name if network else network_id}",
                     body=f"Inbound mail arrived tagged for {m['area_tag']!r}, "
                          f"which this BBS does not carry. Review under "
-                         f"Admin -> Echomail -> Bad Areas.")
+                         f"Admin -> Echomail -> Bad Areas.", **bad_area_options)
                 continue
             if not area.is_subscribed or not area.is_active:
                 _record_bad_area(
@@ -2249,7 +2244,7 @@ def _import_pkt_payload(pkt_bytes: bytes, network_id: int, filename: str,
                     body=f"Inbound mail arrived for {m['area_tag']!r}, which "
                          f"this BBS carries but is not subscribed to (or has "
                          f"deactivated). Review under Admin -> Echomail -> "
-                         f"Bad Areas.")
+                         f"Bad Areas.", **bad_area_options)
                 continue
 
             # Deduplicate by MSGID, same as poller.py's _import_message()
@@ -2460,6 +2455,17 @@ def _import_pkt_payload(pkt_bytes: bytes, network_id: int, filename: str,
         imported += 1
 
     db.session.commit()
+    if inserted_messages is not None:
+        inserted_messages.extend((EchomailMessage, message.id) for message in echomail_objects)
+        inserted_messages.extend((NetmailMessage, item[0]) for item in netmails_to_process)
+    if bad_area_notifications:
+        from ..features.notify import notify_admins
+        for details in bad_area_notifications:
+            try:
+                notify_admins('bad_area', **details)
+            except Exception:
+                db.session.rollback()
+                logger.warning('Bad Area notification failed after packet commit', exc_info=True)
     logger.info('Imported %d messages from %s into network %s',
                 imported, filename, network_id if network_id is not None else 'none (anonymous crashmail)')
 
