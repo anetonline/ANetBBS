@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 
 from bs4 import BeautifulSoup
+from jinja2 import ChoiceLoader, DictLoader
 import pytest
 from sqlalchemy import event
 
@@ -159,7 +160,32 @@ def test_anonymous_home_and_navigation(client, language, new_here, sign_up, home
     picker = page.select_one('form[action="/language"]')
     assert picker['method'] == 'post'
     assert picker.select_one('input[name=csrf_token]')
+    assert [button.get_text(strip=True) for button in picker.select('button[name=language]')] == ['English', 'Español']
     assert picker.select_one(f'button[value={language}]').get('aria-current') == 'true'
+
+
+@pytest.mark.parametrize('language', ['en', 'es'])
+def test_language_picker_sorts_a_future_label_without_changing_catalogue(
+        localized_app, client, monkeypatch, language):
+    env = localized_app.jinja_env
+    source, _, _ = env.loader.get_source(env, 'base.html')
+    choices = "(('es', 'Español'), ('en', 'English'))"
+    assert source.count(choices) == 1
+    # Change only the test input, retaining the real menu's rendering/sort.
+    # 'nl' would sort last by code, but its visible label belongs first.
+    fixture = source.replace(choices, "(('es', 'Español'), ('en', 'English'), ('nl', 'Dutch'))")
+    monkeypatch.setattr(localized_app, 'jinja_env', env.overlay(loader=ChoiceLoader([
+        DictLoader({'base.html': fixture}), env.loader,
+    ])))
+    _language(client, language)
+    page = _soup(client.get('/'))
+    buttons = page.select('#site-language-menu button[name=language]')
+    assert [button.get_text(strip=True) for button in buttons] == ['Dutch', 'English', 'Español']
+    assert [button['value'] for button in buttons] == ['nl', 'en', 'es']
+    assert [button['value'] for button in buttons if button.get('aria-current') == 'true'] == [language]
+    assert page.html['lang'] == language
+    with client.session_transaction() as session:
+        assert session['language'] == language
 
 
 @pytest.mark.parametrize('language,title,code,add,save,delete', [
@@ -279,6 +305,7 @@ def test_auth_validation_uses_request_language(client, language, required,
 
 def test_anonymous_cookie_resolution_and_session_priority(localized_app):
     client = localized_app.test_client()
+    assert _soup(client.get('/')).html['lang'] == 'en'
     client.set_cookie('anetbbs_language', 'es')
     assert _soup(client.get('/')).html['lang'] == 'es'
     _language(client, 'en')

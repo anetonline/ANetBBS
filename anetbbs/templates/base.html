@@ -624,7 +624,7 @@
                             {% if current_language not in ('en', 'es') %}
                             <span class="dropdown-item-text" aria-current="true">{{ current_language }}</span>
                             {% endif %}
-                            {% for code, label in (('es', 'Español'), ('en', 'English')) %}
+                            {% for code, label in (('es', 'Español'), ('en', 'English')) | sort(attribute=1) %}
                             <button type="submit" name="language" value="{{ code }}" lang="{{ code }}"
                                     class="dropdown-item{% if current_language == code %} active{% endif %}"
                                     {% if current_language == code %}aria-current="true"{% endif %}>{{ label }}</button>
