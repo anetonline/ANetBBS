@@ -142,6 +142,14 @@ def upload():
             flash(translate('transfer.notice.pending', '{filename} uploaded — pending sysop approval.',
                             filename=result.entry.filename), 'info')
         else:
+            duplicate = FileUpload.query.filter_by(
+                file_area_id=result.upload.file_area_id,
+                content_hash=result.upload.content_hash, is_public=True).filter(
+                    FileUpload.id != result.upload.id).first()
+            if duplicate is not None:
+                flash(translate('files.duplicate_notice',
+                    'Note: identical file already uploaded as "{filename}".',
+                    filename=duplicate.original_filename), 'warning')
             flash(translate('files.upload_success', 'File uploaded successfully!'), 'success')
         return redirect(url_for('files.list_files'))
     return render_template('files/upload.html', form=form)

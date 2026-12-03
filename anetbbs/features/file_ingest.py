@@ -460,8 +460,12 @@ def _after_publish_locked(record, area, *, is_crash=False, is_hold=False):
                                           'description': record.description}
                 return cache
             _update_json_sidecar(_desc_cache_path(area), update)
-        _bump_file_ratio(record.uploader_id, bytes_col=FileRatio.bytes_uploaded,
-                         files_col=FileRatio.files_uploaded, bytes_delta=record.file_size)
+        try:
+            _bump_file_ratio(record.uploader_id, bytes_col=FileRatio.bytes_uploaded,
+                            files_col=FileRatio.files_uploaded, bytes_delta=record.file_size)
+        except Exception:
+            db.session.rollback()
+            current_app.logger.exception('file upload ratio bump failed')
         _hatch_if_network_area(area, record.file_path, record.filename, record.description,
                               is_crash=is_crash, is_hold=is_hold)
     except Exception:

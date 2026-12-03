@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 import unittest
 import zipfile
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -190,7 +191,10 @@ class ArchiveIntegrityUploadPathTests(unittest.TestCase):
             sess['_fresh'] = True
         return client
 
-    def test_corrupt_zip_upload_rejected(self):
+    @patch('anetbbs.features.virus_scan.scan_path')
+    def test_corrupt_zip_upload_rejected(self, scan):
+        from anetbbs.features.virus_scan import ScanResult
+        scan.return_value = ScanResult(False, '', 'clean', True)
         buf = bytearray()
         import io
         bio = io.BytesIO()
@@ -206,6 +210,7 @@ class ArchiveIntegrityUploadPathTests(unittest.TestCase):
         }, content_type='multipart/form-data', follow_redirects=True)
         self.assertEqual(resp.status_code, 200)
         self.assertIn(b'corrupt archive', resp.data.lower())
+        scan.assert_called_once()
 
         from anetbbs.models import FileUpload
         with self.app.app_context():

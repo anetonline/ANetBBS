@@ -1,5 +1,6 @@
 """Human FTP sessions revoke on commands and the existing I/O loop timer."""
 import ftplib
+import io
 import threading
 from types import SimpleNamespace
 
@@ -13,7 +14,8 @@ from anetbbs.models import User, db
 
 
 @pytest.fixture
-def ftp_server(tmp_path):
+def ftp_server(tmp_path, request):
+    accepted_writes = getattr(request, 'param', {}).get('accepted_writes', False)
     app = Flask(__name__)
     app.config.update(TESTING=True, SQLALCHEMY_DATABASE_URI=(
         f'sqlite:///{tmp_path / "ftp.db"}'))
@@ -34,6 +36,14 @@ def ftp_server(tmp_path):
     class Handler(AnetbbsFTPHandler):
         def on_connect(self):
             handlers.append(self)
+
+        def _direct_upload_allowed(self):
+            # Only explicitly parametrized revocation tests exercise the
+            # mechanism AFTER synthetic admission of an active data transfer.
+            # The default fixture retains the actual production write gate.
+            if accepted_writes:
+                return True
+            return super()._direct_upload_allowed()
 
     Handler.app = app
     Handler.authorizer = AnetbbsAuthorizer(
@@ -59,7 +69,7 @@ def ftp_server(tmp_path):
     thread = threading.Thread(target=server.serve_forever, kwargs={
         'timeout': 0.02, 'blocking': True, 'handle_exit': False}, daemon=True)
     thread.start()
-    state = SimpleNamespace(app=app, uid=uid, server=server, handlers=handlers,
+    state = SimpleNamespace(app=app, uid=uid, server=server, handlers=handlers, root=root,
                             authorizer=Handler.authorizer,
                             loop=loop, port=server.socket.getsockname()[1])
     yield state
@@ -146,6 +156,7 @@ def test_fresh_login_and_anonymous_download_remain_usable(ftp_server):
 
 
 @pytest.mark.parametrize('passive', [True, False])
+@pytest.mark.parametrize('ftp_server', [{'accepted_writes': True}], indirect=True)
 def test_periodic_check_closes_idle_control_and_active_data_channels(ftp_server, passive):
     client = _login(ftp_server)
     client.set_pasv(passive)
@@ -164,6 +175,7 @@ def test_periodic_check_closes_idle_control_and_active_data_channels(ftp_server,
         client.close()
 
 
+@pytest.mark.parametrize('ftp_server', [{'accepted_writes': True}], indirect=True)
 def test_rein_and_anonymous_relogin_cannot_unbind_old_active_transfer(ftp_server):
     client = _login(ftp_server)
     data = client.transfercmd('STOR waiting.bin')
@@ -197,6 +209,18 @@ def test_human_session_closes_on_authentication_database_failure(ftp_server, mon
         monkeypatch.setattr(db.session, 'get', failed_query)
         with pytest.raises((EOFError, OSError, ftplib.error_temp)):
             client.voidcmd('NOOP')
+    finally:
+        client.close()
+
+
+def test_real_human_write_gate_rejects_stor_appe_stou_before_creating_files(ftp_server):
+    client = _login(ftp_server)
+    try:
+        for command in ('STOR', 'APPE', 'STOU'):
+            with pytest.raises(ftplib.error_perm, match='^550 '):
+                client.storbinary(command + ' unreviewed.bin', io.BytesIO(b'synthetic contribution'))
+            assert sorted(path.name for path in ftp_server.root.iterdir()) == ['public.txt']
+            assert client.voidcmd('NOOP').startswith('200')
     finally:
         client.close()
 
