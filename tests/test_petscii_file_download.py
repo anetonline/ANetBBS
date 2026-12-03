@@ -61,7 +61,11 @@ class PetsciiFileDownloadTests(unittest.TestCase):
         cfg_mod.TestingConfig.SQLALCHEMY_DATABASE_URI = f'sqlite:///{cls._tmp_db}'
         os.environ['FLASK_ENV'] = 'testing'
 
-        cls._real_file_dir = tempfile.mkdtemp()
+        cls._fixture_dir = tempfile.mkdtemp(prefix='petscii-file-download-')
+        cls._real_file_dir = os.path.join(cls._fixture_dir, 'uploads')
+        cls._private_data_dir = os.path.join(cls._fixture_dir, 'data')
+        os.mkdir(cls._real_file_dir)
+        os.mkdir(cls._private_data_dir)
         cls._real_file_path = os.path.join(cls._real_file_dir, 'realfile.txt')
         with open(cls._real_file_path, 'w') as fh:
             fh.write('hello world')
@@ -69,7 +73,8 @@ class PetsciiFileDownloadTests(unittest.TestCase):
         from anetbbs.web_app import create_app
         from anetbbs.models import db, User, FileArea, FileUpload
         cls.app = create_app('testing')
-        cls.app.config['TESTING'] = True
+        cls.app.config.update(TESTING=True, UPLOADS_DIR=cls._real_file_dir,
+                              DATA_DIR=cls._private_data_dir)
         with cls.app.app_context():
             db.create_all()
             alice = User(username='alice', email='alice@example.com',
@@ -105,7 +110,7 @@ class PetsciiFileDownloadTests(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
         import shutil
-        shutil.rmtree(cls._real_file_dir, ignore_errors=True)
+        shutil.rmtree(cls._fixture_dir, ignore_errors=True)
 
     def _patched_app(self):
         return patch('anetbbs.features.bbs_ui._app', return_value=self.app)
@@ -165,16 +170,34 @@ class PetsciiFileDownloadTests(unittest.TestCase):
         # Files ordered newest-first (created_at desc) -- missing.txt was
         # added after realfile.txt, so it's row 1, realfile.txt is row 2.
         session = _FakeSession(self._alice(), ['2', '', 'Q'])
+        snapshots = []
+
+        async def receive_snapshot(sent_session, path, protocol):
+            self.assertIs(sent_session, session)
+            self.assertEqual(protocol, 'xmodem')
+            snapshot = Path(path)
+            self.assertNotEqual(snapshot.resolve(), Path(self._real_file_path).resolve())
+            self.assertTrue(snapshot.resolve().is_relative_to(
+                (Path(self._private_data_dir) / 'file-queue').resolve()))
+            self.assertEqual(snapshot.read_bytes(), b'hello world')
+            snapshots.append(snapshot)
+            return True
+
         with patch('anetbbs.features.xfer.available_protocols',
                    return_value=['xmodem']), \
              patch('anetbbs.features.xfer.send_file',
-                  new_callable=AsyncMock, return_value=True) as mock_send:
+                  new_callable=AsyncMock, side_effect=receive_snapshot) as mock_send:
             with self._patched_app():
                 asyncio.run(_files_browse(session, self.farea_id, 'Test Files'))
         mock_send.assert_called_once()
+        mock_send.assert_awaited_once()
         call_args = mock_send.call_args[0]
-        self.assertEqual(call_args[1], self._real_file_path)
+        self.assertIs(call_args[0], session)
         self.assertEqual(call_args[2], 'xmodem')
+        self.assertEqual(len(snapshots), 1)
+        self.assertFalse(snapshots[0].exists())
+        self.assertFalse(snapshots[0].parent.exists())
+        self.assertEqual(Path(self._real_file_path).read_bytes(), b'hello world')
         self.assertIn('transfer complete', session.transcript())
 
     def test_downloading_a_missing_file_shows_error_not_crash(self):

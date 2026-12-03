@@ -548,6 +548,40 @@ class TerminalSession:
         self.written.append(text)
 
 
+@pytest.mark.parametrize('batch', [False, True], ids=['single', 'batch'])
+def test_terminal_cannot_send_a_pending_private_payload(lab, scanner, batch):
+    from anetbbs.features.bbs_ui import BBSMenuUI
+    from anetbbs.features.file_quota import consume_quota
+    from anetbbs.models import db, FileQueueEntry, FileQuotaTier, FileQuotaUsage
+    assert lab.upload(name='terminal-private.txt').status_code == 302
+    entry_id, name, private = lab.pending()
+    with lab.app.app_context():
+        db.session.add(FileQuotaTier(min_access_level=0, daily_quota_bytes=1000))
+        db.session.commit()
+    session = TerminalSession(lab.author_id, answers=('X', ''))
+    session._log_activity = lambda *args: None
+    ui = object.__new__(BBSMenuUI)
+    ui.session = session
+    # Even a forged browser selection with a valid public area ID must not
+    # turn a known private quarantine path into an admitted transfer.
+    file = {'name': name, 'size': len(lab.content), 'path': str(private),
+            'area_id_for_web': lab.area_id}
+    with patch('anetbbs.features.bbs_ui._app', return_value=lab.app), \
+            patch('anetbbs.features.xfer.send_file', new_callable=AsyncMock) as transport, \
+            patch('anetbbs.features.file_quota.consume_quota', wraps=consume_quota) as consume:
+        operation = ui._batch_download([file], 'http://web', ['xmodem']) if batch else \
+            ui._download_file(file, 'http://web', ['xmodem'])
+        asyncio.run(operation)
+    transport.assert_not_called()
+    consume.assert_not_called()
+    assert private.read_bytes() == lab.content
+    with lab.app.app_context():
+        entry = db.session.get(FileQueueEntry, entry_id)
+        assert entry.status == 'pending' and entry.published_upload_id is None
+        usage = FileQuotaUsage.query.filter_by(user_id=lab.author_id).first()
+        assert (usage.bytes_used_today if usage else 0) == 0
+
+
 def test_terminal_receiver_uses_private_queue_and_preserves_contributor(lab, scanner):
     from anetbbs.features.bbs_ui import BBSMenuUI
     from anetbbs.models import FileQueueEntry, FileUpload
