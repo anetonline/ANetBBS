@@ -624,11 +624,35 @@ class AnetbbsFTPHandler(FTPHandler):
         user = self._session_user()
         return bool(user is not None and user.is_admin)
 
+    def _direct_upload_allowed(self):
+        """Keep human writes outside the private-intake publication policy.
+
+        This check runs before pyftpdlib can open, truncate or create a
+        destination. QWK nodes retain their separate packet-directory
+        protocol. Read the live app configuration on every command so a
+        settings change does not leave an established FTP session exempt.
+        """
+        if self._qwk_node_id is not None:
+            return True
+        # A human STOR destination is public before on_file_received runs.
+        # Mandatory clean scanning cannot be enforced safely by that callback.
+        self.respond('550 Use web or terminal upload for private scanning/review.')
+        return False
+
     def ftp_STOR(self, file, mode='w'):
+        if not self._direct_upload_allowed():
+            return
         if os.path.lexists(file) and not self._may_modify_existing():
             self.respond('550 A file with that name already exists.')
             return
         return super().ftp_STOR(file, mode=mode)
+
+    def ftp_STOU(self, line):
+        # Unlike APPE (which delegates to self.ftp_STOR), stock STOU
+        # creates a temporary destination directly and needs its own gate.
+        if not self._direct_upload_allowed():
+            return
+        return super().ftp_STOU(line)
 
     def ftp_DELE(self, path):
         if not self._may_modify_existing():

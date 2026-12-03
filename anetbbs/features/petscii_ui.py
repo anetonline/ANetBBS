@@ -1126,7 +1126,7 @@ async def _files_browse(session, area_id, area_name):
             rows = []
             if area.storage_path:
                 from ..web.file_areas import _scan_area
-                for f in _scan_area(area):
+                for f in _scan_area(area, user=session.user):
                     rows.append((f['name'], f['size'], f['description'],
                                os.path.join(area.storage_path, f['name'])))
             else:
@@ -1229,7 +1229,22 @@ async def _files_download(session, row):
     import asyncio
     await asyncio.sleep(1)
     try:
-        ok = await send_file(session, path, 'xmodem')
+        # Share fresh policy checks and a private read snapshot with ANSI.
+        from .bbs_ui import BBSMenuUI
+        from ..models import FileUpload, FileArea
+        from .file_ingest import _target_directory
+        with _app_ctx():
+            upload = FileUpload.query.filter_by(file_path=path).first()
+            area_id = next((area.id for area in FileArea.query.all()
+                            if area.storage_path and _target_directory(area) ==
+                            os.path.dirname(os.path.realpath(path))), None)
+            file = {'path': path, 'name': name,
+                    'upload_id': upload.id if upload is not None else None,
+                    'area_id_for_web': area_id}
+        adapter = object.__new__(BBSMenuUI)
+        adapter.session = session
+        with adapter._file_download_snapshot(file) as (snapshot, quota_size):
+            ok = await send_file(session, snapshot, 'xmodem')
     except Exception:
         ok = False
     if ok and quota_size:

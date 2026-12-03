@@ -2500,7 +2500,12 @@ class FileQueueEntry(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     file_area_id = db.Column(db.Integer, db.ForeignKey('file_areas.id'),
-                             nullable=False, index=True)
+                             nullable=True, index=True)
+    # A top-level gallery contribution has no area. One successful
+    # approval links to one existing FileUpload rather than duplicating
+    # its record/storage or losing the original contributor.
+    published_upload_id = db.Column(db.Integer, db.ForeignKey('file_uploads.id'),
+                                    nullable=True, unique=True, index=True)
     user_id = db.Column(db.Integer, db.ForeignKey('users.id'),
                         nullable=False, index=True)
     filename = db.Column(db.String(255), nullable=False)
@@ -2515,6 +2520,7 @@ class FileQueueEntry(db.Model):
                            nullable=False, index=True)
 
     file_area = db.relationship('FileArea')
+    published_upload = db.relationship('FileUpload', foreign_keys=[published_upload_id])
     user = db.relationship('User', foreign_keys=[user_id])
     reviewed_by = db.relationship('User', foreign_keys=[reviewed_by_id])
 
