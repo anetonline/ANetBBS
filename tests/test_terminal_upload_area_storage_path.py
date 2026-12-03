@@ -1,70 +1,30 @@
-"""Regression test for a terminal-upload bug in anetbbs/features/bbs_ui.py:
-_upload_terminal_file().
+"""Terminal-storage regression fixtures using actual publication policy.
 
-Confirmed live: a file uploaded via ZMODEM into a disk-backed file area
-(one with a configured FileArea.storage_path) showed up correctly in the
-terminal's own file listing, but never appeared in the web UI's file-area
-page for the same area.
-
-Root cause: the terminal upload always saved into a single generic
-uploads_dir (a FileUpload DB row's backing directory), regardless of
-which area was selected -- storage_path was computed by the caller
-(_file_area_browse) but never actually passed down or used. Meanwhile
-anetbbs/web/file_areas.py's _scan_area() -- which both the terminal
-browser (when storage_path is set) and the web view use to list files --
-only ever scans area.storage_path on disk and has no FileUpload DB
-fallback at all. The file existed; it just wasn't where the web (or the
-terminal's own primary listing branch) ever looked.
-
-The fix branches on whether storage_path was supplied: if so, save
-directly under storage_path with the real filename and create no
-FileUpload row (matching file_areas.py's own web upload route and every
-other file already in that area); otherwise, preserve the original
-uuid-named-file + FileUpload-row behavior for areas with no disk storage
-configured at all (the "General / Top-level" case).
-
-Uses plain TestCase + manual asyncio.run() rather than
-IsolatedAsyncioTestCase -- confirmed by direct reproduction that
-IsolatedAsyncioTestCase hangs indefinitely (near-zero CPU, no progress)
-the moment a real Flask app (which imports eventlet) is created inside
-one of its tests, while a bare asyncio.run() of the exact same coroutine
-in the exact same process completes in well under a second. Root cause
-not fully chased down (likely an eventlet/asyncio event-loop
-interaction), but the workaround is simple and matches how
-tests/test_terminal_node_monitor.py already avoids this class of problem
-in this codebase.
+Use real User/FileArea configuration and the common publication path.
+Transport remains mocked; CLEAN is an explicit unit-test scanner result.
 """
-import os
-import sys
-import shutil
 import asyncio
+import io
+import os
+from pathlib import Path
+import shutil
+import sys
 import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import anetbbs.config as cfg_mod
 from anetbbs.features.bbs_ui import BBSMenuUI
-
-_DATA_DIR = Path(__file__).resolve().parents[1] / 'data'
-
-
-def _snapshot_data_dir():
-    if not _DATA_DIR.is_dir():
-        return set()
-    return set(_DATA_DIR.iterdir())
 
 
 class _FakeSession:
-    """Minimal stand-in -- only what _upload_terminal_file touches before
-    reaching recv_file(): write() and read_line() for the protocol/
-    description prompts, plus session.user for uploader_id lookup."""
-
-    def __init__(self, protocol_choice, description=''):
+    def __init__(self, user, protocol_choice, description=''):
         self._answers = iter([protocol_choice, description])
         self.written = []
-        self.user = {'id': 1}
+        self.user = user
 
     async def write(self, text):
         self.written.append(text)
@@ -74,116 +34,160 @@ class _FakeSession:
 
 
 def _make_menu():
-    """Bypass BBSMenuUI.__init__ (heavy session/DB wiring not needed for
-    this method) -- same technique already used by
-    tests/test_terminal_node_monitor.py for the same reason."""
     return object.__new__(BBSMenuUI)
 
 
 class TerminalUploadStoragePathTests(unittest.TestCase):
     def setUp(self):
-        self.recv_tmpdir = tempfile.mkdtemp(prefix='anetbbs_test_recv_')
-        self.area_storage = tempfile.mkdtemp(prefix='anetbbs_test_area_')
-        self.generic_uploads = tempfile.mkdtemp(prefix='anetbbs_test_uploads_')
+        from anetbbs.models import db, FileArea, User
+        root = Path(tempfile.mkdtemp(prefix='terminal-storage-fixture-'))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        self.recv_tmpdir = root / 'received'
+        self.area_storage = root / 'area'
+        self.generic_uploads = root / 'uploads'
+        self.private_data = root / 'data'
+        for directory in (self.recv_tmpdir, self.area_storage,
+                          self.generic_uploads, self.private_data):
+            directory.mkdir()
+        runtime = patch.multiple(
+            cfg_mod.TestingConfig,
+            SQLALCHEMY_DATABASE_URI='sqlite:///' + str(root / 'test.db'),
+            DATA_DIR=str(self.private_data),
+            UPLOADS_DIR=str(self.generic_uploads),
+            INSTALL_DIR=str(root),
+        )
+        runtime.start()
+        self.addCleanup(runtime.stop)
+        environment = patch.dict(os.environ, {'FLASK_ENV': 'testing'})
+        environment.start()
+        self.addCleanup(environment.stop)
+        from anetbbs.web_app import create_app
+        self.app = create_app('testing')
+        self.app.config.update(
+            TESTING=True, FILE_UPLOADS_ENABLED=True,
+            FILE_MOD_QUEUE_ENABLED=False, FILE_UPLOAD_MIN_ACCESS_LEVEL=0,
+            ALLOWED_EXTENSIONS={'txt', 'zip'}, UPLOAD_MAX_SIZE=1024 * 1024,
+        )
+        self.addCleanup(self._close_app)
+        with self.app.app_context():
+            db.create_all()
+            user = User(username='terminalstorage', email='terminalstorage@example.invalid',
+                        password_hash='x', access_level=10, is_admin=False,
+                        is_active=True, is_locked=False, is_verified=True)
+            area = FileArea(tag='TERMINAL.STORAGE', name='Terminal storage',
+                            storage_path=str(self.area_storage), is_active=True,
+                            min_access_level=0, is_sysop_only=False,
+                            upload_permission='users', network_id=None)
+            db.session.add_all([user, area])
+            db.session.commit()
+            self.user_id, self.area_id = user.id, area.id
+        app_patch = patch('anetbbs.features.bbs_ui._app', return_value=self.app)
+        app_patch.start()
+        self.addCleanup(app_patch.stop)
 
-    def tearDown(self):
-        for d in (self.recv_tmpdir, self.area_storage, self.generic_uploads):
-            shutil.rmtree(d, ignore_errors=True)
+    def _close_app(self):
+        from anetbbs.models import db
+        cache = self.app.extensions.pop('file_listing_cache', None)
+        if cache:
+            cache.pool.shutdown(wait=True)
+        with self.app.app_context():
+            db.session.remove()
+            db.engine.dispose()
 
     def _make_received_file(self, name, content=b'hello world'):
-        path = os.path.join(self.recv_tmpdir, name)
-        with open(path, 'wb') as fh:
-            fh.write(content)
+        path = self.recv_tmpdir / name
+        path.write_bytes(content)
         return path
 
-    def test_disk_backed_area_saves_under_storage_path_no_db_row(self):
-        """The bug: this used to land in the generic uploads_dir instead,
-        invisible to file_areas.py's disk-only _scan_area()."""
-        src = self._make_received_file('anetmrc_v1.3.9.zip')
-        menu = _make_menu()
-        menu.session = _FakeSession(protocol_choice='Z', description='')
+    def _session(self, description=''):
+        return _FakeSession({'id': self.user_id, 'username': 'terminalstorage',
+                             'access_level': 10}, 'Z', description)
 
-        async def fake_recv_file(session, protocol):
-            return [('anetmrc_v1.3.9.zip', src)]
+    def test_disk_backed_area_saves_under_storage_path_with_attribution(self):
+        """Keep the original filesystem regression and require one public attribution row."""
+        from anetbbs.features.virus_scan import ScanResult
+        from anetbbs.models import FileUpload
+        payload = io.BytesIO()
+        with zipfile.ZipFile(payload, 'w') as archive:
+            archive.writestr('README.txt', 'Harmless terminal storage fixture.\n')
+        content = payload.getvalue()
+        name = 'anetmrc_v1.3.9.zip'
+        source = self._make_received_file(name, content)
+        menu = _make_menu()
+        menu.session = self._session()
+
+        async def receive(session, protocol):
+            self.assertIs(session, menu.session)
+            self.assertEqual(protocol, 'zmodem')
+            return [(name, str(source))]
 
         async def go():
-            with patch('anetbbs.features.xfer.recv_file', fake_recv_file):
+            with patch('anetbbs.features.xfer.recv_file', receive), \
+                    patch('anetbbs.features.virus_scan.scan_path',
+                          return_value=ScanResult(False, '', 'clean', True)) as scanner:
                 await menu._upload_terminal_file(
-                    area_id=5, uploads_dir=self.generic_uploads,
-                    protos=['zmodem'], storage_path=self.area_storage)
+                    area_id=self.area_id, uploads_dir=str(self.generic_uploads),
+                    protos=['zmodem'], storage_path=str(self.area_storage))
+                scanner.assert_called_once()
 
         asyncio.run(go())
-
-        dest = os.path.join(self.area_storage, 'anetmrc_v1.3.9.zip')
-        self.assertTrue(os.path.isfile(dest),
-                        "file must land under the area's own storage_path "
-                        "-- that's the only place file_areas.py's web view "
-                        "(_scan_area) ever looks")
+        destination = self.area_storage / name
+        self.assertTrue(destination.is_file(),
+                        "file must land under the configured area's own storage_path")
+        self.assertEqual(destination.read_bytes(), content)
         self.assertEqual(os.listdir(self.generic_uploads), [],
-                         "must NOT fall back to the generic uploads_dir "
-                         "when a real area storage_path was supplied")
+                         'disk-backed uploads must not land in generic uploads')
+        self.assertFalse(source.exists())
+        with self.app.app_context():
+            records = FileUpload.query.all()
+            self.assertEqual(len(records), 1)
+            record = records[0]
+            self.assertTrue(record.is_public)
+            self.assertEqual(record.file_path, str(destination))
+            self.assertEqual(record.original_filename, name)
+            self.assertEqual(record.uploader_id, self.user_id)
+            self.assertEqual(record.file_area_id, self.area_id)
 
     def test_top_level_area_without_storage_path_unchanged(self):
-        """Baseline: areas with no disk storage (storage_path='') must
-        keep the original FileUpload-DB-row behavior -- this is the
-        General/Top-level case, not a regression target."""
-        data_dir_before = _snapshot_data_dir()
-        import anetbbs.config as cfg_mod
-        orig_db_uri = cfg_mod.TestingConfig.SQLALCHEMY_DATABASE_URI
-        orig_flask_env = os.environ.get('FLASK_ENV')
+        from anetbbs.features.virus_scan import ScanResult
+        from anetbbs.models import FileUpload
+        content = b'hello world'
+        source = self._make_received_file('notes.txt', content)
+        menu = _make_menu()
+        menu.session = self._session('test upload')
 
-        db_dir = tempfile.mkdtemp(prefix='anetbbs_test_db_')
-        db_path = os.path.join(db_dir, 'test.db')
-        try:
-            cfg_mod.TestingConfig.SQLALCHEMY_DATABASE_URI = f'sqlite:///{db_path}'
-            os.environ['FLASK_ENV'] = 'testing'
-            from anetbbs.web_app import create_app
-            app = create_app('testing')
-            app.config['TESTING'] = True
+        async def receive(session, protocol):
+            self.assertIs(session, menu.session)
+            self.assertEqual(protocol, 'zmodem')
+            return [('notes.txt', str(source))]
 
-            with app.app_context():
-                from anetbbs.models import db
-                db.create_all()
+        async def go():
+            with patch('anetbbs.features.xfer.recv_file', receive), \
+                    patch('anetbbs.features.virus_scan.scan_path',
+                          return_value=ScanResult(False, '', 'clean', True)) as scanner:
+                await menu._upload_terminal_file(
+                    area_id=None, uploads_dir=str(self.generic_uploads),
+                    protos=['zmodem'], storage_path='')
+                scanner.assert_called_once()
 
-            src = self._make_received_file('notes.txt')
-            menu = _make_menu()
-            menu.session = _FakeSession(protocol_choice='Z',
-                                        description='test upload')
-
-            async def fake_recv_file(session, protocol):
-                return [('notes.txt', src)]
-
-            async def go():
-                with patch('anetbbs.features.bbs_ui._app', return_value=app), \
-                     patch('anetbbs.features.xfer.recv_file', fake_recv_file):
-                    await menu._upload_terminal_file(
-                        area_id=None, uploads_dir=self.generic_uploads,
-                        protos=['zmodem'], storage_path='')
-
-            asyncio.run(go())
-
-            with app.app_context():
-                from anetbbs.models import FileUpload
-                rows = FileUpload.query.all()
-                self.assertEqual(len(rows), 1)
-                self.assertEqual(rows[0].original_filename, 'notes.txt')
-                self.assertTrue(
-                    rows[0].file_path.startswith(self.generic_uploads))
-        finally:
-            cfg_mod.TestingConfig.SQLALCHEMY_DATABASE_URI = orig_db_uri
-            if orig_flask_env is None:
-                os.environ.pop('FLASK_ENV', None)
-            else:
-                os.environ['FLASK_ENV'] = orig_flask_env
-            shutil.rmtree(db_dir, ignore_errors=True)
-            for entry in _snapshot_data_dir() - data_dir_before:
-                if entry.is_dir():
-                    shutil.rmtree(entry, ignore_errors=True)
-                else:
-                    try:
-                        entry.unlink()
-                    except OSError:
-                        pass
+        asyncio.run(go())
+        self.assertEqual(os.listdir(self.area_storage), [])
+        self.assertFalse(source.exists())
+        with self.app.app_context():
+            records = FileUpload.query.all()
+            self.assertEqual(len(records), 1)
+            record = records[0]
+            self.assertTrue(record.is_public)
+            self.assertEqual(record.original_filename, 'notes.txt')
+            self.assertTrue(record.file_path.startswith(str(self.generic_uploads)))
+            destination = Path(record.file_path)
+            self.assertEqual(destination.parent, self.generic_uploads)
+            self.assertEqual(destination.name, record.filename)
+            self.assertEqual(destination.suffix, '.txt')
+            self.assertTrue(destination.is_file())
+            self.assertEqual(destination.read_bytes(), content)
+            self.assertEqual(record.uploader_id, self.user_id)
+            self.assertIsNone(record.file_area_id)
 
 
 if __name__ == '__main__':
