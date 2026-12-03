@@ -1491,9 +1491,6 @@ class BinkPClient:
                 logger.debug(
                     "BinkP: receiving file %s (%d bytes expected)",
                     state['pending_file'], state['pending_size'])
-                if candidate_size == 0:
-                    # A zero-byte offer has no DATA frame to trigger this.
-                    self._complete_inbound_file(state)
                 return True
             if cmd == CMD_EOB:
                 # A spec-compliant peer sends its own M_EOB the instant its
@@ -1551,30 +1548,40 @@ class BinkPClient:
         # (see this method's three callers) so this matches it.
         state['pending_data'].extend(data)
         if state['pending_size'] > 0 and len(state['pending_data']) >= state['pending_size']:
-            self._complete_inbound_file(state)
+            fname = state['pending_file']
+            buf = bytes(state['pending_data'][:state['pending_size']])
+            inbound_dir = self._inbound_dir or 'data/binkp/inbound'
+            msgs = self._import_completed(fname, buf, inbound_dir)
+            if msgs:
+                self._interleaved_received.extend(msgs)
+                logger.info("BinkP: imported %d msg(s) from %s", len(msgs), fname)
+            try:
+                # Real bug found live (a peer sysop's poll log): a bare
+                # "GOT: filename" is missing the size and timestamp
+                # fields FTS-1026 requires (M_GOT filename size time,
+                # mirroring M_FILE's own fields) -- binkd tolerated it
+                # for the first couple of files in the batch but then
+                # replied "ERR: M_GOT: cannot parse args" and hung up.
+                # binkp_server.py (the inbound listener) already sends
+                # the correct 3-field form; this path (file receipt
+                # during a poll THIS side initiated) never got the same
+                # fix. The timestamp used to be a literal "0" placeholder
+                # here (and in binkp_server.py) -- believed at the time
+                # to match a "proven-working" format, but a real mtime
+                # (e.g. 1784314217) never equals 0, so binkd's own
+                # tfile_cmp() match against its sent-file record always
+                # failed silently and it never dequeued the file. Now
+                # echoes the real mtime parsed from the M_FILE header.
+                self._send_cmd(CMD_GOT,
+                              f'{fname} {state["pending_size"]} '
+                              f'{state.get("pending_mtime", "0")}')
+            except OSError as exc:
+                logger.info("BinkP: hub closed before GOT ack (clean): %s", exc)
+            state['pending_file'] = None
+            state['pending_size'] = 0
+            state['pending_data'] = bytearray()
+            state['pending_mtime'] = '0'
         return True
-
-    def _complete_inbound_file(self, state):
-        """Use the same import/ack path for empty and nonempty files."""
-        fname = state['pending_file']
-        buf = bytes(state['pending_data'][:state['pending_size']])
-        inbound_dir = self._inbound_dir or 'data/binkp/inbound'
-        msgs = self._import_completed(fname, buf, inbound_dir)
-        if msgs:
-            self._interleaved_received.extend(msgs)
-            logger.info("BinkP: imported %d msg(s) from %s", len(msgs), fname)
-        try:
-            # GOT must echo the offered filename, size and real mtime so the
-            # peer can match and dequeue the file (including a zero-byte one).
-            self._send_cmd(CMD_GOT,
-                          f'{fname} {state["pending_size"]} '
-                          f'{state.get("pending_mtime", "0")}')
-        except OSError as exc:
-            logger.info("BinkP: hub closed before GOT ack (clean): %s", exc)
-        state['pending_file'] = None
-        state['pending_size'] = 0
-        state['pending_data'] = bytearray()
-        state['pending_mtime'] = '0'
 
     # ------------------------------------------------------------------
     # Internal helpers

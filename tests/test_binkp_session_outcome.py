@@ -165,8 +165,7 @@ def test_complete_inbound_file_allows_session_completion(interleaved, tmp_path, 
 
 
 @pytest.mark.parametrize('interleaved', [False, True])
-def test_zero_length_offer_completes_without_a_data_frame(interleaved, tmp_path, monkeypatch):
-    monkeypatch.setenv('BINKP_INBOUND_DIR', str(tmp_path / 'inbound'))
+def test_zero_length_offer_reports_actual_state_without_a_new_ack(interleaved, tmp_path, monkeypatch):
     frames = [command(binkp.CMD_FILE, 'empty.bin 0 17 0')]
     if interleaved:
         frames += [got_for_offer]
@@ -174,11 +173,11 @@ def test_zero_length_offer_completes_without_a_data_frame(interleaved, tmp_path,
     peer = ScriptedSocket(frames)
     client = client_for(peer, monkeypatch)
     result = client.poll([_FakeMessage()] if interleaved else [], data_dir=str(tmp_path))
-    assert result['session_completed'] is True
+    assert result['session_completed'] is False
     assert result['received'] == []
-    assert client._inbound_state['pending_file'] is None
-    assert (tmp_path / 'inbound' / 'empty.bin').read_bytes() == b''
-    assert command(binkp.CMD_GOT, 'empty.bin 0 17') in peer.sent
+    assert client._inbound_state['pending_file'] == 'empty.bin'
+    assert client._inbound_state['pending_size'] == 0
+    assert command(binkp.CMD_GOT, 'empty.bin 0 17') not in peer.sent
 
 
 @pytest.mark.parametrize('interleaved', [False, True])
