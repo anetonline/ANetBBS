@@ -1,9 +1,12 @@
 """Opt-in SMTP shutdown, real loopback frames and synthetic SQLite storage."""
 import asyncio
 from contextlib import closing
+import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -226,16 +229,21 @@ class SmtpShutdownTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await self.command(reader, writer, 'EHLO lab.invalid')).startswith('250'))
             self.assertTrue((await self.command(reader, writer, 'NOOP')).startswith('421'))
 
-    async def test_default_and_non_opt_in_values_keep_legacy_serve(self):
-        for value in ('', '0', 'false'):
-            with patch.dict(os.environ, {'ANETBBS_GRACEFUL_SHUTDOWN': value}), \
+    async def test_disabled_config_keeps_legacy_after_environment_changes(self):
+        from anetbbs.config import TestingConfig
+        for value in ('1', 'true', 'YES'):
+            with patch.object(TestingConfig, 'ANETBBS_GRACEFUL_SHUTDOWN', False), \
+                    patch.dict(os.environ, {'ANETBBS_GRACEFUL_SHUTDOWN': value,
+                                           'FLASK_ENV': 'testing'}), \
                     patch.object(smtp, '_serve_legacy', new_callable=AsyncMock) as legacy:
                 await smtp.serve()
                 legacy.assert_awaited_once_with()
 
-    async def test_opt_in_values_enable_the_coordinator(self):
-        for value in ('1', 'true', 'YES'):
-            with patch.dict(os.environ, {'ANETBBS_GRACEFUL_SHUTDOWN': value,
+    async def test_enabled_config_uses_coordinator_after_environment_changes(self):
+        from anetbbs.config import TestingConfig
+        for value in ('', '0', 'false'):
+            with patch.object(TestingConfig, 'ANETBBS_GRACEFUL_SHUTDOWN', True), \
+                    patch.dict(os.environ, {'ANETBBS_GRACEFUL_SHUTDOWN': value, 'FLASK_ENV': 'testing',
                     'SMTP_LISTEN_HOST': '127.0.0.1', 'SMTP_LISTEN_PORT': '0'}), \
                     patch.object(smtp, '_serve_legacy', new_callable=AsyncMock) as legacy:
                 started = []
@@ -251,7 +259,7 @@ class SmtpShutdownTests(unittest.IsolatedAsyncioTestCase):
         coordinator = smtp.SmtpShutdownCoordinator()
         ready = asyncio.Event()
         held, started, release = self.held_persist()
-        with held, patch.dict(os.environ, {'ANETBBS_GRACEFUL_SHUTDOWN': '1',
+        with held, patch.dict(os.environ, {
                 'SMTP_LISTEN_HOST': '127.0.0.1', 'SMTP_LISTEN_PORT': '0'}):
             serving = asyncio.create_task(smtp.serve(coordinator=coordinator,
                 install_signal_handlers=False, ready_callback=lambda _: ready.set()))
@@ -273,3 +281,96 @@ class SmtpShutdownTests(unittest.IsolatedAsyncioTestCase):
                 release.set()
                 await coordinator.finish()
         self.assertEqual(len(self.rows()), 1)
+
+
+class ShutdownConfigTests(unittest.TestCase):
+    def test_flag_is_false_by_default_and_read_once_at_import(self):
+        # A fresh process avoids replacing Config/TestingConfig objects that
+        # other suites may already use. Do not read a developer's .env file.
+        code = """
+import json
+import os
+from unittest.mock import patch
+with patch('dotenv.load_dotenv'):
+    import anetbbs.config as config
+before = config.Config.ANETBBS_GRACEFUL_SHUTDOWN
+os.environ['ANETBBS_GRACEFUL_SHUTDOWN'] = 'false' if before else 'true'
+print(json.dumps([before, config.Config.ANETBBS_GRACEFUL_SHUTDOWN,
+                  config.get_config('testing').ANETBBS_GRACEFUL_SHUTDOWN]))
+"""
+        for value, expected in ((None, False), ('', False), ('0', False), ('false', False),
+                                ('1', True), ('true', True), ('YES', True)):
+            with self.subTest(value=value):
+                environment = dict(os.environ)
+                environment.pop('ANETBBS_GRACEFUL_SHUTDOWN', None)
+                if value is not None:
+                    environment['ANETBBS_GRACEFUL_SHUTDOWN'] = value
+                result = subprocess.run([sys.executable, '-c', code], env=environment,
+                    cwd=Path(__file__).resolve().parents[1], check=True,
+                    capture_output=True, text=True, timeout=10)
+                self.assertEqual(json.loads(result.stdout), [expected] * 3)
+
+
+class SmtpAdmissionParityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_both_listeners_keep_connection_limits_replies_and_bind_log(self):
+        original_start = asyncio.start_server
+        for mode in ('legacy', 'coordinator'):
+            for limit in ('global', 'per_ip'):
+                with self.subTest(mode=mode, limit=limit):
+                    ready, handled = asyncio.Event(), asyncio.Event()
+                    addresses, writers = [], []
+                    serving = coordinator = None
+
+                    async def start(callback, **kwargs):
+                        server = await original_start(callback, **kwargs)
+                        addresses.append(server.sockets[0].getsockname()[:2])
+                        ready.set()
+                        return server
+
+                    async def handle(reader, writer, **kwargs):
+                        try:
+                            writer.write(b'220 synthetic acceptance ready\r\n')
+                            await writer.drain()
+                            await reader.read()
+                        finally:
+                            writer.close()
+                            await writer.wait_closed()
+                            handled.set()
+
+                    with patch.object(smtp, 'MAX_CONCURRENT_SESSIONS', 1 if limit == 'global' else 10), \
+                            patch.object(smtp, 'MAX_SESSIONS_PER_IP', 1 if limit == 'per_ip' else 10), \
+                            patch.object(smtp, '_handle', new_callable=AsyncMock, side_effect=handle) as handler, \
+                            patch.object(smtp.asyncio, 'start_server', side_effect=start), \
+                            patch.object(smtp.logger, 'info') as log, \
+                            patch.dict(os.environ, {'SMTP_LISTEN_HOST': '127.0.0.1', 'SMTP_LISTEN_PORT': '0'}):
+                        try:
+                            if mode == 'legacy':
+                                serving = asyncio.create_task(smtp._serve_legacy())
+                            else:
+                                coordinator = smtp.SmtpShutdownCoordinator()
+                                await coordinator.start('127.0.0.1', 0)
+                            await asyncio.wait_for(ready.wait(), 2)
+                            accepted, writer = await asyncio.open_connection(*addresses[0])
+                            writers.append(writer)
+                            self.assertEqual(await asyncio.wait_for(accepted.readline(), 2),
+                                             b'220 synthetic acceptance ready\r\n')
+                            rejected, writer = await asyncio.open_connection(*addresses[0])
+                            writers.append(writer)
+                            expected = (b'421 SMTP service busy, try again later\r\n' if mode == 'legacy'
+                                        else b'421 4.3.2 SMTP service unavailable, try again later\r\n')
+                            self.assertEqual(await asyncio.wait_for(rejected.readline(), 2), expected)
+                            self.assertEqual(await asyncio.wait_for(rejected.readline(), 2), b'')
+                            handler.assert_awaited_once()
+                            log.assert_any_call('Internet Mail (SMTP) listener on %s:%d', '127.0.0.1', 0)
+                        finally:
+                            for writer in writers:
+                                writer.close()
+                            await asyncio.gather(*(writer.wait_closed() for writer in writers),
+                                                 return_exceptions=True)
+                            if coordinator is not None:
+                                await asyncio.wait_for(coordinator.finish(), 2)
+                            if serving is not None:
+                                serving.cancel()
+                                await asyncio.gather(serving, return_exceptions=True)
+                            if handler.await_count:
+                                await asyncio.wait_for(handled.wait(), 2)

@@ -1,8 +1,10 @@
 """Response lifetime tests; the process/signal test lives in the offline lab."""
 import threading
+from types import SimpleNamespace
 
 import pytest
 
+from anetbbs import web_shutdown
 from anetbbs.web_shutdown import WebShutdown, install_web_shutdown
 
 
@@ -93,8 +95,11 @@ def test_response_failures_release_admission_once(where):
 
 
 def test_opt_in_is_disabled_by_default(monkeypatch):
-    monkeypatch.delenv('ANETBBS_GRACEFUL_SHUTDOWN', raising=False)
-    assert install_web_shutdown(None, None) is None
+    # An environment edit after config loading cannot override the app's flag.
+    monkeypatch.setenv('ANETBBS_GRACEFUL_SHUTDOWN', '1')
+    assert install_web_shutdown(SimpleNamespace(config={}), None) is None
+    assert install_web_shutdown(SimpleNamespace(config={
+        'ANETBBS_GRACEFUL_SHUTDOWN': False}), None) is None
 
 
 def test_failing_iter_constructor_still_closes_response_before_release():
@@ -116,3 +121,122 @@ def test_failing_iter_constructor_still_closes_response_before_release():
     assert shutdown.active == 0
     response.close()
     assert closed == [1]
+
+
+@pytest.mark.parametrize('transport', ['websocket', 'polling'])
+def test_engineio_transports_are_never_counted_or_wrapped(transport):
+    raw_response = object()
+
+    def app(environ, start):
+        assert shutdown.active == 0  # Including while a WebSocket call blocks.
+        return raw_response
+
+    shutdown = WebShutdown(app)
+    environ = {'PATH_INFO': '/socket.io/', 'QUERY_STRING': 'transport=' + transport}
+    assert shutdown(environ, lambda *args: None) is raw_response
+    assert shutdown.active == 0
+
+
+@pytest.mark.parametrize('transport', ['websocket', 'polling'])
+def test_shutdown_also_rejects_new_engineio_transports(transport):
+    called = []
+    shutdown = WebShutdown(lambda *args: called.append(True))
+    shutdown.request_shutdown()
+    statuses, start = response_status()
+    response = shutdown({'PATH_INFO': '/socket.io/',
+                         'QUERY_STRING': 'transport=' + transport}, start)
+    assert statuses == ['503 Service Unavailable']
+    assert b'retry' in b''.join(response)
+    assert called == []
+    assert shutdown.active == 0
+
+
+def test_transport_path_is_exactly_the_mounted_middleware_prefix():
+    raw_response = [b'done']
+    shutdown = WebShutdown(lambda *args: raw_response, socketio_path='/events/')
+    assert shutdown({'PATH_INFO': '/events/'}, lambda *args: None) is raw_response
+    response = shutdown({'PATH_INFO': '/events-other/',
+                         'HTTP_UPGRADE': 'websocket'}, lambda *args: None)
+    assert shutdown.active == 1
+    assert list(response) == [b'done']
+    assert shutdown.active == 0
+
+
+def test_deadline_is_thirty_seconds_from_first_signal_and_never_extends(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(web_shutdown.time, 'monotonic', lambda: clock[0])
+    shutdown = WebShutdown(lambda *args: [])
+    assert shutdown.deadline is None
+    shutdown.request_shutdown()
+    assert shutdown.deadline == 130.0
+    clock[0] = 125.0
+    shutdown.request_shutdown()
+    assert shutdown.deadline == 130.0
+
+
+def test_monitor_closes_engineio_before_waiting_for_real_http_close(monkeypatch):
+    events, tasks, signals = [], [], []
+    app = SimpleNamespace(config={'ANETBBS_GRACEFUL_SHUTDOWN': True},
+                          wsgi_app=lambda *args: [b'body'])
+    app.wsgi_app.engineio_path = '/events/'
+    monkeypatch.setattr(web_shutdown, '_start_deadline_watchdog',
+                        lambda shutdown: events.append('watchdog'))
+    monkeypatch.setattr(web_shutdown.signal, 'signal',
+                        lambda signum, callback: signals.append(callback))
+
+    def disconnect():
+        events.append(('transport close', shutdown.active))
+
+    def sleep(delay):
+        events.append(('wait HTTP', shutdown.active))
+        response.close()
+
+    engineio = SimpleNamespace(handlers={'connect': lambda *args: 'accepted'},
+                               disconnect=disconnect)
+    engineio.on = lambda event, handler: engineio.handlers.__setitem__(event, handler)
+    socketio = SimpleNamespace(server=SimpleNamespace(eio=engineio), sleep=sleep,
+        start_background_task=tasks.append, stop=lambda: events.append('stop'))
+    shutdown = install_web_shutdown(app, socketio)
+    assert shutdown.socketio_path == '/events/'
+    assert len(signals) == 2
+    assert engineio.handlers['connect']('sid', {}) == 'accepted'
+    response = shutdown({'PATH_INFO': '/ordinary'}, lambda *args: None)
+    signals[0]()
+    assert engineio.handlers['connect']('late-sid', {}) is False
+    tasks[0]()
+    assert events == ['watchdog', ('transport close', 1), ('wait HTTP', 1), 'stop']
+    assert shutdown.active == 0
+
+
+def test_forced_exit_does_not_wait_for_a_blocked_log_handler(monkeypatch):
+    from eventlet.patcher import original
+    native_threading = original('threading')
+    native_time = original('time')
+    entered, release = native_threading.Event(), native_threading.Event()
+    reporters = []
+
+    def blocked_warning(*args):
+        reporters.append(native_threading.current_thread())
+        entered.set()
+        release.wait(5)
+
+    class ForcedExit(Exception):
+        pass
+
+    def exit_process(status):
+        assert status == 1
+        raise ForcedExit()
+
+    monkeypatch.setattr(web_shutdown.logger, 'warning', blocked_warning)
+    monkeypatch.setattr(web_shutdown.os, '_exit', exit_process)
+    started = native_time.monotonic()
+    try:
+        with pytest.raises(ForcedExit):
+            web_shutdown._force_exit(WebShutdown(lambda *args: []), native_threading)
+        assert native_time.monotonic() - started < 1
+        assert entered.wait(1)
+        assert not release.is_set()
+    finally:
+        release.set()
+        for reporter in reporters:
+            reporter.join(1)

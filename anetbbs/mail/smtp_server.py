@@ -734,6 +734,11 @@ async def _handle(reader, writer, *, shutdown_session=None):
             pass
 
 
+def _connection_limit_reached(global_full, peer_sessions):
+    """Shared admission limit for semaphore and tracked-session listeners."""
+    return global_full or peer_sessions >= MAX_SESSIONS_PER_IP
+
+
 async def _serve_legacy():
     host = os.environ.get('SMTP_LISTEN_HOST', '0.0.0.0')
     port = int(os.environ.get('SMTP_LISTEN_PORT', '25'))
@@ -745,7 +750,7 @@ async def _serve_legacy():
         peer = writer.get_extra_info('peername')
         remote_ip = peer[0] if peer else None
         peer_sessions = sessions_by_ip.get(remote_ip, 0)
-        if session_slots.locked() or peer_sessions >= MAX_SESSIONS_PER_IP:
+        if _connection_limit_reached(session_slots.locked(), peer_sessions):
             try:
                 writer.write(b'421 SMTP service busy, try again later\r\n')
                 await asyncio.wait_for(writer.drain(), timeout=1)
@@ -816,6 +821,7 @@ class SmtpShutdownCoordinator:
 
     async def start(self, host, port):
         self.server = await asyncio.start_server(self._connected, host=host, port=port)
+        logger.info('Internet Mail (SMTP) listener on %s:%d', host, port)
         if self.closing:
             self.server.close()
 
@@ -827,8 +833,8 @@ class SmtpShutdownCoordinator:
     def _connected(self, reader, writer):
         peer = writer.get_extra_info('peername')
         ip = peer[0] if peer else None
-        if (self.closing or len(self._sessions) >= MAX_CONCURRENT_SESSIONS
-                or self._per_ip.get(ip, 0) >= MAX_SESSIONS_PER_IP):
+        if self.closing or _connection_limit_reached(
+                len(self._sessions) >= MAX_CONCURRENT_SESSIONS, self._per_ip.get(ip, 0)):
             async def reject():
                 try:
                     writer.write(b'421 4.3.2 SMTP service unavailable, try again later\r\n')
@@ -927,7 +933,8 @@ async def serve(*, coordinator=None, install_signal_handlers=True, ready_callbac
     Once MAIL FROM is accepted, the current transaction can reach its final
     reply during shutdown. New/idle sessions and new transactions are refused.
     """
-    enabled = os.environ.get('ANETBBS_GRACEFUL_SHUTDOWN', '').lower() in ('1', 'true', 'yes')
+    from ..config import get_config
+    enabled = get_config().ANETBBS_GRACEFUL_SHUTDOWN
     if coordinator is None and not enabled:
         return await _serve_legacy()
     coordinator = coordinator or SmtpShutdownCoordinator()
