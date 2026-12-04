@@ -33,6 +33,7 @@ import ipaddress
 import logging
 import os
 import re
+import signal
 from email import message_from_bytes, policy as _email_policy
 from email.parser import BytesHeaderParser
 from email.policy import compat32 as _compat32
@@ -523,7 +524,7 @@ def _persist(mail_from, rcpt_tos, raw_bytes, recipient_ids=None):
                 len(raw_bytes), len(delivered), (message_id or '-')[:255])
 
 
-async def _handle(reader, writer):
+async def _handle(reader, writer, *, shutdown_session=None):
     """One SMTP session. Every read/write is bounded by a timeout and
     the whole body runs inside one try/finally that always tears down
     the connection, same discipline this codebase already applies to
@@ -538,12 +539,26 @@ async def _handle(reader, writer):
         await asyncio.wait_for(writer.drain(), timeout=10)
 
     async def _read_line():
-        data = await asyncio.wait_for(reader.readline(), timeout=120)
+        if shutdown_session is None:
+            data = await asyncio.wait_for(reader.readline(), timeout=120)
+        else:
+            data = await shutdown_session.coordinator.read_command(reader, shutdown_session)
         if not data:
             raise ConnectionError('client closed the connection')
         return data.decode('utf-8', errors='replace').rstrip('\r\n')
 
+    async def _worker(function, *args, **kwargs):
+        if shutdown_session is None:
+            return await asyncio.to_thread(function, *args, **kwargs)
+        return await shutdown_session.coordinator.run_worker(app, function, *args, **kwargs)
+
+    def _closing():
+        return shutdown_session is not None and shutdown_session.coordinator.closing
+
     try:
+        if _closing():
+            await _send('421 4.3.2 SMTP service shutting down, try again later')
+            return
         # _flask_app() itself is inside this try (not evaluated before
         # it) so that any failure constructing the app context still
         # goes through the finally below and closes the connection --
@@ -564,6 +579,9 @@ async def _handle(reader, writer):
                 await _send(f'550 {hostname} refusing connection')
                 return
 
+            if _closing():
+                await _send('421 4.3.2 SMTP service shutting down, try again later')
+                return
             await _send(f'220 {hostname} ESMTP ANetBBS ready')
 
             mail_from = None
@@ -573,6 +591,9 @@ async def _handle(reader, writer):
             while True:
                 try:
                     line = await _read_line()
+                except _ShutdownRequested:
+                    await _send('421 4.3.2 SMTP service shutting down, try again later')
+                    return
                 except (asyncio.TimeoutError, ConnectionError,
                         asyncio.LimitOverrunError, ValueError):
                     return
@@ -584,8 +605,14 @@ async def _handle(reader, writer):
                     return
 
                 upper = line.upper()
+                if _closing() and (upper.startswith(('MAIL FROM:', 'HELO', 'EHLO'))
+                                   or not shutdown_session.transaction_active):
+                    await _send('421 4.3.2 SMTP service shutting down, try again later')
+                    return
                 if upper.startswith('HELO') or upper.startswith('EHLO'):
                     mail_from, rcpt_tos = None, {}
+                    if shutdown_session is not None:
+                        shutdown_session.transaction_active = False
                     await _send(f'250 {hostname}')
                 elif upper.startswith('MAIL FROM:'):
                     remainder = line[len('MAIL FROM:'):]
@@ -598,6 +625,10 @@ async def _handle(reader, writer):
                         await _send('501 Syntax error in MAIL FROM command')
                         continue
                     mail_from, rcpt_tos = addr, {}
+                    if shutdown_session is not None:
+                        # Admission precedes the 250 write: once that reply may
+                        # reach the sender, this transaction may finish DATA.
+                        shutdown_session.transaction_active = True
                     await _send('250 OK')
                 elif upper.startswith('RCPT TO:'):
                     if mail_from is None:
@@ -608,7 +639,7 @@ async def _handle(reader, writer):
                         await _send('501 Syntax error in RCPT TO command')
                         continue
                     local, _, domain = addr.partition('@')
-                    recipient = await asyncio.to_thread(_lookup_user, local, domain)
+                    recipient = await _worker(_lookup_user, local, domain)
                     if recipient is None:
                         rcpt_failures += 1
                         if rcpt_failures >= RCPT_FAILURES_BEFORE_CLOSE:
@@ -625,7 +656,7 @@ async def _handle(reader, writer):
                         # Advisory early refusal (RFC 3463 4.2.2) when not
                         # even one more byte fits; the binding, locked
                         # check runs again at end of DATA.
-                        if await asyncio.to_thread(limits.mailbox_is_full, recipient.id, cfg):
+                        if await _worker(limits.mailbox_is_full, recipient.id, cfg):
                             await _send(limits.MAILBOX_FULL_RCPT_REPLY.format(addr=addr))
                             continue
                         rcpt_tos[recipient.id] = addr
@@ -639,6 +670,8 @@ async def _handle(reader, writer):
                     mail_from_for_log = mail_from
                     accepted = tuple(rcpt_tos.items())
                     mail_from, rcpt_tos = None, {}
+                    if shutdown_session is not None:
+                        shutdown_session.transaction_active = False
                     if outcome == DATA_EOF:
                         return                      # never handed over (F-06)
                     if outcome == DATA_TIMEOUT:      # transient, close (F-07)
@@ -650,14 +683,18 @@ async def _handle(reader, writer):
                         return
                     if outcome == DATA_TOO_BIG:
                         await _send('552 Message size exceeds fixed limit')
+                        if _closing():
+                            return
                         continue
                     if outcome == DATA_BUSY:
                         await _send('452 4.3.1 Insufficient system storage, try again later')
+                        if _closing():
+                            return
                         continue
                     try:
                         # Off the event loop (audit M-9): MIME parsing and the
                         # DB write must not stall every other session.
-                        await asyncio.to_thread(
+                        await _worker(
                             _persist, mail_from_for_log, [a for _, a in accepted], raw,
                             recipient_ids=accepted)
                     except limits.DeliveryRefused as refused:
@@ -671,9 +708,15 @@ async def _handle(reader, writer):
                         await _send('451 Temporary local error, try again later')
                     else:
                         await _send('250 OK: message accepted')
+                    if _closing():
+                        return
                 elif upper == 'RSET':
                     mail_from, rcpt_tos = None, {}
+                    if shutdown_session is not None:
+                        shutdown_session.transaction_active = False
                     await _send('250 OK')
+                    if _closing():
+                        return
                 elif upper == 'NOOP':
                     await _send('250 OK')
                 elif upper == 'QUIT':
@@ -691,7 +734,12 @@ async def _handle(reader, writer):
             pass
 
 
-async def serve():
+def _connection_limit_reached(global_full, peer_sessions):
+    """Shared admission limit for semaphore and tracked-session listeners."""
+    return global_full or peer_sessions >= MAX_SESSIONS_PER_IP
+
+
+async def _serve_legacy():
     host = os.environ.get('SMTP_LISTEN_HOST', '0.0.0.0')
     port = int(os.environ.get('SMTP_LISTEN_PORT', '25'))
 
@@ -702,7 +750,7 @@ async def serve():
         peer = writer.get_extra_info('peername')
         remote_ip = peer[0] if peer else None
         peer_sessions = sessions_by_ip.get(remote_ip, 0)
-        if session_slots.locked() or peer_sessions >= MAX_SESSIONS_PER_IP:
+        if _connection_limit_reached(session_slots.locked(), peer_sessions):
             try:
                 writer.write(b'421 SMTP service busy, try again later\r\n')
                 await asyncio.wait_for(writer.drain(), timeout=1)
@@ -729,6 +777,186 @@ async def serve():
     logger.info('Internet Mail (SMTP) listener on %s:%d', host, port)
     async with server:
         await server.serve_forever()
+
+
+class _ShutdownRequested(Exception):
+    pass
+
+
+class _ShutdownSession:
+    def __init__(self, coordinator):
+        self.coordinator = coordinator
+        self.transaction_active = False
+
+
+class SmtpShutdownCoordinator:
+    """One-shot listener shutdown; accepted MAIL transactions retain their limits.
+
+    Native work owns its Flask context and completion independently of the
+    session awaiting it. No deadline or cancelled awaiter certifies it finished.
+    """
+    def __init__(self):
+        self.server = None
+        self.requested = asyncio.Event()
+        self._sessions = set()
+        self._workers = set()
+        self._rejected = set()
+        self._per_ip = {}
+
+    @property
+    def closing(self):
+        return self.requested.is_set()
+
+    @property
+    def address(self):
+        return self.server.sockets[0].getsockname() if self.server and self.server.sockets else None
+
+    @property
+    def active_sessions(self):
+        return len(self._sessions)
+
+    @property
+    def active_workers(self):
+        return len(self._workers)
+
+    async def start(self, host, port):
+        self.server = await asyncio.start_server(self._connected, host=host, port=port)
+        logger.info('Internet Mail (SMTP) listener on %s:%d', host, port)
+        if self.closing:
+            self.server.close()
+
+    def request_shutdown(self):
+        self.requested.set()
+        if self.server is not None:
+            self.server.close()
+
+    def _connected(self, reader, writer):
+        peer = writer.get_extra_info('peername')
+        ip = peer[0] if peer else None
+        if self.closing or _connection_limit_reached(
+                len(self._sessions) >= MAX_CONCURRENT_SESSIONS, self._per_ip.get(ip, 0)):
+            async def reject():
+                try:
+                    writer.write(b'421 4.3.2 SMTP service unavailable, try again later\r\n')
+                    await asyncio.wait_for(writer.drain(), timeout=1)
+                except (OSError, asyncio.TimeoutError):
+                    pass
+                finally:
+                    writer.close()
+            task = asyncio.create_task(reject())
+            self._rejected.add(task)
+            task.add_done_callback(self._rejected.discard)
+            return
+        # Register synchronously before scheduling, so shutdown cannot see an
+        # accepted socket without its session being counted.
+        self._per_ip[ip] = self._per_ip.get(ip, 0) + 1
+        task = asyncio.create_task(self._run_session(reader, writer, ip))
+        self._sessions.add(task)
+        task.add_done_callback(self._sessions.discard)
+
+    async def _run_session(self, reader, writer, ip):
+        try:
+            await asyncio.wait_for(_handle(reader, writer,
+                shutdown_session=_ShutdownSession(self)), MAX_SESSION_SECONDS)
+        except asyncio.TimeoutError:
+            logger.info('SMTP: session lifetime exceeded for %s', ip)
+        except (OSError, ConnectionError):
+            pass
+        finally:
+            remaining = self._per_ip[ip] - 1
+            if remaining:
+                self._per_ip[ip] = remaining
+            else:
+                del self._per_ip[ip]
+
+    async def read_command(self, reader, session):
+        if session.transaction_active:
+            return await asyncio.wait_for(reader.readline(), timeout=120)
+        if self.closing:
+            raise _ShutdownRequested()
+        line = asyncio.create_task(reader.readline())
+        stop = asyncio.create_task(self.requested.wait())
+        try:
+            done, _ = await asyncio.wait((line, stop), timeout=120,
+                                        return_when=asyncio.FIRST_COMPLETED)
+            if self.closing:
+                raise _ShutdownRequested()
+            if line not in done:
+                raise asyncio.TimeoutError()
+            return line.result()
+        finally:
+            for task in (line, stop):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(line, stop, return_exceptions=True)
+
+    async def run_worker(self, app, function, *args, **kwargs):
+        loop = asyncio.get_running_loop()
+        completed = loop.create_future()
+        self._workers.add(completed)
+        started = False
+
+        def finish():
+            self._workers.discard(completed)
+            if not completed.done():
+                completed.set_result(None)
+
+        def call():
+            nonlocal started
+            started = True
+            try:
+                with app.app_context():
+                    return function(*args, **kwargs)
+            finally:
+                # Only the actual native call, including context teardown,
+                # releases this record; cancellation of its awaiter cannot.
+                loop.call_soon_threadsafe(finish)
+
+        task = asyncio.create_task(asyncio.to_thread(call))
+        def done(result):
+            if not result.cancelled() and result.exception() is not None and not started:
+                finish()  # Executor submission failed before any native work.
+        task.add_done_callback(done)
+        return await asyncio.shield(task)
+
+    async def finish(self):
+        self.request_shutdown()
+        if self.server is not None:
+            await self.server.wait_closed()
+        while self._sessions or self._workers or self._rejected:
+            await asyncio.sleep(.01)
+
+
+async def serve(*, coordinator=None, install_signal_handlers=True, ready_callback=None):
+    """Opt-in graceful TERM/INT; default keeps the historical server path.
+
+    Once MAIL FROM is accepted, the current transaction can reach its final
+    reply during shutdown. New/idle sessions and new transactions are refused.
+    """
+    from ..config import get_config
+    enabled = get_config().ANETBBS_GRACEFUL_SHUTDOWN
+    if coordinator is None and not enabled:
+        return await _serve_legacy()
+    coordinator = coordinator or SmtpShutdownCoordinator()
+    loop = asyncio.get_running_loop()
+    installed = {}
+    try:
+        await coordinator.start(os.environ.get('SMTP_LISTEN_HOST', '0.0.0.0'),
+                                int(os.environ.get('SMTP_LISTEN_PORT', '25')))
+        if install_signal_handlers:
+            for name in ('SIGTERM', 'SIGINT'):
+                signum = getattr(signal, name)
+                previous = signal.getsignal(signum)
+                loop.add_signal_handler(signum, coordinator.request_shutdown)
+                installed[signum] = previous
+        if ready_callback is not None:
+            ready_callback(coordinator)
+        await coordinator.requested.wait()
+    finally:
+        await coordinator.finish()
+        for signum, previous in installed.items():
+            loop.remove_signal_handler(signum)
+            signal.signal(signum, previous)
 
 
 def main():

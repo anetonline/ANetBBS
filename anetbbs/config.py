@@ -57,6 +57,10 @@ def _env_int(name, default):
 
 class Config:
     """Base configuration"""
+
+    # Opt-in process shutdown policy, read once with the other startup settings.
+    ANETBBS_GRACEFUL_SHUTDOWN = os.environ.get(
+        'ANETBBS_GRACEFUL_SHUTDOWN', 'false').lower() in ('1', 'true', 'yes')
     
     # Security
     SECRET_KEY = os.environ.get('SECRET_KEY') or 'dev-secret-key-change-in-production'
