@@ -11,7 +11,8 @@ import time
 
 
 logger = logging.getLogger(__name__)
-WEB_DRAIN_SECONDS = 30
+WEB_DRAIN_SECONDS = 15
+_EXIT_RESERVE_SECONDS = .1
 
 
 def _force_exit(shutdown, native_threading):
@@ -19,8 +20,8 @@ def _force_exit(shutdown, native_threading):
     # Give a reporter a bounded chance; exit does not depend on its completion.
     try:
         reporter = native_threading.Thread(target=logger.warning, args=(
-            'Web drain deadline expired after 30s; forcing exit (%s active HTTP responses)',
-            shutdown._active), daemon=True)
+            'Web drain deadline reached (%ss total budget); forcing exit (%s active HTTP responses)',
+            WEB_DRAIN_SECONDS, shutdown._active), daemon=True)
         reporter.start()
         reporter.join(timeout=.01)
     finally:
@@ -36,7 +37,9 @@ def _start_deadline_watchdog(shutdown):
     def watch():
         while True:
             deadline = shutdown.deadline
-            if deadline is not None and time.monotonic() >= deadline:
+            # Reserve the final 100 ms of the total budget for the bounded
+            # warning and actual process exit, rather than adding it afterwards.
+            if deadline is not None and time.monotonic() >= deadline - _EXIT_RESERVE_SECONDS:
                 _force_exit(shutdown, native_threading)
             native_time.sleep(.01)
 
@@ -164,7 +167,7 @@ def install_web_shutdown(app, socketio):
     def monitor():
         while not shutdown.stopping:
             socketio.sleep(.01)
-        logger.info('Web drain started; HTTP deadline 30s')
+        logger.info('Web drain started; total budget %ss from signal', WEB_DRAIN_SECONDS)
         try:
             # Close Engine.IO, NOT Socket.IO namespaces: a namespace-level
             # server disconnect disables the browser's automatic reconnect.

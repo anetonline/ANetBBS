@@ -9,13 +9,16 @@ SIGINT to each process you intend to stop.
 
 The Eventlet web entry point rejects new ordinary HTTP requests with 503 and
 `Retry-After: 60`. Requests admitted before the signal may finish, including
-streaming responses and response close callbacks, within a 30-second web drain
-deadline, measured with a monotonic clock from the first shutdown signal.
+streaming responses and response close callbacks, within a total 15-second web
+shutdown budget measured with a monotonic clock from the first shutdown signal.
+Transport closure shares this budget; it does not start a second grace period.
 Repeated signals do not extend it. On expiry the process exits with status 1
 and attempts to log a warning; remaining work can be interrupted. A native
 watchdog also covers a blocked Eventlet hub or transport-disconnect callback.
-The warning has a bounded logging opportunity so a stuck log handler cannot
-prevent exit. Normal draining exits after admitted responses close.
+The final 100 ms are reserved for bounded warning emission and actual process
+exit. A stuck log handler cannot prevent exit. Normal draining exits after
+admitted responses close. This fits both the 20-second user-unit and 45-second
+system-unit stop limits; the feature does not change those units.
 
 Socket.IO transports, including Engine.IO polling and WebSocket connections,
 are excluded from the ordinary HTTP request barrier. Engine.IO connections

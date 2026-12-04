@@ -162,16 +162,16 @@ def test_transport_path_is_exactly_the_mounted_middleware_prefix():
     assert shutdown.active == 0
 
 
-def test_deadline_is_thirty_seconds_from_first_signal_and_never_extends(monkeypatch):
+def test_deadline_is_fifteen_seconds_from_first_signal_and_never_extends(monkeypatch):
     clock = [100.0]
     monkeypatch.setattr(web_shutdown.time, 'monotonic', lambda: clock[0])
     shutdown = WebShutdown(lambda *args: [])
     assert shutdown.deadline is None
     shutdown.request_shutdown()
-    assert shutdown.deadline == 130.0
-    clock[0] = 125.0
+    assert shutdown.deadline == 115.0
+    clock[0] = 110.0
     shutdown.request_shutdown()
-    assert shutdown.deadline == 130.0
+    assert shutdown.deadline == 115.0
 
 
 def test_monitor_closes_engineio_before_waiting_for_real_http_close(monkeypatch):
