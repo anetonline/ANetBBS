@@ -1,3 +1,33 @@
+# ANetBBS v1.1.93 — Durable echomail receipts and clearer poll results
+
+- New opt-in setting, `BINKP_DURABLE_ECHOMAIL` (off by default). When it is
+  on, the inbound BinkP listener saves the mail in a raw `.pkt` file to the
+  database before it sends `M_GOT`. On SQLite that write uses WAL with
+  `synchronous=FULL`, so a crash or power cut right after `M_GOT` no
+  longer loses mail the hub has already deleted. How far this protects
+  against a power cut also depends on the disk and filesystem.
+- With the setting on, packet content is still handled as before: netmail
+  is imported, unknown or unsubscribed areas go to Bad Areas, and existing
+  MSGIDs are skipped as duplicates. Only a failed database write holds back
+  `M_GOT`. That file gets `M_SKIP`, so the sender keeps it and tries again,
+  and the rest of the session continues. A busy SQLite checkpoint is tried
+  three times before the file is skipped.
+- The setting covers raw `.pkt` files received by the listener only.
+  Bundles, TIC files and mail fetched by polling work as before. See
+  `docs/06-echomail.md`.
+- Echomail Poll Logs now show the BinkP session, the messages the hub
+  acknowledged, and the messages still pending for that peer in separate
+  columns. A poll is shown as partial only when messages it offered were
+  not acknowledged, or when the peer sent `M_ERR`. A session that ends
+  after one round of EOBs, as binkp/1.0 peers do, is shown under Session
+  only and doesn't change the status. Mail queued while a poll is running
+  counts toward the next poll.
+- Older poll logs and QWK polls show these new fields as unknown.
+- The web language menu is now sorted by the language's name, so English
+  is listed before Español.
+
+---
+
 # ANetBBS v1.1.92 — Logon/logoff modules can run a real door
 
 - Add a `door_game` logon/logoff module type that runs a door from the
