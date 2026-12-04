@@ -399,6 +399,8 @@ class BBSSession:
         # (ansi/ascii/petscii/wide/enhanced alike), not just 'enhanced'.
         self._spy_vt_state = None
         self._spy_last_persist = None
+        # Where _spy_visible() stopped in the last write.
+        self._spy_state = self._SPY_TEXT
         # True from the moment a structured 'menu' overlay message is
         # sent (encode_menu() -- see _login_lightbar_menu(), menu_engine.
         # py's _draw_menu(), games.py's show_door_menu()/
@@ -1695,6 +1697,9 @@ class BBSSession:
         if not text:
             return
         try:
+            text = self._spy_visible(text)
+            if not text:
+                return
             from ..features.ansi_html import _run_vt
             cells, max_row, new_state = _run_vt(text, state=self._spy_vt_state)
             self._spy_vt_state = new_state
@@ -1708,6 +1713,76 @@ class BBSSession:
             self._persist_spy_screen(cells, max_row)
         except Exception:
             pass
+
+    # States of _spy_visible(): plain text, an ESC that may open a string,
+    # inside DCS/SOS/PM/APC, inside OSC, and an ESC inside either string
+    # that may start ST.
+    (_SPY_TEXT, _SPY_ESC, _SPY_STR, _SPY_OSC,
+     _SPY_STR_ESC, _SPY_OSC_ESC) = range(6)
+    _SPY_ESC_OPENERS = {'P': _SPY_STR, 'X': _SPY_STR, '^': _SPY_STR,
+                        '_': _SPY_STR, ']': _SPY_OSC}
+    _SPY_C1_OPENERS = {'\x90': _SPY_STR, '\x98': _SPY_STR, '\x9e': _SPY_STR,
+                       '\x9f': _SPY_STR, '\x9d': _SPY_OSC}
+    _SPY_TEXT_STOP = re.compile('[\x1b\x90\x98\x9d\x9e\x9f]')
+    _SPY_STR_STOP = re.compile('[\x18\x1a\x1b\x9c]')
+    _SPY_OSC_STOP = re.compile('[\x07\x18\x1a\x1b\x9c]')
+
+    def _spy_visible(self, text):
+        """Return text without the contents of DCS, SOS, PM, APC and OSC
+        strings, for the NodeSpy mirror only. These strings (a sixel
+        picture is a DCS string) draw no character cell, and _run_vt()
+        is slow on them.
+
+        A string ends at ST (ESC \\ or U+009C), at CAN or SUB, and an
+        OSC also at BEL. self._spy_state carries an unfinished string, or
+        an ESC that ended the last write, into the next one.
+        """
+        out = []
+        state = self._spy_state
+        pos = 0
+        n = len(text)
+        while pos < n:
+            if state == self._SPY_TEXT:
+                m = self._SPY_TEXT_STOP.search(text, pos)
+                if m is None:
+                    out.append(text[pos:])
+                    break
+                out.append(text[pos:m.start()])
+                pos = m.end()
+                ch = m.group()
+                state = self._SPY_ESC if ch == '\x1b' else self._SPY_C1_OPENERS[ch]
+            elif state == self._SPY_ESC:
+                opened = self._SPY_ESC_OPENERS.get(text[pos])
+                if opened is None:
+                    # Not a string: keep the ESC, read this char as text.
+                    out.append('\x1b')
+                    state = self._SPY_TEXT
+                else:
+                    state = opened
+                    pos += 1
+            elif state == self._SPY_STR or state == self._SPY_OSC:
+                in_osc = state == self._SPY_OSC
+                stop = self._SPY_OSC_STOP if in_osc else self._SPY_STR_STOP
+                m = stop.search(text, pos)
+                if m is None:
+                    break
+                pos = m.end()
+                if m.group() != '\x1b':
+                    state = self._SPY_TEXT
+                elif in_osc:
+                    state = self._SPY_OSC_ESC
+                else:
+                    state = self._SPY_STR_ESC
+            else:
+                if text[pos] == '\\':
+                    state = self._SPY_TEXT
+                    pos += 1
+                else:
+                    # Still inside: read this char as part of the string.
+                    state = (self._SPY_OSC if state == self._SPY_OSC_ESC
+                             else self._SPY_STR)
+        self._spy_state = state
+        return ''.join(out)
 
     def _persist_spy_screen(self, cells, max_row):
         from ..features.ansi_html import cells_to_html
