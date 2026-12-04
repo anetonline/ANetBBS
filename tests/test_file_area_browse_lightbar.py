@@ -114,6 +114,7 @@ class FileAreaBrowseLightbarTests(unittest.TestCase):
     def _ui(self, keys=None, lines=None):
         from anetbbs.features.bbs_ui import BBSMenuUI
         session = _FakeSession(keys=keys, lines=lines)
+        session.user = {'id': self.uploader_id}
         return BBSMenuUI(session), session
 
     def _patched_app(self):

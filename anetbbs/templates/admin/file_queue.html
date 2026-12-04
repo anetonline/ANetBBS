@@ -6,7 +6,7 @@
 </div>
 
 <div class="mb-3">
-    {% for s in ['pending','approved','rejected'] %}
+    {% for s in ['pending','approved','rejected','withdrawn'] %}
         <a href="?status={{ s }}"
            class="btn btn-sm {% if status == s %}btn-primary{% else %}btn-outline-primary{% endif %}">
             {{ s|capitalize }} ({{ counts[s] }})
@@ -33,12 +33,13 @@
     <tr>
         <td><small>{{ e.created_at|eastern('%Y-%m-%d %H:%M') }}</small></td>
         <td>{{ e.user.username if e.user else '?' }}</td>
-        <td><code>{{ e.file_area.tag if e.file_area else '?' }}</code></td>
+        <td><code>{{ e.file_area.tag if e.file_area else 'Top-level' }}</code></td>
         <td><strong>{{ e.filename }}</strong></td>
         <td><small>{{ '%0.1f' | format((e.size_bytes or 0) / 1024.0) }} KB</small></td>
         <td><small>{{ (e.description or '')[:80] }}</small></td>
         <td class="text-nowrap">
             {% if e.status == 'pending' %}
+            <a href="{{ url_for('file_queue.download', entry_id=e.id) }}" class="btn btn-sm btn-outline-secondary" title="Download private pending file">Preview</a>
             <form method="post" action="{{ url_for('file_queue.approve', entry_id=e.id) }}" class="d-inline">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <button class="btn btn-sm btn-success" title="Publish to area">
@@ -56,6 +57,12 @@
             {% else %}
             <span class="badge bg-secondary">{{ e.status }}</span>
             {% if e.reviewed_by %}<small class="text-muted">by {{ e.reviewed_by.username }}</small>{% endif %}
+            {% if e.status == 'approved' %}
+            <form method="post" action="{{ url_for('file_queue.withdraw', entry_id=e.id) }}" class="d-inline">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button class="btn btn-sm btn-outline-warning" title="Withdraw publication">Withdraw</button>
+            </form>
+            {% endif %}
             {% endif %}
             <form method="post" action="{{ url_for('file_queue.delete', entry_id=e.id) }}" class="d-inline"
                   onsubmit="return confirm('Permanently delete this queue entry?');">

@@ -137,6 +137,11 @@ def create_app(config_name=None):
             'SECRET_KEY is a known-insecure default — fine for local dev; '
             'export SECRET_KEY=... before exposing this to the internet.')
 
+    # Preflight existing SQLite queues read-only before engine WAL hooks or
+    # the automatic column sweep can partially change their schema.
+    from .features.file_queue_schema import check_file_queue_startup
+    check_file_queue_startup(app.config['SQLALCHEMY_DATABASE_URI'], app.instance_path)
+
     # Ensure data directory exists
     os.makedirs(app.config['DATA_DIR'], exist_ok=True)
     os.makedirs(app.config.get('UPLOADS_DIR', os.path.join(app.config['DATA_DIR'], 'uploads')), exist_ok=True)

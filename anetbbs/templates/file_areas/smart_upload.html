@@ -28,6 +28,10 @@
                 {% endfor %}
             </select>
         </div>
+        <div class="mb-3">
+            <label class="form-label" for="area-password">Area password (if required)</label>
+            <input id="area-password" type="password" name="password" class="form-control" autocomplete="off">
+        </div>
         <button class="btn btn-primary"><i class="bi bi-upload"></i> Upload</button>
         <a href="{{ url_for('file_areas.index') }}" class="btn btn-link">Cancel</a>
     </div>

@@ -71,9 +71,21 @@ class BumpFileRatioIsAtomicTests(unittest.TestCase):
 
     def test_download_and_upload_routes_call_the_shared_atomic_helper(self):
         from anetbbs.web import file_areas
+        from anetbbs.features import file_ingest
 
         download_code = _body_source_without_docstring(file_areas.download)
         upload_code = _body_source_without_docstring(file_areas.upload)
+        # Upload now delegates publication and its post-commit bookkeeping.
+        # Prove every real call-chain hop rather than requiring the route to
+        # duplicate the atomic helper call or accepting an unrelated helper.
+        self.assertIn('_receive_web_upload(', upload_code)
+        receive_code = _body_source_without_docstring(file_areas._receive_web_upload)
+        self.assertIn('submit_upload(', receive_code)
+        submit_code = _body_source_without_docstring(file_ingest.submit_upload)
+        self.assertIn('_after_publish(', submit_code)
+        after_code = _body_source_without_docstring(file_ingest._after_publish)
+        self.assertIn('_after_publish_locked(', after_code)
+        upload_code += '\n' + _body_source_without_docstring(file_ingest._after_publish_locked)
         self.assertIn('_bump_file_ratio(', download_code,
                       'download() must route its ratio bump through the '
                       'shared atomic helper')

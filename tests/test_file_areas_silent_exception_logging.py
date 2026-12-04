@@ -101,8 +101,11 @@ class FileAreasSilentExceptionLoggingTests(unittest.TestCase):
             any('ratio-counter bump crashed' in m for m in cm.output),
             f'expected a logged crash message, got: {cm.output}')
 
-    def test_upload_ratio_bump_crash_is_logged(self):
+    @patch('anetbbs.features.virus_scan.scan_path')
+    def test_upload_ratio_bump_crash_is_logged(self, scan):
         from anetbbs.web import file_areas
+        from anetbbs.features.virus_scan import ScanResult
+        scan.return_value = ScanResult(False, '', 'clean', True)
 
         storage_dir = os.path.join(self.work_dir, 'storage')
         os.makedirs(storage_dir)
@@ -118,6 +121,7 @@ class FileAreasSilentExceptionLoggingTests(unittest.TestCase):
 
         self.assertLess(resp.status_code, 500,
                         'the upload itself must still succeed (fail open)')
+        scan.assert_called_once()
         self.assertTrue(
             any('ratio-counter bump crashed' in m for m in cm.output),
             f'expected a logged crash message, got: {cm.output}')

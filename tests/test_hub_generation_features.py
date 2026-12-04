@@ -11,7 +11,9 @@
 import os
 import sys
 import unittest
+import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -145,12 +147,22 @@ class HubGenerationFeatureTests(unittest.TestCase):
             sess['_user_id'] = admin_id
             sess['_fresh'] = True
 
-        resp = client.post(
-            f'/file-areas/{area_id}/upload',
-            data={'file': (io.BytesIO(b'route test content'), 'route_test.zip')},
-            content_type='multipart/form-data',
-            follow_redirects=True,
-        )
+        from anetbbs.features.virus_scan import ScanResult
+        payload = io.BytesIO()
+        with zipfile.ZipFile(payload, 'w') as archive:
+            archive.writestr('route.txt', b'route test content')
+        payload.seek(0)
+        # A successful publication reaches hatching only after clean scanning
+        # and real archive validation, including for a SysOp contribution.
+        with patch('anetbbs.features.virus_scan.scan_path',
+                   return_value=ScanResult(False, '', 'clean', True)) as scan:
+            resp = client.post(
+                f'/file-areas/{area_id}/upload',
+                data={'file': (payload, 'route_test.zip')},
+                content_type='multipart/form-data',
+                follow_redirects=True,
+            )
+        scan.assert_called_once()
         self.assertEqual(resp.status_code, 200)
 
         with self.app.app_context():
