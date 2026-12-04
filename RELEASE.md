@@ -1,3 +1,39 @@
+# ANetBBS v1.1.94 — Restore DB restores the live database, plus graceful shutdown
+
+- Restore DB now restores the database the BBS actually uses. It used to
+  always write `data/anetbbs.db`, so on an install whose `DATABASE_URL`
+  points at another file in `data/` it overwrote an unused file, reported
+  success and left the live database as it was. The helper now finds the
+  database the same way the BBS does: `DATABASE_URL` from `.env`, otherwise
+  `anetbbs.db` under `FLASK_ENV=production`. The recorded outcome names the
+  file that was restored.
+- Restore DB refuses, before stopping any service, whenever the services
+  could disagree about which database is live: a non-SQLite or unusual
+  `DATABASE_URL`, a file outside `data/`, `ANETBBS_DB_URL` or
+  `DATABASE_URL`/`FLASK_ENV` set in a service unit or in an environment
+  file other than the install's `.env`, duplicate `DATABASE_URL` lines,
+  a non-production setup without `DATABASE_URL`, running services holding
+  a different database file open, or a backup without a copy of that
+  database.
+- Restored files no longer get a fixed `0600` mode. The database and
+  `.env` keep their owner read/write and the group access and group of the
+  file they replace, never world access, so services that run as a second
+  account in the service group can still open them.
+- New opt-in setting, `ANETBBS_GRACEFUL_SHUTDOWN` (off by default). When
+  it is on, stopping the web service refuses new requests with 503, lets
+  requests already in progress finish, and closes Socket.IO connections
+  so browsers reconnect on their own once it is back. The whole shutdown
+  is limited to 15 seconds, well inside the service stop timeout. Stopping
+  the SMTP listener lets a message whose `MAIL FROM` was already accepted
+  finish, and answers idle sessions with 421. See
+  `docs/44-graceful-shutdown.md`.
+- The sysop's NodeSpy screen mirror skips the contents of sixel and other
+  DCS, APC, PM, SOS and OSC strings. Those draw no text, and running them
+  through the mirror slowed sixel doors to about 20 KB/s; they now run at
+  normal speed. What the caller sees is unchanged.
+
+---
+
 # ANetBBS v1.1.93 — Durable echomail receipts and clearer poll results
 
 - New opt-in setting, `BINKP_DURABLE_ECHOMAIL` (off by default). When it is
