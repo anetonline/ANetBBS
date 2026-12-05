@@ -7,6 +7,34 @@ history (`v1.0a1.1` through `v1.0b2.239`) that got the project to this
 release is preserved in
 [`CHANGELOG-beta.md`](CHANGELOG-beta.md).
 
+# ANetBBS v1.1.95 — Door input is now byte-transparent, no pause after a door
+
+- Telnet callers no longer leak protocol traffic into doors. Option
+  replies, window-size reports and the doubled 0xFF (`IAC IAC`) used to
+  be handed to the door as if typed, and Enter arrived as CR followed by
+  a NUL. Doors now receive exactly what the caller typed. Resizing a
+  telnet window during a local door now resizes the door's terminal.
+  SSH, WebSocket and rlogin callers are unchanged (raw pass through), and
+  PETSCII callers stay raw because 0xFF is a printable PETSCII character.
+  Remote telnet doors get a literal 0xFF escaped as `IAC IAC`.
+- Telnet keepalives no longer count as activity for the door idle
+  timeout, so a client sending keepalives can no longer hold an idle
+  door open indefinitely.
+- The abort key (Ctrl+] then `q`) is now one shared implementation for
+  local, rlogin and telnet doors. Default behaviour is unchanged: any
+  other key after Ctrl+] forwards both bytes and a doubled Ctrl+] is
+  never collapsed. A lone Ctrl+] is released to the door after about
+  1.5 seconds instead of waiting for the next key.
+- New `DOOR_ABORT_KEY` environment setting: choose another control key,
+  or `none` for a fully transparent stream. Invalid or unsafe values
+  (Tab, Enter, Esc, Backspace, XON/XOFF, printable keys) fall back to
+  Ctrl+]. The launch banner and the "aborted by user" message name the
+  configured key.
+- Leaving a door goes straight back to the menu it was launched from.
+  The "Game ended. Press Enter to continue..." and "Remote disconnected.
+  Press Enter to continue..." pauses are gone, and type-ahead from the
+  closing door is discarded so it cannot trigger a menu action.
+
 # ANetBBS v1.1.94 — Restore DB restores the live database, plus graceful shutdown
 
 - Restore DB now restores the database the BBS actually uses. It used to

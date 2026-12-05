@@ -442,6 +442,9 @@ class BBSSession:
         self.encoding = 'cp437'
         self.terminal_type = None
         self.window_size = (80, 24)
+        # True only for sessions from the telnet listener (main.py): door
+        # bridges then decode the caller's IAC traffic (games/telnet_input.py).
+        self.telnet_input = False
         self.chat = ChatManager(self)
         self.games = GameManager(self)
         self._chat_manager = None

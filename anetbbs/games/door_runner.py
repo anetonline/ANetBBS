@@ -2325,6 +2325,13 @@ def terminate_session(session_id):
             _do_terminate()
 
 
+def _abort_label():
+    """Label of the configured door abort key (e.g. 'Ctrl+]') for the
+    "aborted by user" messages; abort is only possible when a key is set."""
+    from .abort_key import abort_key_label, configured_abort_key
+    return abort_key_label(configured_abort_key()) or 'Ctrl+]'
+
+
 async def _drain_stale_session_input(session, timeout=0.05):
     """Discard whatever is ALREADY sitting in session.reader's buffer,
     without waiting for genuinely new bytes.
@@ -2497,9 +2504,12 @@ async def play_door_game_telnet(game, user, session, bbs_name='ANetBBS',
             _idle_t = 60
     else:
         _idle_t = None
+    from .abort_key import configured_abort_key, abort_key_label
+    _abort_key = configured_abort_key()
     await session.write(
         f"\r\nLaunching {game.name}...\r\n"
-        f"  - Press Ctrl+] then 'q' to abort\r\n"
+        + (f"  - Press {abort_key_label(_abort_key)} then 'q' to abort\r\n"
+           if _abort_key is not None else "")
         + (f"  - {_idle_t}s of zero activity will auto-abort the door\r\n\r\n"
            if _idle_t is not None else "\r\n"))
 
@@ -2552,31 +2562,33 @@ async def play_door_game_telnet(game, user, session, bbs_name='ANetBBS',
     abort_event = asyncio.Event()
 
     async def _input_pump():
-        nonlocal last_activity
-        seen_escape = False
-        while True:
-            try:
-                ch = await session.reader.read(1)
-            except Exception:
-                break
-            if not ch:
-                break
+        from .abort_key import (AbortKeyFilter, configured_abort_key,
+                                pump_caller_input)
+
+        async def _to_door(data):
+            send_input(sid, data)
+
+        def _touch():
+            nonlocal last_activity
             last_activity = asyncio.get_event_loop().time()
-            if seen_escape:
-                seen_escape = False
-                if ch in (b'q', b'Q'):
-                    logger.info('Door %s session %d aborted by Ctrl+]q', game.slug, sid)
-                    abort_event.set()
-                    break
-                # Not an abort — forward the original Ctrl+] AND this byte
-                # to the door so it doesn't lose data.
-                send_input(sid, b'\x1d')
-                send_input(sid, ch)
-                continue
-            if ch == b'\x1d':                       # Ctrl+] — wait for 'q'
-                seen_escape = True
-                continue
-            send_input(sid, ch)
+
+        from .telnet_input import door_input_decoder
+
+        def _on_naws(cols, rows):
+            # The caller resized their terminal mid-door: remember it and
+            # tell the door (SIGWINCH via the pty), instead of handing the
+            # raw IAC SB NAWS bytes to the door as if they were typed.
+            session.window_size = (cols, rows)
+            resize_terminal(sid, rows, cols)
+
+        why = await pump_caller_input(
+            session.reader, AbortKeyFilter(configured_abort_key()),
+            _to_door, on_key=_touch,
+            decode=door_input_decoder(session, _on_naws))
+        if why == 'abort':
+            logger.info('Door %s session %d aborted by %sq', game.slug, sid,
+                        abort_key_label(_abort_key))
+            abort_event.set()
 
     # From here until the finally: block below, this door subprocess owns
     # the screen -- see BBSSession._in_door's own docstring (core/
@@ -2684,7 +2696,8 @@ async def play_door_game_telnet(game, user, session, bbs_name='ANetBBS',
     # own top-level handler ends the session either way.
     if abort_event.is_set():
         try:
-            await session.write("\r\n\r\n[Door aborted by user — Ctrl+]q]\r\n")
+            await session.write(
+                f"\r\n\r\n[Door aborted by user — {_abort_label()}q]\r\n")
         except Exception:
             pass
     elif idle_timeout_hit:
@@ -2694,12 +2707,11 @@ async def play_door_game_telnet(game, user, session, bbs_name='ANetBBS',
         except Exception:
             pass
     else:
-        # Use the wrapped read_line so telnet IAC bytes left in the buffer
-        # by the door get stripped and either \r or \n terminates the prompt.
-        try:
-            await session.read_line("\r\n\r\nGame ended. Press Enter to continue...")
-        except Exception:
-            pass
+        # Normal exit: go straight back to the menu the door was launched
+        # from (no "Game ended / Press Enter" pause).  Discard anything the
+        # caller typed ahead while the door was closing so those keys are
+        # not executed by the menu that is about to redraw.
+        await _drain_stale_session_input(session)
     return True
 
 
@@ -3127,38 +3139,22 @@ async def play_rlogin_telnet(game, user, session, bbs_name='ANetBBS',
     # Pump BBS user's keystrokes -> the rlogin socket. Watch for Ctrl+]q
     # abort sequence so the user can always escape a stuck session.
     async def _input_pump():
-        seen_escape = False
-        while not abort_event.is_set():
-            try:
-                ch = await session.reader.read(1)
-            except Exception:
-                break
-            if not ch:
-                break
-            if seen_escape:
-                seen_escape = False
-                if ch in (b'q', b'Q'):
-                    abort_event.set()
-                    break
-                # Forward both bytes — false alarm
-                try:
-                    writer.write(b'\x1d')
-                    writer.write(ch)
-                    # Timeout-wrapped: found missing in a follow-up
-                    # audit -- a remote that stops reading without
-                    # closing the socket used to hang this forever.
-                    await asyncio.wait_for(writer.drain(), timeout=idle_timeout)
-                except Exception:
-                    break
-                continue
-            if ch == b'\x1d':
-                seen_escape = True
-                continue
-            try:
-                writer.write(ch)
-                await asyncio.wait_for(writer.drain(), timeout=idle_timeout)
-            except Exception:
-                break
+        from .abort_key import (AbortKeyFilter, configured_abort_key,
+                                pump_caller_input)
+
+        async def _to_remote(data):
+            # Timeout-wrapped: a remote that stops reading without
+            # closing the socket used to hang this forever.
+            writer.write(data)
+            await asyncio.wait_for(writer.drain(), timeout=idle_timeout)
+
+        from .telnet_input import door_input_decoder
+        why = await pump_caller_input(
+            session.reader, AbortKeyFilter(configured_abort_key()),
+            _to_remote, stop=abort_event.is_set,
+            decode=door_input_decoder(session))
+        if why == 'abort':
+            abort_event.set()
 
     # From here until _in_door is reset below, this remote session owns
     # the screen -- see BBSSession._in_door's own docstring (core/
@@ -3195,7 +3191,8 @@ async def play_rlogin_telnet(game, user, session, bbs_name='ANetBBS',
     _release_external_node(_ext_app, game, _ext_node, _ext_gs_id, crashed=False)
 
     if abort_event.is_set():
-        await session.write("\r\n\r\n[Session aborted by user — Ctrl+]q]\r\n")
+        await session.write(
+            f"\r\n\r\n[Session aborted by user — {_abort_label()}q]\r\n")
     elif idle_event.is_set():
         await session.write(
             f"\r\n\r\n[No data from the remote for {idle_timeout}s — "
@@ -3205,11 +3202,9 @@ async def play_rlogin_telnet(game, user, session, bbs_name='ANetBBS',
         except Exception:
             pass
     else:
-        try:
-            await session.read_line(
-                "\r\n\r\nRemote disconnected. Press Enter to continue...")
-        except Exception:
-            pass
+        # Remote ended the session normally: back to the launching menu
+        # with no pause; drop any type-ahead (see play_door_game_telnet).
+        await _drain_stale_session_input(session)
     return True
 
 
@@ -3422,38 +3417,25 @@ async def play_telnet_terminal(game, user, session, bbs_name='ANetBBS',
     # Pump BBS user's keystrokes -> the telnet socket. Watch for Ctrl+]q
     # abort sequence so the user can always escape a stuck session.
     async def _input_pump():
-        seen_escape = False
-        while not abort_event.is_set():
-            try:
-                ch = await session.reader.read(1)
-            except Exception:
-                break
-            if not ch:
-                break
-            if seen_escape:
-                seen_escape = False
-                if ch in (b'q', b'Q'):
-                    abort_event.set()
-                    break
-                # Forward both bytes — false alarm
-                try:
-                    writer.write(b'\x1d')
-                    writer.write(ch)
-                    # Timeout-wrapped: found missing in a follow-up
-                    # audit -- a remote that stops reading without
-                    # closing the socket used to hang this forever.
-                    await asyncio.wait_for(writer.drain(), timeout=idle_timeout)
-                except Exception:
-                    break
-                continue
-            if ch == b'\x1d':
-                seen_escape = True
-                continue
-            try:
-                writer.write(ch)
-                await asyncio.wait_for(writer.drain(), timeout=idle_timeout)
-            except Exception:
-                break
+        from .abort_key import (AbortKeyFilter, configured_abort_key,
+                                pump_caller_input)
+
+        async def _to_remote(data):
+            # Timeout-wrapped: a remote that stops reading without
+            # closing the socket used to hang this forever.
+            # The remote speaks telnet: a literal 0xFF the caller typed
+            # must go out as IAC IAC or the remote reads it as a command.
+            from .telnet_input import escape_iac
+            writer.write(escape_iac(data))
+            await asyncio.wait_for(writer.drain(), timeout=idle_timeout)
+
+        from .telnet_input import door_input_decoder
+        why = await pump_caller_input(
+            session.reader, AbortKeyFilter(configured_abort_key()),
+            _to_remote, stop=abort_event.is_set,
+            decode=door_input_decoder(session))
+        if why == 'abort':
+            abort_event.set()
 
     # From here until _in_door is reset below, this remote session owns
     # the screen -- see BBSSession._in_door's own docstring (core/
@@ -3485,7 +3467,8 @@ async def play_telnet_terminal(game, user, session, bbs_name='ANetBBS',
     _release_external_node(_ext_app, game, _ext_node, _ext_gs_id, crashed=False)
 
     if abort_event.is_set():
-        await session.write("\r\n\r\n[Session aborted by user — Ctrl+]q]\r\n")
+        await session.write(
+            f"\r\n\r\n[Session aborted by user — {_abort_label()}q]\r\n")
     elif idle_event.is_set():
         await session.write(
             f"\r\n\r\n[No data from the remote for {idle_timeout}s — "
@@ -3495,10 +3478,8 @@ async def play_telnet_terminal(game, user, session, bbs_name='ANetBBS',
         except Exception:
             pass
     else:
-        try:
-            await session.read_line(
-                "\r\n\r\nRemote disconnected. Press Enter to continue...")
-        except Exception:
-            pass
+        # Remote ended the session normally: back to the launching menu
+        # with no pause; drop any type-ahead (see play_door_game_telnet).
+        await _drain_stale_session_input(session)
     return True
 
