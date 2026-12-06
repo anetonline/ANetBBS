@@ -287,8 +287,11 @@ def test_pending_is_private_on_every_read_path_with_hot_nas_cache(lab, scanner, 
 
 
 @pytest.mark.parametrize('reason', ['scanner not installed', 'scan timed out', 'scanner error', 'raised'])
-@pytest.mark.parametrize('route,actor', [('gallery', 'normal'), ('manage', 'sysop')])
-def test_scan_failure_never_publishes_direct_upload(lab, scanner, reason, route, actor):
+@pytest.mark.parametrize('route,actor', [
+    ('gallery', 'normal'), ('area', 'normal'), ('smart', 'normal'), ('top', 'normal'),
+    ('gallery', 'sysop'), ('area', 'sysop'), ('smart', 'sysop'), ('manage', 'sysop'),
+])
+def test_optional_scanner_preserves_direct_uploads(lab, scanner, reason, route, actor):
     from anetbbs.models import FileQueueEntry, FileUpload
     from anetbbs.features.virus_scan import ScanResult
     lab.app.config['FILE_MOD_QUEUE_ENABLED'] = False
@@ -296,24 +299,26 @@ def test_scan_failure_never_publishes_direct_upload(lab, scanner, reason, route,
         scanner.side_effect = RuntimeError('synthetic scanner failure')
     else:
         scanner.return_value = ScanResult(False, '', reason, reason != 'scanner not installed')
-    lab.upload(route, 'failed-scan.txt', client=getattr(lab, actor))
+    response = lab.upload(route, 'optional-scan.txt', client=getattr(lab, actor))
+    assert response.status_code == 302
     scanner.assert_called_once()
     with lab.app.app_context():
-        assert FileQueueEntry.query.count() == FileUpload.query.count() == 0
-    assert not (lab.storage / 'failed-scan.txt').exists()
-    assert not list(Path(lab.app.config['UPLOADS_DIR']).glob('*'))
-    lab.assert_private('failed-scan.txt')
+        assert FileQueueEntry.query.count() == 0
+        record = FileUpload.query.one()
+        assert record.is_public
+        assert record.uploader_id == (lab.author_id if actor == 'normal' else lab.sysop_id)
+        assert Path(record.file_path).read_bytes() == lab.content
 
 
 @pytest.mark.parametrize('route', ['area', 'top'])
-def test_approval_requires_new_clean_scan_and_keeps_original_author(lab, scanner, route):
+def test_approval_rescans_rejects_infection_and_keeps_original_author(lab, scanner, route):
     from anetbbs.models import db, FileQueueEntry, FileUpload
     from anetbbs.features.virus_scan import ScanResult
     name = route + '-review.txt'
     lab.upload(route, name)
     entry_id, _, private = lab.pending()
     scanner.assert_not_called()
-    scanner.return_value = ScanResult(False, '', 'scan timed out', True)
+    scanner.return_value = ScanResult(True, 'Synthetic.Signature', 'infected', True)
     lab.review(entry_id, 'approve')
     assert private.read_bytes() == lab.content
     with lab.app.app_context():
@@ -334,6 +339,27 @@ def test_approval_requires_new_clean_scan_and_keeps_original_author(lab, scanner
     assert scanner.call_count == 2
     with lab.app.app_context():
         assert FileUpload.query.count() == 1
+
+
+@pytest.mark.parametrize('route', ['area', 'top'])
+def test_moderation_approval_keeps_scanner_optional(lab, scanner, route):
+    from anetbbs.models import db, FileQueueEntry, FileUpload
+    from anetbbs.features.virus_scan import ScanResult
+    name = route + '-optional-review.txt'
+    lab.upload(route, name)
+    entry_id, _, private = lab.pending()
+    scanner.assert_not_called()
+    lab.assert_private(name)
+    scanner.return_value = ScanResult(False, '', 'scanner not installed', False)
+    response = lab.review(entry_id, 'approve')
+    assert response.status_code == 302
+    scanner.assert_called_once()
+    assert not private.exists()
+    with lab.app.app_context():
+        record = FileUpload.query.one()
+        assert db.session.get(FileQueueEntry, entry_id).published_upload_id == record.id
+        assert record.is_public and record.uploader_id == lab.author_id
+        assert Path(record.file_path).read_bytes() == lab.content
 
 
 def test_approval_rechecks_author_permissions_before_scanning(lab, scanner):

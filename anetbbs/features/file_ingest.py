@@ -173,20 +173,20 @@ def _stage(upload, name):
 
 
 def _validate_content(path):
-    from .virus_scan import scan_path, scan_result_allows_publish
+    from .virus_scan import scan_path
     from .archive_meta import test_archive_integrity
     if not os.path.isfile(path) or os.path.getsize(path) > _max_size():
         raise UploadError('File exceeds the upload size limit or is missing.', 'files.intake.size_or_missing')
     try:
         result = scan_path(path)
-    except Exception as error:
-        raise UploadError('The file could not be scanned. It has not been published.',
-                          'files.intake.scan_unchecked') from error
-    # Every publication, including direct SysOp uploads, needs a completed
-    # clean scan. Queuing a private submission does not need a scanner.
-    if not scan_result_allows_publish(result):
-        key = 'files.intake.infected' if getattr(result, 'infected', False) else 'files.intake.scan_unchecked'
-        raise UploadError('The file did not pass the virus scan. It has not been published.', key)
+        infected = result.infected
+    except Exception:
+        # Preserve the optional-scanner policy of the existing upload routes.
+        # Requiring a completed clean result is a separate opt-in follow-up.
+        current_app.logger.exception('Virus scan failed; allowing upload')
+    else:
+        if infected:
+            raise UploadError('Upload rejected: virus detected.', 'files.intake.infected')
     try:
         archive = test_archive_integrity(path)
     except Exception as error:

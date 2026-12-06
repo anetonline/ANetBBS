@@ -1,10 +1,9 @@
-"""Explicit offline SQLite migration for the moderated file queue.
+"""Transactional SQLite migration for the moderated file queue.
 
-Stop every writer first, including the web app and SMTP receiver. This
-module is deliberately not called by application startup. It changes only
-file_queue: nullable area for gallery contributions and a unique optional
-reference to the published FileUpload. A verified SQLite API backup is
-retained before any schema/data modification.
+Normal startup calls this from the lightweight migration flow. A verified
+SQLite API backup precedes the queue rebuild; locking and data_version
+reject conflicting writes. A failed upgrade disables uploads, not the BBS.
+The explicit offline CLI remains available for an operator retry:
 
     python -m anetbbs.features.file_queue_schema \
         --database /absolute/private/anetbbs.db --offline-confirmed
@@ -102,56 +101,87 @@ def _schema_state(connection):
     return 'old'
 
 
-def check_file_queue_startup(database_uri, instance_path):
-    """Read-only preflight before SQLAlchemy opens a SQLite application DB.
+def _sqlite_database_path(database_uri, instance_path):
+    from sqlalchemy.engine import make_url
 
-    The engine's normal connect hook sets WAL, so even opening the engine
-    first would change the database header. Parse the configured URI only;
-    inspect existing files through SQLite ``mode=ro`` instead. New and
-    in-memory databases use normal initial schema creation afterwards.
-    Returns True when an existing queue has the final schema, False when
-    this SQLite migration is not applicable.
+    url = make_url(database_uri)
+    if url.get_backend_name() != 'sqlite':
+        return None
+    name = url.database
+    if not name or name == ':memory:':
+        return None
+    if str(url.query.get('uri', '')).lower() in ('1', 'true', 'yes'):
+        if name == 'file::memory:' or url.query.get('mode') == 'memory':
+            return None
+        raise FileQueueMigrationError('Unsupported SQLite file URI; review the queue database path')
+    database = Path(name)
+    if not database.is_absolute():
+        database = Path(instance_path) / database
+    return database.resolve()
+
+
+def _check_non_sqlite_queue(app):
+    """Accept an already-current schema; non-SQLite rebuilds remain manual."""
+    from sqlalchemy import inspect
+    from ..models import db
+
+    inspector = inspect(db.engine)
+    columns = {column['name']: column for column in inspector.get_columns('file_queue')}
+    nullable = all(columns.get(name, {}).get('nullable') is True
+                   for name in ('file_area_id', 'published_upload_id'))
+    indexes = inspector.get_indexes('file_queue')
+    unique = (any(index.get('unique') and index.get('column_names') == ['published_upload_id'] and
+                  not any(value is not None for key, value in index.get('dialect_options', {}).items()
+                          if key.endswith('_where')) for index in indexes) or
+              any(constraint.get('column_names') == ['published_upload_id']
+                  for constraint in inspector.get_unique_constraints('file_queue')))
+    reference = any(key.get('constrained_columns') == ['published_upload_id'] and
+                    key.get('referred_table') == 'file_uploads' and key.get('referred_columns') == ['id']
+                    for key in inspector.get_foreign_keys('file_queue'))
+    _require(nullable and unique and reference,
+             'Automatic file queue rebuild supports SQLite only; upgrade this queue schema manually')
+
+
+def migrate_file_queue_startup(app):
+    """Upgrade a legacy SQLite queue, or keep the board running without uploads.
+
+    This does not assert that other processes are stopped. The same verified
+    backup and transactional rebuild as the offline command reject a changed
+    or locked database. An unchanged/current queue needs only a schema check.
+    No payload path or publication status is changed by the migration.
     """
-    message = ('File queue requires the explicit offline migration; '
-               'stop all writers and run anetbbs.features.file_queue_schema first')
+    warning = ('File uploads are disabled because the file queue upgrade could not complete. '
+               'Check the server logs and retry after correcting the database.')
     try:
         from sqlalchemy.engine import make_url
-
-        url = make_url(database_uri)
-        if url.get_backend_name() != 'sqlite':
-            return False
-        name = url.database
-        if not name or name == ':memory:':
-            return False
-        uri_mode = str(url.query.get('uri', '')).lower() in ('1', 'true', 'yes')
-        if uri_mode:
-            # A named shared in-memory SQLite database has no disk file.
-            if name in ('file::memory:', ':memory:') or url.query.get('mode') == 'memory':
-                return False
-            # File-URI variants require a deliberate resolver, rather than
-            # accidentally treating their query/authority as a local path.
-            raise RuntimeError('Unsupported SQLite file URI for queue preflight; review it before startup')
-        database = Path(name)
-        if not database.is_absolute():
-            database = Path(instance_path) / database
-        database = database.resolve()
-        if not database.exists():
-            return False
-        _require(database.is_file(), 'SQLite database path must name a regular file')
-        with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True,
-                                     isolation_level=None, timeout=5)) as connection:
-            connection.execute('BEGIN')
-            if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_queue'").fetchone():
-                return False
-            if _schema_state(connection) != 'current':
-                raise RuntimeError(message)
-        return True
-    except FileQueueMigrationError as error:
-        raise RuntimeError(message) from error
-    except RuntimeError:
-        raise
+        if make_url(app.config['SQLALCHEMY_DATABASE_URI']).get_backend_name() != 'sqlite':
+            _check_non_sqlite_queue(app)
+        database = _sqlite_database_path(app.config['SQLALCHEMY_DATABASE_URI'], app.instance_path)
+        state = None
+        if database is not None and database.exists():
+            _require(database.is_file(), 'SQLite database path must name a regular file')
+            with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True,
+                                         isolation_level=None, timeout=5)) as connection:
+                connection.execute('BEGIN')
+                if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_queue'").fetchone():
+                    state = _schema_state(connection)
+        result = (_migrate_file_queue_sqlite(database) if state == 'old' else
+                  {'changed': False, 'backup_path': None, 'backup_sha256': None})
     except Exception as error:
-        raise RuntimeError(message) from error
+        app.extensions.setdefault('file_queue_uploads_before_failure',
+                                  app.config.get('FILE_UPLOADS_ENABLED', True))
+        app.config['FILE_UPLOADS_ENABLED'] = False
+        app.config['FILE_QUEUE_MIGRATION_FAILED'] = True
+        app.config['FILE_QUEUE_MIGRATION_WARNING'] = warning
+        app.logger.warning('%s (%s)', warning, error)
+        return None
+    if 'file_queue_uploads_before_failure' in app.extensions:
+        app.config['FILE_UPLOADS_ENABLED'] = app.extensions.pop('file_queue_uploads_before_failure')
+    app.config['FILE_QUEUE_MIGRATION_FAILED'] = False
+    app.config['FILE_QUEUE_MIGRATION_WARNING'] = None
+    if result['changed']:
+        app.logger.info('Upgraded file queue; verified backup retained at %s', result['backup_path'])
+    return result
 
 
 def _sha256(path):
@@ -288,6 +318,11 @@ def migrate_file_queue_sqlite(path, *, offline_confirmed=False, timeout=5):
     migration. Unknown or partially migrated schemas require review.
     """
     _require(offline_confirmed is True, 'Stop all writers and explicitly confirm offline operation')
+    return _migrate_file_queue_sqlite(path, timeout=timeout)
+
+
+def _migrate_file_queue_sqlite(path, *, timeout=5):
+    """Shared rebuild: backup, exclude concurrent writes, validate and commit."""
     database = Path(path)
     _require(database.is_absolute() and not database.is_symlink() and
              database.resolve() == database and database.is_file(),

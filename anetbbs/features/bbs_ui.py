@@ -6773,6 +6773,13 @@ async def _sysop_file_queue(self):
     from .file_ingest import UploadError, approve_entry, reject_entry
     from .ansi_ui import FG, RESET
 
+    if _app().config.get('FILE_QUEUE_MIGRATION_FAILED', False):
+        message = _app().config.get('FILE_QUEUE_MIGRATION_WARNING') or (
+            'File uploads are disabled: file queue upgrade needs administrator attention.')
+        await self.session.write(f"\r\n{FG['red']}{_strip_untrusted(message)}{RESET}\r\n")
+        await self.session.read_line('Press Enter...')
+        return
+
     def _fetch_rows():
         with _app().app_context():
             actor = db.session.get(User, self.session.user.get('id'), populate_existing=True)

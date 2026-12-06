@@ -693,6 +693,11 @@
     </div>
 
     <!-- Flash Messages -->
+    {% if current_user.is_authenticated and current_user.is_admin and config.get('FILE_QUEUE_MIGRATION_WARNING') %}
+    <div class="container mt-3">
+        <div class="alert alert-warning" role="alert">{{ config.FILE_QUEUE_MIGRATION_WARNING }}</div>
+    </div>
+    {% endif %}
     {% with messages = get_flashed_messages(with_categories=true) %}
         {% if messages %}
             <div class="container">

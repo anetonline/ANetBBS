@@ -387,8 +387,7 @@ class Config:
     IDLE_TIMEOUT_SECONDS = int(os.environ.get('IDLE_TIMEOUT_SECONDS', '1800'))
     # ClamAV scan timeout (seconds) — how long anetbbs/features/virus_scan.py's
     # scan_path() waits for `clamscan` on one file before giving up. On
-    # timeout the result is unchecked. File-library publication requires
-    # a completed clean scan; a failed scan cannot authorize publication.
+    # timeout scanning remains optional; a detected infection blocks upload.
     CLAMSCAN_TIMEOUT = int(os.environ.get('CLAMSCAN_TIMEOUT', '60'))
 
     # Data directory

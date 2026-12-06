@@ -282,6 +282,18 @@ class BbsUiFileQuotaTests(unittest.TestCase):
             self.assertEqual(UserActivity.query.filter_by(
                 user_id=user['id'], activity_type='file_download').count(), 0)
 
+    def test_sysop_queue_explains_failed_upgrade_without_querying_legacy_columns(self):
+        from anetbbs.features.bbs_ui import BBSMenuUI
+        session = _FakeSession({'id': 1, 'is_admin': True}, [''])
+        ui = BBSMenuUI(session)
+        ui._sysop_record_list = AsyncMock()
+        warning = 'File uploads are disabled: file queue upgrade needs administrator attention.'
+        with patch.dict(self.app.config, FILE_QUEUE_MIGRATION_FAILED=True,
+                        FILE_QUEUE_MIGRATION_WARNING=warning), self._patched_app():
+            asyncio.run(ui.sysop_file_queue())
+        ui._sysop_record_list.assert_not_awaited()
+        self.assertIn(warning, session.transcript())
+
 
 if __name__ == '__main__':
     unittest.main()

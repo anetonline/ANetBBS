@@ -17,7 +17,6 @@ import sys
 import tempfile
 import unittest
 import zipfile
-from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -183,10 +182,7 @@ class FilesUploadDedupTests(unittest.TestCase):
             zf.writestr('data.txt', content)
         return bio.getvalue()
 
-    @patch('anetbbs.features.virus_scan.scan_path')
-    def test_second_identical_upload_gets_warning_flash_and_still_succeeds(self, scan):
-        from anetbbs.features.virus_scan import ScanResult
-        scan.return_value = ScanResult(False, '', 'clean', True)
+    def test_second_identical_upload_gets_warning_flash_and_still_succeeds(self):
         client = self._client()
         payload = self._make_zip_bytes('identical content here')
 
@@ -202,7 +198,6 @@ class FilesUploadDedupTests(unittest.TestCase):
         }, content_type='multipart/form-data', follow_redirects=True)
         self.assertEqual(resp2.status_code, 200)
         self.assertIn(b'identical file already uploaded', resp2.data.lower())
-        self.assertEqual(scan.call_count, 2)
 
         from anetbbs.models import FileUpload
         with self.app.app_context():

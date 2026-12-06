@@ -624,23 +624,18 @@ class AnetbbsFTPHandler(FTPHandler):
         user = self._session_user()
         return bool(user is not None and user.is_admin)
 
-    def _direct_upload_allowed(self):
-        """Keep human writes outside the private-intake publication policy.
-
-        This check runs before pyftpdlib can open, truncate or create a
-        destination. QWK nodes retain their separate packet-directory
-        protocol. Every human write command takes this path, including
-        commands from an established session or a SysOp account.
-        """
-        if self._qwk_node_id is not None:
-            return True
-        # A human STOR destination is public before on_file_received runs.
-        # Mandatory clean scanning cannot be enforced safely by that callback.
-        self.respond('550 Use web or terminal upload for private scanning/review.')
-        return False
+    def _file_library_ready(self):
+        # A failed queue upgrade disables human file intake without disabling
+        # the board or the separate QWK packet protocol. Normal FTP permissions
+        # and optional scanning otherwise retain their existing behavior.
+        if (self._qwk_node_id is None and self.app is not None
+                and self.app.config.get('FILE_QUEUE_MIGRATION_FAILED', False)):
+            self.respond('550 File uploads are disabled: file queue upgrade needs administrator attention.')
+            return False
+        return True
 
     def ftp_STOR(self, file, mode='w'):
-        if not self._direct_upload_allowed():
+        if not self._file_library_ready():
             return
         if os.path.lexists(file) and not self._may_modify_existing():
             self.respond('550 A file with that name already exists.')
@@ -648,9 +643,7 @@ class AnetbbsFTPHandler(FTPHandler):
         return super().ftp_STOR(file, mode=mode)
 
     def ftp_STOU(self, line):
-        # Unlike APPE (which delegates to self.ftp_STOR), stock STOU
-        # creates a temporary destination directly and needs its own gate.
-        if not self._direct_upload_allowed():
+        if not self._file_library_ready():
             return
         return super().ftp_STOU(line)
 

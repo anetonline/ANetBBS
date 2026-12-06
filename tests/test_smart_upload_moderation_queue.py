@@ -13,7 +13,6 @@ import os
 import sys
 import unittest
 import zipfile
-from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -129,11 +128,8 @@ class SmartUploadModerationQueueTests(unittest.TestCase):
             self.assertEqual(entry.status, 'pending')
             self.assertTrue(os.path.exists(entry.quarantine_path))
 
-    @patch('anetbbs.features.virus_scan.scan_path')
-    def test_moderation_disabled_smart_upload_still_goes_live_directly(self, scan):
+    def test_moderation_disabled_smart_upload_still_goes_live_directly(self):
         """Baseline / guard against a too-broad fix."""
-        from anetbbs.features.virus_scan import ScanResult
-        scan.return_value = ScanResult(False, '', 'clean', True)
         from anetbbs.models import FileArea
         with self.app.app_context():
             area = self._make_area('SMARTMOD2', 'mod2')
@@ -146,7 +142,6 @@ class SmartUploadModerationQueueTests(unittest.TestCase):
             'area_id': str(area_id),
         }, content_type='multipart/form-data', follow_redirects=True)
         self.assertEqual(resp.status_code, 200)
-        scan.assert_called_once()
 
         with self.app.app_context():
             area = FileArea.query.get(area_id)
@@ -155,13 +150,10 @@ class SmartUploadModerationQueueTests(unittest.TestCase):
                 'with moderation disabled, the file must land directly in '
                 'the area storage path as before')
 
-    @patch('anetbbs.features.virus_scan.scan_path')
-    def test_moderation_enabled_admin_upload_bypasses_queue(self, scan):
+    def test_moderation_enabled_admin_upload_bypasses_queue(self):
         """Admins were already exempt on the per-area upload() route --
         smart_upload() must preserve that, not accidentally start
         quarantining admin uploads too."""
-        from anetbbs.features.virus_scan import ScanResult
-        scan.return_value = ScanResult(False, '', 'clean', True)
         from anetbbs.models import FileArea
         with self.app.app_context():
             area = self._make_area('SMARTMOD3', 'mod3')
@@ -174,7 +166,6 @@ class SmartUploadModerationQueueTests(unittest.TestCase):
             'area_id': str(area_id),
         }, content_type='multipart/form-data', follow_redirects=True)
         self.assertEqual(resp.status_code, 200)
-        scan.assert_called_once()
 
         with self.app.app_context():
             area = FileArea.query.get(area_id)

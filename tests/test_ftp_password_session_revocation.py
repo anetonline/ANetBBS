@@ -1,7 +1,6 @@
 """Human FTP sessions revoke on commands and the existing I/O loop timer."""
 import ftplib
 import io
-import threading
 from types import SimpleNamespace
 
 from flask import Flask
@@ -14,8 +13,7 @@ from anetbbs.models import User, db
 
 
 @pytest.fixture
-def ftp_server(tmp_path, request):
-    accepted_writes = getattr(request, 'param', {}).get('accepted_writes', False)
+def ftp_server(tmp_path):
     app = Flask(__name__)
     app.config.update(TESTING=True, SQLALCHEMY_DATABASE_URI=(
         f'sqlite:///{tmp_path / "ftp.db"}'))
@@ -36,14 +34,6 @@ def ftp_server(tmp_path, request):
     class Handler(AnetbbsFTPHandler):
         def on_connect(self):
             handlers.append(self)
-
-        def _direct_upload_allowed(self):
-            # Only explicitly parametrized revocation tests exercise the
-            # mechanism AFTER synthetic admission of an active data transfer.
-            # The default fixture retains the actual production write gate.
-            if accepted_writes:
-                return True
-            return super()._direct_upload_allowed()
 
     Handler.app = app
     Handler.authorizer = AnetbbsAuthorizer(
@@ -156,7 +146,6 @@ def test_fresh_login_and_anonymous_download_remain_usable(ftp_server):
 
 
 @pytest.mark.parametrize('passive', [True, False])
-@pytest.mark.parametrize('ftp_server', [{'accepted_writes': True}], indirect=True)
 def test_periodic_check_closes_idle_control_and_active_data_channels(ftp_server, passive):
     client = _login(ftp_server)
     client.set_pasv(passive)
@@ -175,7 +164,6 @@ def test_periodic_check_closes_idle_control_and_active_data_channels(ftp_server,
         client.close()
 
 
-@pytest.mark.parametrize('ftp_server', [{'accepted_writes': True}], indirect=True)
 def test_rein_and_anonymous_relogin_cannot_unbind_old_active_transfer(ftp_server):
     client = _login(ftp_server)
     data = client.transfercmd('STOR waiting.bin')
@@ -213,14 +201,55 @@ def test_human_session_closes_on_authentication_database_failure(ftp_server, mon
         client.close()
 
 
-def test_real_human_write_gate_rejects_stor_appe_stou_before_creating_files(ftp_server):
+@pytest.mark.parametrize('command', ['STOR', 'STOU'])
+@pytest.mark.parametrize('passive', [True, False])
+def test_authorized_human_uploads_work_with_normal_permissions(ftp_server, command, passive):
+    client = _login(ftp_server)
+    client.set_pasv(passive)
+    content = b'Synthetic human FTP contribution\n'
+    try:
+        before = set(ftp_server.root.iterdir())
+        assert client.storbinary(command + ' contribution.txt', io.BytesIO(content)).startswith('226 ')
+        added = set(ftp_server.root.iterdir()) - before
+        assert len(added) == 1
+        assert added.pop().read_bytes() == content
+        with pytest.raises(ftplib.error_perm, match='^550 '):
+            client.storbinary('STOR public.txt', io.BytesIO(b'overwrite forbidden'))
+        with pytest.raises(ftplib.error_perm, match='^550 '):
+            client.storbinary('APPE public.txt', io.BytesIO(b'append forbidden'))
+        assert (ftp_server.root / 'public.txt').read_bytes() == b'local FTP fixture\n'
+    finally:
+        client.close()
+
+
+def test_sysop_can_append_but_anonymous_cannot_upload(ftp_server):
+    with ftp_server.app.app_context():
+        db.session.get(User, ftp_server.uid).is_admin = True
+        db.session.commit()
     client = _login(ftp_server)
     try:
-        for command in ('STOR', 'APPE', 'STOU'):
-            with pytest.raises(ftplib.error_perm, match='^550 '):
-                client.storbinary(command + ' unreviewed.bin', io.BytesIO(b'synthetic contribution'))
-            assert sorted(path.name for path in ftp_server.root.iterdir()) == ['public.txt']
-            assert client.voidcmd('NOOP').startswith('200')
+        assert client.storbinary('APPE public.txt', io.BytesIO(b'SysOp append\n')).startswith('226 ')
+        assert (ftp_server.root / 'public.txt').read_bytes() == b'local FTP fixture\nSysOp append\n'
+    finally:
+        client.close()
+    client = _login(ftp_server, 'anonymous', 'guest@example.test')
+    try:
+        with pytest.raises(ftplib.error_perm, match='^550 '):
+            client.storbinary('STOR denied.txt', io.BytesIO(b'not authorized'))
+        assert not (ftp_server.root / 'denied.txt').exists()
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize('command', ['STOR', 'APPE', 'STOU'])
+def test_failed_queue_upgrade_disables_human_writes_before_open(ftp_server, command):
+    client = _login(ftp_server)
+    try:
+        ftp_server.app.config['FILE_QUEUE_MIGRATION_FAILED'] = True
+        with pytest.raises(ftplib.error_perm, match='^550 .*upgrade'):
+            client.storbinary(command + ' blocked.txt', io.BytesIO(b'not published'))
+        assert sorted(path.name for path in ftp_server.root.iterdir()) == ['public.txt']
+        assert client.voidcmd('NOOP').startswith('200 ')
     finally:
         client.close()
 

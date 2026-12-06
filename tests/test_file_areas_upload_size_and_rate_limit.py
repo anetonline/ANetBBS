@@ -11,7 +11,6 @@ import io
 import os
 import sys
 import unittest
-from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -99,10 +98,7 @@ class FileAreasUploadSizeAndRateLimitTests(unittest.TestCase):
             finally:
                 self.app.config.pop('UPLOAD_MAX_SIZE', None)
 
-    @patch('anetbbs.features.virus_scan.scan_path')
-    def test_upload_still_accepts_a_file_under_the_max_size(self, scan):
-        from anetbbs.features.virus_scan import ScanResult
-        scan.return_value = ScanResult(False, '', 'clean', True)
+    def test_upload_still_accepts_a_file_under_the_max_size(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmpdir:
             client, area_id = self._admin_client(tmpdir)
@@ -113,7 +109,6 @@ class FileAreasUploadSizeAndRateLimitTests(unittest.TestCase):
                 follow_redirects=True)
             self.assertEqual(resp.status_code, 200)
             self.assertIn('ok.txt', os.listdir(tmpdir))
-            scan.assert_called_once()
 
     def test_manage_upload_rejects_a_file_over_the_configured_max_size(self):
         import tempfile

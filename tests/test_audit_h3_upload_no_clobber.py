@@ -72,16 +72,6 @@ class _Base(unittest.TestCase):
 
 
 class WebUploadNoClobber(_Base):
-    def setUp(self):
-        super().setUp()
-        # These cases exercise collisions and archive rejection AFTER a
-        # completed clean scan. The infection case replaces this stub locally.
-        from anetbbs.features.virus_scan import ScanResult
-        scanner = mock.patch('anetbbs.features.virus_scan.scan_path',
-                             return_value=ScanResult(False, '', 'clean', True))
-        scanner.start()
-        self.addCleanup(scanner.stop)
-
     def _upload(self, uid, route, name='README.TXT', data=b'TROJAN'):
         payload = {'file': (io.BytesIO(data), name)}
         if route == 'smart':
@@ -139,10 +129,6 @@ class FtpNoClobber(_Base):
         h.responses = []
         h.respond = h.responses.append
         h._area_write_allowed = lambda path: True
-        # Synthetic admission only: these unit cases exercise the secondary
-        # overwrite/delete/rename ACL after admission. The production human
-        # write gate is covered separately by real FTP and command-gate tests.
-        h._direct_upload_allowed = lambda: True
         return h
 
     def test_non_admin_cannot_overwrite_delete_or_rename(self):

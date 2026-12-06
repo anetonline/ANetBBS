@@ -137,11 +137,6 @@ def create_app(config_name=None):
             'SECRET_KEY is a known-insecure default — fine for local dev; '
             'export SECRET_KEY=... before exposing this to the internet.')
 
-    # Preflight existing SQLite queues read-only before engine WAL hooks or
-    # the automatic column sweep can partially change their schema.
-    from .features.file_queue_schema import check_file_queue_startup
-    check_file_queue_startup(app.config['SQLALCHEMY_DATABASE_URI'], app.instance_path)
-
     # Ensure data directory exists
     os.makedirs(app.config['DATA_DIR'], exist_ok=True)
     os.makedirs(app.config.get('UPLOADS_DIR', os.path.join(app.config['DATA_DIR'], 'uploads')), exist_ok=True)
@@ -273,6 +268,17 @@ def create_app(config_name=None):
         if not user.is_verified and not user.is_admin:
             return None
         return user
+
+    @app.before_request
+    def file_queue_upgrade_guard():
+        # A failed queue rebuild must not bring down unrelated BBS pages or
+        # query missing queue columns through review/withdrawal routes.
+        if (app.config.get('FILE_QUEUE_MIGRATION_FAILED') and
+                current_user.is_authenticated and
+                ((request.blueprint == 'file_queue' and current_user.is_admin) or
+                 request.endpoint in ('files.delete_file', 'file_areas.manage_delete'))):
+            from flask import abort
+            abort(503, description=app.config['FILE_QUEUE_MIGRATION_WARNING'])
 
     @app.before_request
     def track_user_session():
@@ -1278,6 +1284,11 @@ def _lightweight_migrate(app):
     import sqlalchemy as _sa
     from sqlalchemy import inspect as _inspect
 
+    # Queue nullability and its publication FK/index must change atomically;
+    # the generic additive sweep cannot safely migrate this table.
+    from .features.file_queue_schema import migrate_file_queue_startup
+    migrate_file_queue_startup(app)
+
     engine = db.engine
     insp = _inspect(engine)
 
@@ -1509,6 +1520,8 @@ def _lightweight_migrate(app):
     # ------------------------------------------------------------------
     try:
         for table_obj in db.metadata.sorted_tables:
+            if table_obj.name == 'file_queue':
+                continue
             try:
                 existing = {c['name'] for c in insp.get_columns(table_obj.name)}
             except Exception:
