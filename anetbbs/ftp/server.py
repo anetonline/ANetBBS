@@ -890,6 +890,11 @@ def build_minimal_app():
     app = Flask(__name__)
     app.config.from_object(get_config(env))
     db.init_app(app)
+    # This factory is used by the terminal process's FTP listener instead of
+    # the full web factory. It needs the same upgrade/readiness decision.
+    from ..features.file_queue_schema import migrate_file_queue_startup
+    with app.app_context():
+        migrate_file_queue_startup(app)
     # The User model's bcrypt check + FileUpload write only need
     # `db.session`, which `db.init_app` is enough to bind. Inside the
     # FTP request handlers we wrap calls in `app.app_context():`.

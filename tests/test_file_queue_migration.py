@@ -296,6 +296,37 @@ def factory_legacy(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('fail_upgrade', [False, True])
+def test_minimal_ftp_startup_migrates_or_disables_human_writes(factory_legacy, fail_upgrade, monkeypatch):
+    from anetbbs.features import file_queue_schema as schema
+    from anetbbs.ftp.server import build_minimal_app, AnetbbsFTPHandler
+    from anetbbs.models import db
+    monkeypatch.setenv('FLASK_ENV', 'testing')
+    failure = (patch.object(schema, '_apply_migration', side_effect=sqlite3.OperationalError('synthetic FTP DDL failure'))
+               if fail_upgrade else nullcontext())
+    with failure:
+        app = build_minimal_app()
+    try:
+        assert not app.blueprints  # The minimal factory must not start web subsystems.
+        assert app.config['FILE_QUEUE_MIGRATION_FAILED'] is fail_upgrade
+        assert app.config['FILE_UPLOADS_ENABLED'] is not fail_upgrade
+        actual = rows(factory_legacy['database'])
+        assert actual == (factory_legacy['rows'] if fail_upgrade else
+                          [row + (None,) for row in factory_legacy['rows']])
+        handler = object.__new__(AnetbbsFTPHandler)
+        handler.app, handler._qwk_node_id = app, None
+        replies = []
+        handler.respond = replies.append
+        assert handler._file_library_ready() is not fail_upgrade
+        assert bool(replies) is fail_upgrade
+        handler._qwk_node_id = 42
+        assert handler._file_library_ready() is True
+    finally:
+        with app.app_context():
+            db.session.remove()
+            db.engine.dispose()
+
+
+@pytest.mark.parametrize('fail_upgrade', [False, True])
 def test_factory_boots_migrates_or_disables_uploads_without_exposing_pending(factory_legacy, fail_upgrade):
     from anetbbs import web_app
     from anetbbs.features import file_queue_schema as schema
