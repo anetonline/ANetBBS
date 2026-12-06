@@ -129,6 +129,7 @@ once.
 - [40 — The Shattered Realm (built-in native multiplayer text MUD)](40-mud.md)
 - [42 — ANetBBS Console (optional add-on: full-screen sysop console)](42-anetbbs-console.md)
 - [43 — Web Terminal (browser door games and dial-out: sixel, SyncTERM graphics, JPEG XL, scrollback)](43-web-terminal.md)
+- [44 — Graceful HTTP and SMTP shutdown (opt-in)](44-graceful-shutdown.md)
 
 ### Reference
 

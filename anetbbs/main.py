@@ -83,6 +83,9 @@ class BBSServer:
         self.active_connections.add(writer)
 
         session = BBSSession(reader, writer, self.config)
+        # This listener speaks telnet: door bridges must decode its IAC
+        # traffic (see games/telnet_input.py). Other transports leave it off.
+        session.telnet_input = True
         chat_manager = ChatManager(session)
         ServiceLocator.register('chat_manager', chat_manager)
 

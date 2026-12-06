@@ -128,6 +128,7 @@ DOC_CATEGORIES = [
         '12-upgrading', '31-social-posting', '32-node-monitor',
         '21-scheduled-events', '28-anetbbs-cfg', '33-presence-alerts',
         '23-webhooks', '38-addons', '42-anetbbs-console',
+        '44-graceful-shutdown',
     ]),
     ('Messaging & Networks', 'bi-envelope', [
         '06-echomail', '19-email', '34-jam-export',

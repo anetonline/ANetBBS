@@ -1,11 +1,105 @@
 # ANetBBS Changelog
 
-Current private test candidate: **`v1.1.92`** (December 2026). This file covers `v1.0.0`
+Current private test candidate: **`v1.1.94`** (December 2026). This file covers `v1.0.0`
 onward, which follows standard semantic versioning — patch releases are
 `v1.0.1`, `v1.0.2`, and so on. The full internal beta build-number
 history (`v1.0a1.1` through `v1.0b2.239`) that got the project to this
 release is preserved in
 [`CHANGELOG-beta.md`](CHANGELOG-beta.md).
+
+# ANetBBS v1.1.95 — Door input is now byte-transparent, no pause after a door
+
+- Telnet callers no longer leak protocol traffic into doors. Option
+  replies, window-size reports and the doubled 0xFF (`IAC IAC`) used to
+  be handed to the door as if typed, and Enter arrived as CR followed by
+  a NUL. Doors now receive exactly what the caller typed. Resizing a
+  telnet window during a local door now resizes the door's terminal.
+  SSH, WebSocket and rlogin callers are unchanged (raw pass through), and
+  PETSCII callers stay raw because 0xFF is a printable PETSCII character.
+  Remote telnet doors get a literal 0xFF escaped as `IAC IAC`.
+- Telnet keepalives no longer count as activity for the door idle
+  timeout, so a client sending keepalives can no longer hold an idle
+  door open indefinitely.
+- The abort key (Ctrl+] then `q`) is now one shared implementation for
+  local, rlogin and telnet doors. Default behaviour is unchanged: any
+  other key after Ctrl+] forwards both bytes and a doubled Ctrl+] is
+  never collapsed. A lone Ctrl+] is released to the door after about
+  1.5 seconds instead of waiting for the next key.
+- New `DOOR_ABORT_KEY` environment setting: choose another control key,
+  or `none` for a fully transparent stream. Invalid or unsafe values
+  (Tab, Enter, Esc, Backspace, XON/XOFF, printable keys) fall back to
+  Ctrl+]. The launch banner and the "aborted by user" message name the
+  configured key.
+- Leaving a door goes straight back to the menu it was launched from.
+  The "Game ended. Press Enter to continue..." and "Remote disconnected.
+  Press Enter to continue..." pauses are gone, and type-ahead from the
+  closing door is discarded so it cannot trigger a menu action.
+
+# ANetBBS v1.1.94 — Restore DB restores the live database, plus graceful shutdown
+
+- Restore DB now restores the database the BBS actually uses. It used to
+  always write `data/anetbbs.db`, so on an install whose `DATABASE_URL`
+  points at another file in `data/` it overwrote an unused file, reported
+  success and left the live database as it was. The helper now finds the
+  database the same way the BBS does: `DATABASE_URL` from `.env`, otherwise
+  `anetbbs.db` under `FLASK_ENV=production`. The recorded outcome names the
+  file that was restored.
+- Restore DB refuses, before stopping any service, whenever the services
+  could disagree about which database is live: a non-SQLite or unusual
+  `DATABASE_URL`, a file outside `data/`, `ANETBBS_DB_URL` or
+  `DATABASE_URL`/`FLASK_ENV` set in a service unit or in an environment
+  file other than the install's `.env`, duplicate `DATABASE_URL` lines,
+  a non-production setup without `DATABASE_URL`, running services holding
+  a different database file open, or a backup without a copy of that
+  database.
+- Restored files no longer get a fixed `0600` mode. The database and
+  `.env` keep their owner read/write and the group access and group of the
+  file they replace, never world access, so services that run as a second
+  account in the service group can still open them.
+- New opt-in setting, `ANETBBS_GRACEFUL_SHUTDOWN` (off by default). When
+  it is on, stopping the web service refuses new requests with 503, lets
+  requests already in progress finish, and closes Socket.IO connections
+  so browsers reconnect on their own once it is back. The whole shutdown
+  is limited to 15 seconds, well inside the service stop timeout. Stopping
+  the SMTP listener lets a message whose `MAIL FROM` was already accepted
+  finish, and answers idle sessions with 421. See
+  `docs/44-graceful-shutdown.md`.
+- The sysop's NodeSpy screen mirror skips the contents of sixel and other
+  DCS, APC, PM, SOS and OSC strings. Those draw no text, and running them
+  through the mirror slowed sixel doors to about 20 KB/s; they now run at
+  normal speed. What the caller sees is unchanged.
+
+---
+
+# ANetBBS v1.1.93 — Durable echomail receipts and clearer poll results
+
+- New opt-in setting, `BINKP_DURABLE_ECHOMAIL` (off by default). When it is
+  on, the inbound BinkP listener saves the mail in a raw `.pkt` file to the
+  database before it sends `M_GOT`. On SQLite that write uses WAL with
+  `synchronous=FULL`, so a crash or power cut right after `M_GOT` no
+  longer loses mail the hub has already deleted. How far this protects
+  against a power cut also depends on the disk and filesystem.
+- With the setting on, packet content is still handled as before: netmail
+  is imported, unknown or unsubscribed areas go to Bad Areas, and existing
+  MSGIDs are skipped as duplicates. Only a failed database write holds back
+  `M_GOT`. That file gets `M_SKIP`, so the sender keeps it and tries again,
+  and the rest of the session continues. A busy SQLite checkpoint is tried
+  three times before the file is skipped.
+- The setting covers raw `.pkt` files received by the listener only.
+  Bundles, TIC files and mail fetched by polling work as before. See
+  `docs/06-echomail.md`.
+- Echomail Poll Logs now show the BinkP session, the messages the hub
+  acknowledged, and the messages still pending for that peer in separate
+  columns. A poll is shown as partial only when messages it offered were
+  not acknowledged, or when the peer sent `M_ERR`. A session that ends
+  after one round of EOBs, as binkp/1.0 peers do, is shown under Session
+  only and doesn't change the status. Mail queued while a poll is running
+  counts toward the next poll.
+- Older poll logs and QWK polls show these new fields as unknown.
+- The web language menu is now sorted by the language's name, so English
+  is listed before Español.
+
+---
 
 # ANetBBS v1.1.92 — Logon/logoff modules can run a real door
 

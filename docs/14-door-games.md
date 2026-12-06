@@ -1017,7 +1017,48 @@ client-name first). The fix is in `anetbbs/games/rlogin_bridge.py:RloginConnecti
 ### Abort + idle timeout
 
 **Ctrl+]q** aborts the session immediately and returns to the BBS
-menu, on every path. Idle-timeout behavior, however, is **not** the
+menu, on every path.
+
+The abort key is the one place the BBS looks at what a caller types
+while a door is running. It is deliberately minimal and byte-transparent:
+every other byte (including 0xFF, NUL and a doubled Ctrl+]) reaches the
+door unchanged. Ctrl+] followed by anything other than `q`/`Q` forwards
+**both** bytes, and a Ctrl+] with no following key is released to the
+door after about 1.5 seconds instead of being held back. Telnet
+keepalives and other protocol traffic do not count as activity for the
+idle timeout; only keys the caller types do.
+
+For a door that needs Ctrl+] itself (a terminal client, a MUD client),
+set `DOOR_ABORT_KEY` in the environment of the BBS service:
+
+| Value | Effect |
+| --- | --- |
+| *(unset)* | Ctrl+] then `q` (default) |
+| `Ctrl-^`, `Ctrl-\`, or `0x1e` style hex | Use that control key instead |
+| `none` | Interception off: the door gets a fully transparent stream. The only ways out are the door exiting, the idle timeout, or the caller disconnecting. |
+
+Unrecognised values fall back to Ctrl+] so a typo can never remove the
+caller's way out of a stuck door. Only control codes are accepted
+(not Tab, Enter, Esc, Backspace, XON/XOFF or printable keys).
+
+**Telnet callers.** Telnet clients mix protocol traffic into the byte
+stream (option replies, window-size reports, a doubled 0xFF for a real
+0xFF, and a NUL after Enter). ANetBBS decodes that before the door sees
+it, so a door receives exactly what the caller typed. A window resize
+during a door is applied to the door's terminal (SIGWINCH) for local
+doors. SSH, WebSocket and rlogin callers are not decoded: on those
+transports a 0xFF byte is real data and passes through unchanged.
+PETSCII callers are also passed through raw, because 0xFF is a printable
+PETSCII character.
+For remote telnet doors a literal 0xFF is sent on as IAC IAC.
+
+**Leaving a door.** When a door exits normally you go straight back to
+the menu you launched it from; there is no "Game ended / Press Enter"
+pause. Anything typed ahead while the door was closing is discarded so
+it cannot trigger a menu action. A door that fails to start, or a
+remote door dropped for idling, still shows its message and waits for
+Enter; an aborted or idle-aborted local door shows its message and
+returns to the menu. Idle-timeout behavior, however, is **not** the
 same everywhere:
 
 - **DOS doors** (`door_dos`/`door_dosemu`): 60-second idle timeout

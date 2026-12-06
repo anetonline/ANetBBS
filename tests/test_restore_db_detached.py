@@ -50,6 +50,10 @@ class RestoreDbDetached(unittest.TestCase):
         (self.inst / 'data' / 'backups').mkdir(parents=True)
         self.bk = self.inst / 'data' / 'backups' / 'anetbbs-backup-20261125000000'
         self.bk.mkdir()
+        # Every real install's .env carries FLASK_ENV=production (install.sh /
+        # the wizard write it). The helper now resolves the live database the
+        # way anetbbs/config.py does, so the fixture must say which one it is.
+        (self.inst / '.env').write_text('FLASK_ENV=production\n')
         self.calls = t / 'calls.log'
         conf = t / 'anetbbs.install'
         conf.write_text(f'INSTALL_DIR={self.inst}\nSERVICE_USER=svcuser\n')
@@ -60,6 +64,11 @@ class RestoreDbDetached(unittest.TestCase):
         self.assertIn('CONF=/etc/anetbbs.install', src)
         src = src.replace('CONF=/etc/anetbbs.install', f'CONF={conf}')
         src = src.replace('[ "$(stat -c %u "$CONF")" = 0 ] || fail', 'true || fail')
+        # The helper reads running units' cgroups; point it at a per-test tree.
+        self.cgroot = t / 'cgroup'
+        self.cgroot.mkdir()
+        if 'CGROOT=/sys/fs/cgroup/system.slice' in src:
+            src = src.replace('CGROOT=/sys/fs/cgroup/system.slice', f'CGROOT={self.cgroot}')
         self.helper = t / 'run_restore.sh'
         self.helper.write_text(src)
         os.chmod(self.helper, 0o755)
@@ -70,6 +79,17 @@ class RestoreDbDetached(unittest.TestCase):
             'runuser': 'echo "runuser $*" >> "$CALLS"; shift 3; exec "$@"',
             'systemctl': textwrap.dedent('''\
                 echo "systemctl $*" >> "$CALLS"
+                if [ "$1" = show ] && [ -n "${SHOW_DIR:-}" ]; then
+                    # canned `systemctl show UNIT -p PROP --value` output, per property
+                    for a; do case "$a" in -p) take=1 ;; *) [ "${take:-}" = 1 ] && prop=$a; take= ;; esac; done
+                    [ -f "$SHOW_DIR/$prop" ] && cat "$SHOW_DIR/$prop"
+                    exit 0
+                fi
+                if [ "$1" = list-unit-files ]; then
+                    printf '%s\\n' 'anetbbs.service enabled enabled' 'anetbbs-web.service enabled enabled' \\
+                        'anetbbs-mrc-bridge.service enabled enabled'
+                    exit 0
+                fi
                 if [ "$1" = list-units ]; then
                     printf '%s\\n' 'anetbbs.service loaded active running x' \\
                         'anetbbs-web.service loaded active running x' \\
@@ -122,6 +142,7 @@ class RestoreDbDetached(unittest.TestCase):
     def test_restore_detaches_stops_all_swaps_and_restarts(self):
         live = self.inst / 'data' / 'anetbbs.db'
         _make_db(live, ['alice', 'bob', 'sentinel-live-only'], wal=True)
+        live_mode = stat.S_IMODE(os.stat(live).st_mode)
         (self.inst / 'data' / 'anetbbs.db-wal').write_bytes(b'stale wal that must not be replayed')
         _make_db(self.bk / 'anetbbs.db.bak', ['alice', 'bob'])
         r = self.run_helper('db', str(self.bk))
@@ -153,7 +174,10 @@ class RestoreDbDetached(unittest.TestCase):
         pre = [n for n in data if n.startswith('anetbbs.db.pre-restore-')]
         self.assertTrue(any(n.endswith('-wal') for n in pre), data)
         self.assertTrue(any(re.fullmatch(r'anetbbs\.db\.pre-restore-\d{14}', n) for n in pre), data)
-        self.assertEqual(stat.S_IMODE(os.stat(live).st_mode), 0o600)
+        # Owner read/write plus only the group bits the replaced file had,
+        # never world access (a fixed 0600 locked out units that reach the
+        # database through the service group).
+        self.assertEqual(stat.S_IMODE(os.stat(live).st_mode), (live_mode & 0o060) | 0o600)
         # Every file operation went through the service user.
         self.assertTrue(any(c.startswith('runuser -u svcuser -- cp -f --remove-destination') for c in calls))
         self.assertTrue(any(c.startswith('runuser -u svcuser -- mv -f') for c in calls))
@@ -237,7 +261,7 @@ class RestoreDbFailureKeepsOriginal(RestoreDbDetached):
         _make_db(self.bk / 'anetbbs.db.bak', ['y'])
         self.assertEqual(self.run_helper('db', str(self.bk)).returncode, 0)
         status = (self.inst / 'data' / 'backups' / '.last-restore').read_text()
-        self.assertRegex(status, r' ok database restored from anetbbs-backup-20261125000000$')
+        self.assertRegex(status, r' ok database data/anetbbs\.db restored from anetbbs-backup-20261125000000$')
 
 
 class RestoreDbFlashSaysStarted(unittest.TestCase):
