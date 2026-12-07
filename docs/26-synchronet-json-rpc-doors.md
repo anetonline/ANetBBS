@@ -78,9 +78,9 @@ newer versions before installing.
    Add Game**. Set:
    - **Game Type**: `Synchronet JS Game`
    - **Synchronet Script Path**: the full path to the door's entry
-     `.js` file (e.g. `/home/stingray/anetbbs/anetbbs/games/sbbs_doors/lemons/lemons.js`)
+     `.js` file (e.g. `/opt/anetbbs/anetbbs/games/sbbs_doors/lemons/lemons.js`)
    - **Synchronet Exec Dir**: the door's own directory (e.g.
-     `/home/stingray/anetbbs/anetbbs/games/sbbs_doors/lemons/`)
+     `/opt/anetbbs/anetbbs/games/sbbs_doors/lemons/`)
 4. Save, then launch it from the Games menu to confirm it works.
 
 ## Hosting your own JSON-RPC service

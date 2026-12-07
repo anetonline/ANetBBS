@@ -72,15 +72,24 @@ class NodeSpySkipsStringsTests(unittest.TestCase):
                 self.assertEqual(_feed(spy, 'a' + opener + '~~' + abort + 'shown'), 'ashown')
                 self.assertEqual(spy._spy_state, BBSSession._SPY_TEXT)
 
-    def test_c1_openers_and_c1_st(self):
+    def test_c1_bytes_are_text_not_string_openers(self):
+        # 0x90/0x98/0x9D-0x9F are PETSCII colour/cursor codes and CP437
+        # letters here, never 8-bit string openers; they must not blank
+        # the mirror (audit after v1.1.95).
         for opener in '\x90\x98\x9e\x9f\x9d':
             spy = _spy()
-            self.assertEqual(spy._spy_visible('a' + opener + 'payload\x9cb'), 'ab', repr(opener))
+            self.assertEqual(spy._spy_visible('a' + opener + 'payload'), 'a' + opener + 'payload')
+            self.assertEqual(spy._spy_state, BBSSession._SPY_TEXT)
+
+    def test_petscii_menu_lines_stay_visible(self):
+        spy = _spy()
+        lines = ['  \x9eM\x05. Message Boards\r\n', '  \x9fF\x05. Files\r\n', 'Command: ']
+        self.assertEqual(_feed(spy, *lines), ''.join(lines))
 
     def test_osc_ends_at_bel(self):
         spy = _spy()
         self.assertEqual(spy._spy_visible('a\x1b]0;title\x07b'), 'ab')
-        self.assertEqual(spy._spy_visible('\x9d2;title\x07c'), 'c')
+        self.assertEqual(spy._spy_visible('\x1b]2;title\x07c'), 'c')
 
     def test_bel_does_not_end_dcs(self):
         spy = _spy()
@@ -103,7 +112,7 @@ class NodeSpySkipsStringsTests(unittest.TestCase):
     def test_several_strings_and_text_in_one_write(self):
         spy = _spy()
         text = ('\x1b[Hone\x1bPq~~\x1b\\two\x1b_apc\x1b\\three'
-                '\x1b]0;t\x07four\x9fapc\x9cfive')
+                '\x1b]0;t\x07four\x1b^pm\x1b\\five')
         self.assertEqual(spy._spy_visible(text), '\x1b[Honetwothreefourfive')
 
     def test_state_stays_constant_on_a_large_string(self):

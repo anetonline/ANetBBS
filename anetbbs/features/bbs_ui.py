@@ -18,7 +18,7 @@ import asyncio
 import os
 import logging
 import re
-from contextlib import contextmanager
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from ..core.tz import fmt_eastern
 
@@ -176,6 +176,28 @@ def _app():
 # ---------------------------------------------------------------------------
 # Top-level BBS menu
 # ---------------------------------------------------------------------------
+
+
+def _download_name(name):
+    """Name the snapshot so the caller receives the file under its real
+    name. Only fall back to the sanitized form when the name is unsafe
+    as a single path component (sanitizing always turned spaces into
+    underscores, for example)."""
+    from werkzeug.utils import secure_filename
+    name = name or ''
+    if (name and name == os.path.basename(name) and not name.startswith('.')
+            and all(ord(c) >= 32 and c != '\x7f' for c in name)
+            and '/' not in name and '\\' not in name
+            and len(name.encode('utf-8', 'surrogatepass')) <= 255):
+        return name
+    return secure_filename(name) or 'download'
+
+
+def _remove_download_snapshot(private, directory):
+    if private is not None and os.path.lexists(private):
+        os.unlink(private)
+    if directory is not None and os.path.isdir(directory):
+        os.rmdir(directory)
 
 class BBSMenuUI:
     """Reusable menu helpers attached to a BBSSession."""
@@ -2656,6 +2678,31 @@ class BBSMenuUI:
         while True:
             _w = ui_width(self.session)
             _name_w = max(24, _w - 44)
+            prescanned = None
+            if area_filter == 'area' and storage_path:
+                # The disk scan takes the area's publication lock and may
+                # extract archive descriptions: run it in a worker thread.
+                def _scan():
+                    from anetbbs.web.file_areas import _scan_area
+                    with app.app_context():
+                        if not os.path.isdir(storage_path):
+                            return None
+                        scan_actor = db.session.get(User, self.session.user.get('id'),
+                                                    populate_existing=True)
+                        scan_area = db.session.get(FileArea, area_id)
+                        if scan_actor is None or scan_area is None:
+                            return None
+                        return _scan_area(scan_area, user=scan_actor)
+                try:
+                    prescanned = await asyncio.to_thread(_scan)
+                except Exception as error:
+                    from .file_ingest import UploadError
+                    if not isinstance(error, UploadError):
+                        raise
+                    await self.session.write(
+                        f"\r\n{FG['red']}{_strip_untrusted(error.message)}{RESET}\r\n")
+                    await self.session.read_line('Press Enter...')
+                    return
             with app.app_context():
                 f_list = []
                 actor = db.session.get(User, self.session.user.get('id'), populate_existing=True)
@@ -2670,12 +2717,11 @@ class BBSMenuUI:
                                 is_sysop_only=current_area.is_sysop_only, bypass_admin=True)):
                         return
 
-                if area_filter == 'area' and storage_path and os.path.isdir(storage_path):
+                if area_filter == 'area' and storage_path and prescanned is not None:
                     # Primary path: read files from disk (matches web view)
-                    from anetbbs.web.file_areas import _scan_area as _disk_scan
                     area_obj = FileArea.query.get(area_id)
                     if area_obj:
-                        disk_files = _disk_scan(area_obj, user=actor)
+                        disk_files = prescanned
                         for df in disk_files:
                             full_desc = (df.get('description') or '').strip()
                             f_list.append({
@@ -2947,8 +2993,19 @@ class BBSMenuUI:
 
         await self.session.read_line(f"\r\n{FG['cyan']}Press Enter...{RESET}")
 
-    @contextmanager
-    def _file_download_snapshot(self, file):
+    @asynccontextmanager
+    async def _file_download_snapshot(self, file):
+        """Async wrapper: the snapshot (locks, checks, link/copy) runs in a
+        worker thread so a large file or a held area lock never stalls
+        every other session on this process's event loop."""
+        private, directory, size = await asyncio.to_thread(
+            self._prepare_download_snapshot, file)
+        try:
+            yield private, size
+        finally:
+            await asyncio.to_thread(_remove_download_snapshot, private, directory)
+
+    def _prepare_download_snapshot(self, file):
         """Open a coherent private snapshot before an asynchronous transfer.
 
         A synchronous publication lock must not survive an ``await`` in
@@ -2959,7 +3016,6 @@ class BBSMenuUI:
         """
         import shutil
         import tempfile
-        from werkzeug.utils import secure_filename
         from ..models import db, FileArea, FileUpload, TicFile, User
         from .access_control import evaluate_access
         from .file_ingest import (_publication_lock, _private_directory,
@@ -3006,14 +3062,17 @@ class BBSMenuUI:
                     if not ok:
                         raise UploadError(message, 'files.intake.quota', 429)
                     directory = tempfile.mkdtemp(prefix='.download-', dir=_private_directory())
-                    private = os.path.join(directory, secure_filename(file.get('name') or '') or 'download')
-                    shutil.copyfile(source, private)
-            yield private, size
-        finally:
-            if private is not None and os.path.exists(private):
-                os.unlink(private)
-            if directory is not None and os.path.isdir(directory):
-                os.rmdir(directory)
+                    private = os.path.join(directory, _download_name(file.get('name')))
+                    try:
+                        # A hard link is a coherent snapshot of the same
+                        # inode with no copy and no extra disk use.
+                        os.link(source, private)
+                    except OSError:
+                            shutil.copyfile(source, private)
+            return private, directory, size
+        except BaseException:
+            _remove_download_snapshot(private, directory)
+            raise
 
     async def _batch_download(self, files, web_base, protos):
         """Prompt for protocol once, then sequentially send multiple files."""
@@ -3080,7 +3139,7 @@ class BBSMenuUI:
                 f"Begin your terminal's {FG['wht']}receive{RESET} now.\r\n\r\n")
             await asyncio.sleep(1)
             try:
-                with self._file_download_snapshot(f) as (snapshot, size):
+                async with self._file_download_snapshot(f) as (snapshot, size):
                     ok = await send_file(self.session, snapshot, protocol)
             except Exception as exc:
                 logger.exception('batch send_file failed for %s: %s', fpath, exc)
@@ -3222,7 +3281,7 @@ class BBSMenuUI:
         await asyncio.sleep(1)
 
         try:
-            with self._file_download_snapshot(f) as (snapshot, quota_size):
+            async with self._file_download_snapshot(f) as (snapshot, quota_size):
                 ok = await send_file(self.session, snapshot, protocol)
         except Exception as exc:
             logger.exception('send_file failed for %s: %s', fpath, exc)
@@ -3327,11 +3386,16 @@ class BBSMenuUI:
                     if os.path.islink(temp_path):
                         raise UploadError('Invalid upload file.',
                                           key='files.area.invalid_filename', status=400)
-                    with open(temp_path, 'rb') as source, app.app_context():
-                        result = submit_upload(
-                            FileStorage(stream=source, filename=name),
-                            self.session.user, selected_area(),
-                            description=description, password=password)
+                    def ingest(temp_path=temp_path, name=name):
+                        # Scan (clamscan can take tens of seconds), copy and
+                        # fsync in a worker thread, never on the event loop
+                        # every other session on this process shares.
+                        with open(temp_path, 'rb') as source, app.app_context():
+                            return submit_upload(
+                                FileStorage(stream=source, filename=name),
+                                self.session.user, selected_area(),
+                                description=description, password=password)
+                    result = await asyncio.to_thread(ingest)
                     if result.pending:
                         await self.session.write(
                             f'\r\n{name} uploaded -- pending sysop approval.\r\n')
@@ -6773,7 +6837,9 @@ async def _sysop_file_queue(self):
     from .file_ingest import UploadError, approve_entry, reject_entry
     from .ansi_ui import FG, RESET
 
-    if _app().config.get('FILE_QUEUE_MIGRATION_FAILED', False):
+    from .file_queue_schema import queue_schema_ready
+    if (_app().config.get('FILE_QUEUE_MIGRATION_FAILED', False)
+            or not await asyncio.to_thread(queue_schema_ready, _app())):
         message = _app().config.get('FILE_QUEUE_MIGRATION_WARNING') or (
             'File uploads are disabled: file queue upgrade needs administrator attention.')
         await self.session.write(f"\r\n{FG['red']}{_strip_untrusted(message)}{RESET}\r\n")
@@ -6800,12 +6866,17 @@ async def _sysop_file_queue(self):
         return f"{FG['cyan']}A{RESET}=approve  {FG['cyan']}X{RESET}=reject  {FG['cyan']}Q{RESET}=back"
 
     async def _approve(ui, row):
-        try:
+        def approve():
+            # Approval re-scans and copies the file: keep it off the loop.
             with _app().app_context():
                 entry = db.session.get(FileQueueEntry, row[0])
                 if entry is None:
-                    return
+                    return False
                 approve_entry(entry, ui.session.user)
+                return True
+        try:
+            if not await asyncio.to_thread(approve):
+                return
         except UploadError as error:
             message = error.message
             await ui.session.write(f"\r\n{FG['red']}{_strip_untrusted(message)}{RESET}\r\n")
@@ -6815,12 +6886,16 @@ async def _sysop_file_queue(self):
 
     async def _reject(ui, row):
         reason = (await ui.session.read_line('\r\nReject reason: ') or '').strip()
-        try:
+        def reject():
             with _app().app_context():
                 entry = db.session.get(FileQueueEntry, row[0])
                 if entry is None:
-                    return
+                    return False
                 reject_entry(entry, ui.session.user, reason=reason)
+                return True
+        try:
+            if not await asyncio.to_thread(reject):
+                return
         except UploadError as error:
             message = error.message
             await ui.session.write(f"\r\n{FG['red']}{_strip_untrusted(message)}{RESET}\r\n")

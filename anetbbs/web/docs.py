@@ -120,7 +120,6 @@ DOC_CATEGORIES = [
     ('Getting Started', 'bi-rocket-takeoff', [
         '00-overview', '01-installing', 'INSTALL', '01b-no-root-install',
         'INSTALL-PI', 'INSTALL-WINDOWS', '22-containers',
-        'preinstall-tutorial',
     ]),
     ('Daily Operations', 'bi-gear', [
         '02-sysop-daily-ops', '03-menus',
@@ -155,7 +154,7 @@ DOC_CATEGORIES = [
         '18-wiki', '29-watch-live', '30-postcards',
     ]),
     ('Development', 'bi-code-slash', [
-        '17-development', 'DEVELOPMENT-WORKFLOW',
+        '17-development',
     ]),
     ('Reference', 'bi-book', [
         'CHANGELOG', 'CHANGELOG-beta', 'PORTS', 'SECURITY',

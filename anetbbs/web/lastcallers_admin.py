@@ -12,7 +12,7 @@ from flask import (Blueprint, current_app, flash, redirect,
                    render_template, request, url_for)
 from flask_login import login_required
 
-from ..models import db, CallerLog, EchomailNetwork, ScheduledEvent
+from ..models import db, CallerLog, EchomailNetwork, ScheduledEvent, User
 from .admin import _write_env_keys
 
 lastcallers_admin_bp = Blueprint('lastcallers_admin', __name__, url_prefix='/admin/lastcallers')
@@ -42,6 +42,9 @@ def index():
                            interbbs_network_id=current_app.config.get('LASTCALLERS_INTERBBS_NETWORK_ID'),
                            hide_sysop=current_app.config.get('LASTCALLERS_HIDE_SYSOP', False),
                            display_count=current_app.config.get('LASTCALLERS_DISPLAY_COUNT', 20),
+                           hidden_accounts=User.query.filter(
+                               User.hide_from_last_callers.is_(True)
+                           ).order_by(User.username).all(),
                            # BinkP only -- see wall_admin.py's identical
                            # filter for why (QWK areas are numeric
                            # conferences, not symbolic tags).

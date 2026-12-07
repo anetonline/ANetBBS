@@ -42,6 +42,16 @@
                 </div>
                 <div class="form-text mt-1 mb-3">Keeps a frequently-logged-in sysop from flooding the user-facing Last Callers list (terminal screen, terminal inline block, and the web one-liners page) — this admin list below always shows everything regardless of this setting. Also keeps sysop logins from being relayed to InterBBS Last Callers above, so testing heavily on your own account doesn't flood every other BBS on the network with your logins too.</div>
 
+                <div class="mb-3">
+                    <span class="small">Accounts hidden from Last Callers:</span>
+                    {% if hidden_accounts %}
+                        {% for u in hidden_accounts %}<a class="badge text-bg-secondary text-decoration-none me-1" href="{{ url_for('admin.manage_user', user_id=u.id) }}">{{ u.username }}</a>{% endfor %}
+                    {% else %}
+                        <span class="small text-muted">none</span>
+                    {% endif %}
+                    <div class="form-text">For bots and service accounts. Set per account with <em>Hide from Last Callers</em> on the user's Manage page (Admin &rarr; Users &rarr; Manage). Their logins never appear in any Last Callers list or widget and are never relayed to InterBBS Last Callers or fsxNet IBLC, but they still appear in this admin list and in the caller log.</div>
+                </div>
+
                 <div class="d-flex align-items-center gap-2 mb-1">
                     <label for="display_count" class="form-label mb-0">Rows to show:</label>
                     <select class="form-select form-select-sm w-auto" name="display_count" id="display_count">

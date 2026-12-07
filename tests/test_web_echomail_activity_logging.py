@@ -177,7 +177,28 @@ class WebEchomailActivityLoggingTests(unittest.TestCase):
             parent = EchomailMessage.query.get(self.seed_msg_id)
             self.assertIsNotNone(reply)
             self.assertEqual(reply.reply_id, parent.msg_id)
-            self.assertRegex(reply.msg_id, r'^1:1/1 [0-9a-f]{16}$')
+            self.assertRegex(reply.msg_id, r'^1:1/1 [0-9a-f]{8}$')
+
+    def test_reply_to_received_message_without_msgid_invents_nothing(self):
+        # Audit after v1.1.95 (FTS-0009): no REPLY kludge when the
+        # original has no MSGID, and the received row is left unchanged.
+        from anetbbs.models import db, EchomailMessage
+        with self.app.app_context():
+            seed = db.session.get(EchomailMessage, self.seed_msg_id)
+            remote = EchomailMessage(area_id=seed.area_id, network_id=seed.network_id,
+                                     msg_id=None, from_name='Remote', to_name='All',
+                                     subject='No MSGID here', body='x', direction='inbound')
+            db.session.add(remote)
+            db.session.commit()
+            remote_id = remote.id
+        self._client().post(f'/echomail/{self.area_id}/reply/{remote_id}', data={
+            'area_id': str(self.area_id), 'to_name': 'Remote',
+            'subject': 'Re: No MSGID here', 'body': 'hello'}, follow_redirects=True)
+        with self.app.app_context():
+            reply = EchomailMessage.query.filter_by(subject='Re: No MSGID here').first()
+            self.assertIsNotNone(reply)
+            self.assertIsNone(reply.reply_id)
+            self.assertIsNone(db.session.get(EchomailMessage, remote_id).msg_id)
 
     def test_compose_uses_the_selected_area_network(self):
         from anetbbs.models import db, EchoArea, EchomailNetwork, EchomailMessage
@@ -213,7 +234,7 @@ class WebEchomailActivityLoggingTests(unittest.TestCase):
             self.assertIsNotNone(msg)
             self.assertEqual(msg.area_id, target_area_id)
             self.assertEqual(msg.network_id, target_network_id)
-            self.assertRegex(msg.msg_id, r'^2:222/9 [0-9a-f]{16}$')
+            self.assertRegex(msg.msg_id, r'^2:222/9 [0-9a-f]{8}$')
 
     def test_delete_message_logs_echomail_delete(self):
         from anetbbs.models import db, EchomailMessage, UserActivity

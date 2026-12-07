@@ -29,6 +29,7 @@ via read_line()/int(), and message bodies use a simple line-by-line
 composer (a lone "/send" or "/abort" line to finish) since neither of
 those cursor-addressed editors has any PETSCII-aware rendering to reuse.
 """
+import asyncio
 import re
 import textwrap
 from datetime import datetime, timedelta
@@ -1116,13 +1117,15 @@ async def _files_browse(session, area_id, area_name):
     -- More -- along the way exited the whole area instead of just
     skipping the descriptions ("there are numbers, but there is no way
     to download"). Extended/full description is now opt-in via E."""
-    while True:
+    def _list_rows():
+        # Runs in a worker thread: the disk scan takes the area's
+        # publication lock and may extract archive descriptions.
         with _app_ctx():
             import os
             from ..models import FileArea, FileUpload
             area = FileArea.query.get(area_id)
             if area is None:
-                return
+                return None
             rows = []
             if area.storage_path:
                 from ..web.file_areas import _scan_area
@@ -1136,6 +1139,20 @@ async def _files_browse(session, area_id, area_name):
                 for u in uploads:
                     rows.append((u.original_filename or u.filename, u.file_size,
                                u.description or '', u.file_path or ''))
+            return rows
+
+    while True:
+        try:
+            rows = await asyncio.to_thread(_list_rows)
+        except Exception as error:
+            from .file_ingest import UploadError
+            if not isinstance(error, UploadError):
+                raise
+            await _write_wrapped(session, error.message)
+            await session.read_line('\r\nPress ENTER...')
+            return
+        if rows is None:
+            return
 
         title = f'Files: {area_name}'[:_width(session)]
         if not rows:
@@ -1243,7 +1260,7 @@ async def _files_download(session, row):
                     'area_id_for_web': area_id}
         adapter = object.__new__(BBSMenuUI)
         adapter.session = session
-        with adapter._file_download_snapshot(file) as (snapshot, quota_size):
+        async with adapter._file_download_snapshot(file) as (snapshot, quota_size):
             ok = await send_file(session, snapshot, 'xmodem')
     except Exception:
         ok = False

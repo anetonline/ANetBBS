@@ -63,6 +63,12 @@ def _try_delete_user(user):
         return False
 
 
+# Columns that record which sysop *acted* on someone else's row. Purging
+# that sysop must keep the row (it belongs to another user) and only
+# clear the reference; deleting it erased other users' review history.
+_NULLIFY_USER_REFS = {('file_queue', 'reviewed_by_id')}
+
+
 def _user_fk_columns(conn):
     """Find every schema column with an FK to users.id, except the
     message-party columns that deletion unlinks instead of deleting
@@ -92,6 +98,8 @@ def _user_related_row_counts(user_id):
     metadata = sa.MetaData()
     rows = []
     for table_name, column_name in refs:
+        if (table_name, column_name) in _NULLIFY_USER_REFS:
+            continue  # only the reference is cleared, nothing is deleted
         table = sa.Table(table_name, metadata, autoload_with=conn)
         count = conn.execute(
             sa.select(sa.func.count()).select_from(table).where(
@@ -116,6 +124,10 @@ def _purge_user_and_related_rows(user_id):
         _detach_messages(user_id)
         for table_name, column_name in refs:
             table = sa.Table(table_name, metadata, autoload_with=conn)
+            if (table_name, column_name) in _NULLIFY_USER_REFS:
+                conn.execute(sa.update(table).where(
+                    table.c[column_name] == user_id).values({column_name: None}))
+                continue
             result = conn.execute(sa.delete(table).where(
                 table.c[column_name] == user_id))
             deleted += max(0, result.rowcount or 0)
@@ -211,7 +223,8 @@ def dashboard():
         db.session.rollback()
     try:
         from ..models import CallerLog
-        recent_callers = (CallerLog.query
+        from ..features.lastcallers import exclude_hidden_accounts
+        recent_callers = (exclude_hidden_accounts(CallerLog.query)
                           .order_by(CallerLog.started_at.desc())
                           .limit(5).all())
     except Exception:
@@ -596,6 +609,8 @@ def edit_user(user_id):
             return render_template('admin/user_form.html', form=form, title='Edit User', user=user)
 
         user.username = form.username.data
+        if (form.email.data or '').lower() != (user.email or '').lower():
+            user.cancel_emailed_links()
         user.email = form.email.data
         # Real gap found in a security/performance audit: unlike
         # delete_user()/toggle_ban() below, this route had no self-
@@ -2725,7 +2740,10 @@ def manage_user(user_id):
     if request.method == 'POST':
         action = request.form.get('action')
         if action == 'save':
-            user.email = (request.form.get('email') or user.email)[:120]
+            new_email = (request.form.get('email') or user.email)[:120]
+            if new_email.lower() != (user.email or '').lower():
+                user.cancel_emailed_links()
+            user.email = new_email
             user.display_name = (request.form.get('display_name') or '')[:100] or None
             try:
                 _raw_al = request.form.get('access_level')
@@ -2755,6 +2773,13 @@ def manage_user(user_id):
                 user.is_active = _new_is_active
                 user.is_locked = _new_is_locked
             user.is_verified = bool(request.form.get('is_verified'))
+            _new_hide_lc = bool(request.form.get('hide_from_last_callers'))
+            if _new_hide_lc != bool(user.hide_from_last_callers):
+                user.hide_from_last_callers = _new_hide_lc
+                current_app.logger.info(
+                    'Admin %s %s Last Callers hiding for user %s',
+                    current_user.username,
+                    'enabled' if _new_hide_lc else 'disabled', user.username)
             # Time budget upsert
             try:
                 tlim = int(request.form.get('time_limit_min') or 0)
@@ -4247,15 +4272,22 @@ def password_resets():
                        PasswordResetToken.expires_at > now)
                .order_by(PasswordResetToken.created_at.desc())
                .all())
-    # Build full reset URLs here so the template doesn't need url_for tricks.
-    from flask import request as _req
-    base = _req.host_url.rstrip('/')
+    # Only links that would still work (a password change since issue
+    # voids them), built from the configured public origin, the same
+    # as the emailed link, never from the request's Host header.
+    from .auth import _password_recovery_origin
+    try:
+        base = _password_recovery_origin()
+    except ValueError as exc:
+        base = None
+        flash(f'Reset links cannot be shown: {exc}', 'warning')
     tokens_with_url = [
         {
             'token': rt,
-            'reset_url': f"{base}/auth/reset/{rt.token}",
+            'reset_url': (base + url_for('auth.reset_password', token=rt.token))
+                         if base else '',
         }
-        for rt in pending
+        for rt in pending if rt.is_valid
     ]
     return render_template('admin/password_resets.html',
                            tokens=tokens_with_url, now=now)

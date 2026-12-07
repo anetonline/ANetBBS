@@ -546,7 +546,9 @@ class AnetbbsFTPHandler(FTPHandler):
                     file_path=file,
                     file_size=size,
                     description='Uploaded via FTP',
-                    is_public=not area.is_sysop_only,
+                    # is_public now means "published, not withdrawn";
+                    # sysop-only visibility comes from the area itself.
+                    is_public=True,
                     file_area_id=area.id,
                 )
                 db.session.add(up)
@@ -624,12 +626,17 @@ class AnetbbsFTPHandler(FTPHandler):
         user = self._session_user()
         return bool(user is not None and user.is_admin)
 
+    def _queue_schema_ready(self):
+        from ..features.file_queue_schema import queue_schema_ready
+        return queue_schema_ready(self.app)
+
     def _file_library_ready(self):
         # A failed queue upgrade disables human file intake without disabling
         # the board or the separate QWK packet protocol. Normal FTP permissions
         # and optional scanning otherwise retain their existing behavior.
         if (self._qwk_node_id is None and self.app is not None
-                and self.app.config.get('FILE_QUEUE_MIGRATION_FAILED', False)):
+                and self.app.config.get('FILE_QUEUE_MIGRATION_FAILED', False)
+                and not self._queue_schema_ready()):
             self.respond('550 File uploads are disabled: file queue upgrade needs administrator attention.')
             return False
         return True

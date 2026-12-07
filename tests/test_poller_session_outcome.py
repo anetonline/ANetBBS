@@ -301,10 +301,10 @@ def test_pending_reads_fresh_delivery_state_not_cached_objects(app, node_poll, n
 @pytest.mark.parametrize('direct_default', [False, True])
 def test_pending_excludes_netmail_reserved_for_other_routes(app, direct_default):
     network, _, node = peer()
+    # Default Direct no longer reserves unmarked netmail for a direct
+    # route (owner decision after v1.1.95); only hold/crash messages are.
     network.default_direct = direct_default
     flags = ({'is_hold': True}, {'is_crash': True})
-    if direct_default:
-        flags += ({},)
     for flavor in flags:
         db.session.add(NetmailMessage(network_id=network.id, direction='outbound',
             status='queued', from_name='Lab', to_name='Lab Peer', subject='Other route',
@@ -315,6 +315,18 @@ def test_pending_excludes_netmail_reserved_for_other_routes(app, direct_default)
     assert client.call_args.args[1] == []
     assert log.messages_pending == 0
     assert NetmailMessage.query.filter_by(status='queued').count() == len(flags)
+
+
+def test_default_direct_offers_unmarked_netmail_to_hub(app):
+    network, _, node = peer()
+    network.default_direct = True
+    db.session.add(NetmailMessage(network_id=network.id, direction='outbound',
+        status='queued', from_name='Lab', to_name='Lab Peer', subject='Via hub',
+        body='synthetic', from_address='65000:72/1', to_address='65000:72/2'))
+    db.session.commit()
+    with client_result(node, dict(sent=1, received=[], session_completed=True)) as client:
+        run(app, network, node)
+    assert len(client.call_args.args[1]) == 1
 
 
 def test_qwk_and_old_logs_do_not_invent_protocol_or_queue_history(app):

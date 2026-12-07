@@ -239,6 +239,13 @@ async def _run_door_game(session, params: dict) -> None:
     from .bbs_ui import _app
     from ..models import Game
     from ..games.door_runner import play_door_game_telnet
+    from .menu_engine import _get_flags
+
+    # Same "games suspended" gate as menu_engine._act_door(); a logon
+    # module skips quietly rather than showing the suspension notice.
+    flags = _get_flags(session)
+    if flags and flags.no_games:
+        return
 
     user = session.user or {}
     with _app().app_context():

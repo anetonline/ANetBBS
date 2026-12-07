@@ -1724,9 +1724,12 @@ class BBSSession:
      _SPY_STR_ESC, _SPY_OSC_ESC) = range(6)
     _SPY_ESC_OPENERS = {'P': _SPY_STR, 'X': _SPY_STR, '^': _SPY_STR,
                         '_': _SPY_STR, ']': _SPY_OSC}
-    _SPY_C1_OPENERS = {'\x90': _SPY_STR, '\x98': _SPY_STR, '\x9e': _SPY_STR,
-                       '\x9f': _SPY_STR, '\x9d': _SPY_OSC}
-    _SPY_TEXT_STOP = re.compile('[\x1b\x90\x98\x9d\x9e\x9f]')
+    # Only 7-bit ESC openers start a string. The 8-bit C1 forms (0x90,
+    # 0x98, 0x9D-0x9F) are never emitted as terminal strings here, but
+    # those same values are PETSCII colour/cursor codes and CP437 letters
+    # (decoded as latin-1); treating them as openers blanked the whole
+    # NodeSpy mirror for PETSCII callers.
+    _SPY_TEXT_STOP = re.compile('\x1b')
     _SPY_STR_STOP = re.compile('[\x18\x1a\x1b\x9c]')
     _SPY_OSC_STOP = re.compile('[\x07\x18\x1a\x1b\x9c]')
 
@@ -1752,8 +1755,7 @@ class BBSSession:
                     break
                 out.append(text[pos:m.start()])
                 pos = m.end()
-                ch = m.group()
-                state = self._SPY_ESC if ch == '\x1b' else self._SPY_C1_OPENERS[ch]
+                state = self._SPY_ESC
             elif state == self._SPY_ESC:
                 opened = self._SPY_ESC_OPENERS.get(text[pos])
                 if opened is None:

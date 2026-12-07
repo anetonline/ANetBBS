@@ -416,9 +416,14 @@ def _visible_listing_files(area, files):
     latest = (db.session.query(db.func.max(FileUpload.id).label('id'))
               .filter(FileUpload.file_area_id == area.id)
               .group_by(FileUpload.filename).subquery())
-    hidden = {name for name, in db.session.query(FileUpload.filename)
+    # A non-public latest row means "withdrawn" only when its binary was
+    # moved out of the area (into private storage). Older FTP uploads to
+    # sysop-only areas were recorded with is_public=False while the file
+    # stayed in place; those must stay listed. String compare only.
+    hidden = {name for name, path in db.session.query(FileUpload.filename, FileUpload.file_path)
               .join(latest, FileUpload.id == latest.c.id)
-              .filter(FileUpload.is_public.is_not(True)).all()}
+              .filter(FileUpload.is_public.is_not(True)).all()
+              if not path or os.path.dirname(os.path.abspath(path)) != root}
     return [row for row in files if row['name'] not in hidden
             and not row['name'].startswith('.')
             and os.path.basename(row['name']) == row['name']]
@@ -473,10 +478,16 @@ def _scan_area(area, publish=None, strict=False, deferred_errors=None, user=None
             return []
         if user is not None and not _area_reader_allowed(area, user):
             return []
-        return _scan_area_unlocked(area, publish, strict, deferred_errors)
+        pending = []
+        out = _scan_area_unlocked(area, publish, strict, deferred_errors, extract_later=pending)
+    # Archive description extraction (up to 64 MB per file) runs after the
+    # publication lock is released so uploads/downloads don't wait on it.
+    _extract_missing_descriptions(area, pending, deferred_errors)
+    return out
 
 
-def _scan_area_unlocked(area, publish=None, strict=False, deferred_errors=None):
+def _scan_area_unlocked(area, publish=None, strict=False, deferred_errors=None,
+                        extract_later=None):
     """Scan once per refresh, publishing metadata before archive extraction.
 
     Existing TIC and manual description caches keep their precedence. A
@@ -487,7 +498,6 @@ def _scan_area_unlocked(area, publish=None, strict=False, deferred_errors=None):
     tic_descs = {t.filename: t.description or '' for t in
                  TicFile.query.filter_by(file_area_id=area.id, status='filed').all()}
     cache = _read_json_sidecar(_desc_cache_path(area))
-    updates = {}
     out = []
     missing = []
     try:
@@ -526,6 +536,15 @@ def _scan_area_unlocked(area, publish=None, strict=False, deferred_errors=None):
     out.sort(key=lambda row: row['name'])
     if publish:
         publish(out)
+    if extract_later is not None:
+        extract_later.extend(missing)
+        return out
+    _extract_missing_descriptions(area, missing, deferred_errors)
+    return out
+
+
+def _extract_missing_descriptions(area, missing, deferred_errors=None):
+    updates = {}
     for row, full, st in missing:
         # Avoid probing multi-GB disk images for archive descriptions.
         # Manual/TIC descriptions still work regardless of file size.
@@ -550,7 +569,6 @@ def _scan_area_unlocked(area, publish=None, strict=False, deferred_errors=None):
             cache.update(updates)
             return cache
         _update_json_sidecar(_desc_cache_path(area), mutate)
-    return out
 
 
 @file_areas_bp.route('/')
@@ -847,58 +865,6 @@ def upload(area_id):
 
 
 # ---------------------------------------------------------------------------
-# Upload staging (audit H-3). An upload is written to a private, hidden
-# temp file in the area directory, scanned there, and only then published
-# under its real name -- without ever replacing an existing file unless an
-# admin is uploading. Rejected uploads only ever delete the temp file.
-# ---------------------------------------------------------------------------
-
-def _stage_upload(upload, storage_path, safe_name):
-    import secrets as _secrets
-    # Keeps the real name as the suffix: the archive/virus checks pick
-    # their method from the extension.
-    tmp = os.path.join(storage_path, f'.upload-{_secrets.token_hex(8)}-{safe_name}')
-    upload.save(tmp)
-    return tmp
-
-
-def _discard_staged(tmp):
-    try:
-        os.remove(tmp)
-    except OSError:
-        pass
-
-
-def _publish_staged(tmp, storage_path, safe_name, allow_replace):
-    """Move a staged upload into place. Returns the final path, or None
-    when a file with that name already exists (and replacing isn't
-    allowed). Never follows or overwrites an existing name otherwise."""
-    import shutil
-    dest = os.path.join(storage_path, safe_name)
-    if allow_replace:
-        if os.path.islink(dest):
-            _discard_staged(tmp)
-            return None
-        os.replace(tmp, dest)
-        return dest
-    try:
-        os.link(tmp, dest)
-    except FileExistsError:
-        _discard_staged(tmp)
-        return None
-    except OSError:
-        # Filesystem without hard links: exclusive create + copy.
-        try:
-            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-        except FileExistsError:
-            _discard_staged(tmp)
-            return None
-        with os.fdopen(fd, 'wb') as out, open(tmp, 'rb') as src:
-            shutil.copyfileobj(src, out)
-    _discard_staged(tmp)
-    return dest
-
-# ---------------------------------------------------------------------------
 # Shared file links (peer-to-peer / anonymous-access shares)
 # ---------------------------------------------------------------------------
 
@@ -1103,6 +1069,11 @@ def manage_delete(area_id):
             record = FileUpload.query.filter_by(file_path=full, is_public=True).populate_existing().first()
             if record is None:
                 os.remove(full)
+                # Legacy rows (e.g. sysop-only FTP uploads recorded as not
+                # public) that still point at the removed file.
+                FileUpload.query.filter_by(file_path=full).filter(
+                    FileUpload.is_public.is_not(True)).delete(synchronize_session=False)
+                db.session.commit()
         if record is not None:
             # This acquires its own barrier and rechecks the publication.
             withdraw_upload(record, current_user)

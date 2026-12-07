@@ -434,6 +434,7 @@ def edit():
         current_user.display_name = form.display_name.data or None
         current_user.email = form.email.data
         if email_changing:
+            current_user.cancel_emailed_links()
             _notify_email_change(old_email, form.email.data, current_user.username)
         current_user.bio = form.bio.data or None
         current_user.location = form.location.data or None

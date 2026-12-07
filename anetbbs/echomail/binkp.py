@@ -962,7 +962,8 @@ class BinkPClient:
                  transcript: list = None, packet_password: str = '',
                  default_crash: bool = False, default_hold: bool = False,
                  default_direct: bool = False, compress_outbound: bool = False,
-                 freq_requests: list = None, require_remote_address: bool = False):
+                 freq_requests: list = None, require_remote_address: bool = False,
+                 insecure_session: bool = False, require_cram: bool = False):
         self.host = host
         self.port = port
         self.our_address = our_address
@@ -973,6 +974,13 @@ class BinkPClient:
         # Anonymous direct mail has no link password to compensate for
         # stale DNS pointing at a different FTN system.
         self.require_remote_address = require_remote_address
+        # A session with no shared password (anonymous direct netmail to
+        # a nodelisted or origin-IP peer). Same policy as the listener's
+        # non-secure sessions (binkp_server.py, Audit M-4): accept mail
+        # packets only -- no FREQ, no TIC or other files, no TIC scan.
+        self.insecure_session = insecure_session
+        # Network setting: never fall back to a plain-text password.
+        self.require_cram = require_cram
         self.acknowledged_messages = 0
         # FTS-0001 packet-HEADER password + per-network netmail flavor
         # defaults -- distinct from `password` above, which is the BinkP
@@ -1032,6 +1040,7 @@ class BinkPClient:
         self._session_protocol_error = False
         self._inbound_state = None
         self._consecutive_peer_eobs = 0
+        self._offered_files = 0
 
     def _log_transcript(self, line: str):
         ts = datetime.utcnow().strftime('%H:%M:%S.%f')[:-3]
@@ -1072,6 +1081,7 @@ class BinkPClient:
         self._session_protocol_error = False
         self._inbound_state = None
         self._consecutive_peer_eobs = 0
+        self._offered_files = 0
         # Persistent inbound path — the prior /tmp default was tmpfs on
         # most distros so anything stashed vanished on restart. Computed
         # once here since _wait_got()/_send_messages() may now also need
@@ -1341,6 +1351,10 @@ class BinkPClient:
 
         self._debug_manifest(fname, buf)
         from .freq import is_req_filename, process_inbound_req
+        if is_req_filename(fname) and getattr(self, 'insecure_session', False):
+            logger.warning('BinkP: FREQ %s from non-secure peer %s ignored',
+                           fname, self.hub_address)
+            return []
         if is_req_filename(fname):
             try:
                 queued = process_inbound_req(buf, self.hub_address)
@@ -1392,6 +1406,10 @@ class BinkPClient:
             # ZIP contained no mail packets — it's a hatched file binary
             # (e.g. a nodelist .zip delivered via TIC). Fall through to
             # write it to inbound so the TIC scanner can find it.
+        if getattr(self, 'insecure_session', False):
+            logger.warning('BinkP: dropped file %s from non-secure peer %s',
+                           fname, self.hub_address)
+            return []
         # Anything else → file for TIC scanner
         try:
             safe_name = _sanitize_inbound_filename(fname)
@@ -1624,6 +1642,8 @@ class BinkPClient:
         self._log_transcript(f'>> CMD {name}' + (f': {text}' if text else ''))
         if cmd != CMD_EOB:
             self._consecutive_peer_eobs = 0
+        if cmd == CMD_FILE:
+            self._offered_files = getattr(self, '_offered_files', 0) + 1
         self._sock.sendall(_build_cmd(cmd, text))
 
     def _send_data(self, data: bytes):
@@ -1648,6 +1668,13 @@ class BinkPClient:
             # EOBs; cumulative EOBs cannot prove a completed empty round.
             if cmd == CMD_EOB:
                 self._consecutive_peer_eobs += 1
+            elif cmd == CMD_GOT and getattr(self, '_offered_files', 0):
+                # The ack for a file we sent closes the current batch
+                # (FTS-1026 sec. 6: completion needs all acks plus the
+                # peer's EOB). The peer EOB that ended its own side of
+                # this batch still counts; later EOBs must follow it.
+                # Typical binkd order EOB, GOT, EOB is therefore complete.
+                self._consecutive_peer_eobs = min(self._consecutive_peer_eobs, 1)
             else:
                 self._consecutive_peer_eobs = 0
             if cmd == CMD_ERR:
@@ -1833,6 +1860,11 @@ class BinkPClient:
                                       hashlib.md5).hexdigest()
                     self._send_cmd(CMD_PWD, f'CRAM-MD5-{digest}')
                     logger.info("BinkP: replied with CRAM-MD5 digest")
+                elif getattr(self, 'require_cram', False) and self.password:
+                    self._send_cmd(CMD_ERR, 'CRAM-MD5 required')
+                    raise ConnectionError(
+                        'BinkP: hub did not offer CRAM-MD5 and this network requires it; '
+                        'the password was not sent')
                 else:
                     self._send_cmd(CMD_PWD, pw)
                     logger.info("BinkP: sent plain password")
@@ -2215,7 +2247,7 @@ class BinkPClient:
         inbound_dir = self._inbound_dir or _os.path.join(
             (data_dir or 'data'), 'binkp', 'inbound')
         try:
-            if _os.path.isdir(inbound_dir):
+            if _os.path.isdir(inbound_dir) and not getattr(self, 'insecure_session', False):
                 from .tic import scan_inbound
                 n = scan_inbound(inbound_dir)
                 if n:

@@ -569,6 +569,7 @@ DEFAULT_TRANSLATIONS = {
         'auth.email_registered': 'Esa dirección de correo electrónico ya está registrada.',
         'auth.email_verified': '¡Correo electrónico verificado!',
         'auth.email_verified_sign_in': 'Correo verificado. Ya puedes iniciar sesión con tu contraseña.',
+        'auth.email_verified_awaiting_approval': 'Correo verificado. Tu cuenta está pendiente de la aprobación del SysOp.',
         'auth.email_verified_title': 'Correo electrónico verificado',
         'auth.forgot_password': 'Recuperar contraseña',
         'auth.forgot_password_instructions': 'Introduce tu nombre de usuario o correo electrónico. Si encontramos una cuenta que coincida, generaremos un enlace para restablecer la contraseña.',

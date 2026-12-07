@@ -1,7 +1,7 @@
 # anetbbs/mail/smtp_server.py
 """
 Internet Mail inbound receiver — hand-rolled SMTP (RFC 5321), listens
-on TCP 25 (and optionally 587) directly.
+on one TCP port (SMTP_LISTEN_PORT, normally 25) directly.
 
 ANetBBS does NOT sit behind an external MTA. Checked against real
 Synchronet BBS source (src/sbbs3/mailsrvr.cpp) before building this:
@@ -211,8 +211,8 @@ def _extract_addr(remainder):
     tolerating the optional <> angle brackets most senders use and any
     trailing ESMTP parameters (SIZE=, BODY=, ...) -- we don't act on
     those in v1, just don't choke on their presence. Returns None for
-    an empty/malformed/implausible address, including the null sender
-    MAIL FROM:<> (valid SMTP for bounces/DSNs, not accepted here)."""
+    an empty/malformed/implausible address. The null sender MAIL FROM:<>
+    (bounces/DSNs) never reaches here: _NULL_PATH_RE accepts it first."""
     remainder = remainder.strip()
     m = _ADDR_ANGLE_RE.search(remainder)
     if m:
@@ -718,13 +718,20 @@ async def _handle(reader, writer, *, shutdown_session=None):
                     if _closing():
                         return
                 elif upper == 'NOOP':
+                    if _closing():
+                        # Don't let NOOPs hold an idle transaction open
+                        # through a shutdown.
+                        await _send('421 4.3.2 SMTP service shutting down, try again later')
+                        return
                     await _send('250 OK')
                 elif upper == 'QUIT':
                     await _send(f'221 {hostname} closing connection')
                     return
                 else:
                     await _send('502 Command not implemented')
-    except (OSError, ConnectionError):
+    except (OSError, ConnectionError, asyncio.TimeoutError):
+        # asyncio.TimeoutError (a send that timed out) is not an OSError
+        # before Python 3.11; it's a normal client drop, not a crash.
         pass
     finally:
         try:

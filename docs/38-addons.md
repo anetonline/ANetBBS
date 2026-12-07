@@ -65,8 +65,8 @@ scans `TDF_FONTS_DIR` fresh on every request.
 ## Download integrity
 
 Each add-on's URL setting has a matching optional SHA-256 pin:
-`ENHANCED_CLIENT_ADDON_SHA256`, `LIGHTBAR_DOORS_ADDON_SHA256`, and
-`TDF_FONTS_PACK_SHA256`. Set it
+`CONSOLE_ADDON_SHA256`, `ENHANCED_CLIENT_ADDON_SHA256`,
+`LIGHTBAR_DOORS_ADDON_SHA256`, and `TDF_FONTS_PACK_SHA256`. Set it
 (64 hex characters) in `.env` and restart the web service; the download
 is then refused unless it matches exactly. Without a pin, the URL must be
 https. Plain http is accepted only when a pin is set, or when the host

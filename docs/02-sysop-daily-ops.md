@@ -263,6 +263,18 @@ A handful of default events are seeded on fresh installs; add your own
 for anything else you want run on a schedule without cron/systemd
 timers.
 
+## Site language (English / Spanish)
+
+Callers choose the web interface language with the language menu in the
+navigation bar (it works before login too), or under **Profile → Edit
+Profile → Language** once signed in. A signed-in account's saved
+language wins over the menu and also picks the Spanish terminal menus
+the next time that user connects by telnet/SSH. English is the default
+and the fallback for anything not yet translated. Edit or add
+translations under **Admin → Translations**; see
+[17 — Development](17-development.md#translating-a-web-template-string)
+for how translation keys work.
+
 ## Journals
 
 Every `anetbbs-*` service writes to systemd journal. From the

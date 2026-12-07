@@ -172,6 +172,9 @@ def post_lastcall_to_fsxnet(user, service):
         return
     if current_app.config.get('FSXNET_HIDE_SYSOP') and getattr(user, 'is_admin', False):
         return
+    # Sysop-flagged accounts (bots, service accounts) are never broadcast.
+    if getattr(user, 'hide_from_last_callers', False):
+        return
     network, area = _configured_area(current_app)
     if network is None or area is None:
         return

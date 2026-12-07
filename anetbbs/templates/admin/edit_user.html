@@ -56,6 +56,10 @@
             <input type="checkbox" name="is_verified" id="is_verified" class="form-check-input" {% if user.is_verified %}checked{% endif %}>
             <label class="form-check-label" for="is_verified">Verified (NUV)</label>
         </div>
+        <div class="form-check" title="For bots and service accounts. Logins still appear in the caller log.">
+            <input type="checkbox" name="hide_from_last_callers" id="hide_from_last_callers" class="form-check-input" {% if user.hide_from_last_callers %}checked{% endif %}>
+            <label class="form-check-label" for="hide_from_last_callers">Hide from Last Callers (local, InterBBS and fsxNet)</label>
+        </div>
     </div>
     <div class="mt-3">
         <button class="btn btn-primary"><i class="bi bi-save"></i> Save</button>

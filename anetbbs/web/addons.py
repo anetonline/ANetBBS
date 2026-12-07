@@ -304,16 +304,26 @@ def _extract_replacing(entries, dest, allowed_prefixes):
     tag = uuid.uuid4().hex[:8]
     staging = f'{dest}.new-{tag}'
     retired = f'{dest}.old-{tag}'
+    moved_old = False
     try:
         installed, skipped = _extract_preserve_paths(entries, staging, allowed_prefixes)
         if installed == 0:
             return installed, skipped
         if os.path.exists(dest):
             os.rename(dest, retired)
-        os.rename(staging, dest)
+            moved_old = True
+        try:
+            os.rename(staging, dest)
+        except OSError:
+            # Put the previous install back rather than deleting it below.
+            if moved_old and not os.path.exists(dest):
+                os.rename(retired, dest)
+                moved_old = False
+            raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-        shutil.rmtree(retired, ignore_errors=True)
+        if moved_old:
+            shutil.rmtree(retired, ignore_errors=True)
     return installed, skipped
 
 

@@ -4,10 +4,25 @@ import re
 from markupsafe import Markup, escape
 
 
-_QUOTE_INTRO_RE = re.compile(r'^\s*.+\bwrote:\s*$', re.IGNORECASE)
+_WORD_CHAR_RE = re.compile(r'\w')
+# The OSC body excludes ESC as well as BEL so an unterminated "ESC ]"
+# stops at the next ESC instead of rescanning the rest of the body
+# (otherwise many unterminated OSCs cost quadratic time).
 _ANSI_ESCAPE_RE = re.compile(
-    r'\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[()][0-9A-Za-z])')
+    r'\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][0-9A-Za-z])')
 _CONTROL_RE = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]')
+
+
+def _is_quote_intro(line):
+    """True for an attribution line such as "Bob wrote:".
+
+    Same matches as the old regex ^\\s*.+\\bwrote:\\s*$ (ignoring case),
+    done with string operations because that regex backtracked badly on
+    long lines of leading whitespace."""
+    s = line.rstrip()
+    if len(s) <= 6 or not s[-6:].lower() == 'wrote:':
+        return False
+    return not _WORD_CHAR_RE.match(s[-7])
 
 
 def display_lines(body):
@@ -33,14 +48,19 @@ def display_lines(body):
             blank_pending = False
         lines.append(line)
 
-    result = []
-    for index, line in enumerate(lines):
+    # An attribution line counts as quoted when any later non-blank line
+    # is a "> " quote. One reverse pass keeps this linear; scanning the
+    # rest of the body for every "wrote:" line was quadratic.
+    result = [None] * len(lines)
+    quote_follows = False
+    for index in range(len(lines) - 1, -1, -1):
+        line = lines[index]
         quoted = line.lstrip().startswith('>')
-        if not quoted and _QUOTE_INTRO_RE.match(line):
-            quoted = any(next_line.lstrip().startswith('>')
-                         for next_line in lines[index + 1:]
-                         if next_line.strip())
-        result.append((line, quoted))
+        if not quoted and quote_follows and _is_quote_intro(line):
+            quoted = True
+        result[index] = (line, quoted)
+        if line.lstrip().startswith('>'):
+            quote_follows = True
     return result
 
 

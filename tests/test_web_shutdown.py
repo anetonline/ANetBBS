@@ -240,3 +240,38 @@ def test_forced_exit_does_not_wait_for_a_blocked_log_handler(monkeypatch):
         release.set()
         for reporter in reporters:
             reporter.join(1)
+
+
+def test_watchdog_polls_slowly_until_a_shutdown_is_requested(monkeypatch):
+    # Audit after v1.1.95: the native watchdog woke every 10 ms for the
+    # whole life of the web process.
+    import eventlet.patcher
+    sleeps = []
+
+    class Stop(Exception):
+        pass
+
+    shutdown = WebShutdown(lambda *args: [])
+
+    def fake_sleep(delay):
+        sleeps.append(delay)
+        if len(sleeps) == 2:
+            shutdown.request_shutdown()
+        if len(sleeps) == 4:
+            raise Stop()
+
+    class FakeThread:
+        def __init__(self, target, daemon):
+            self.target = target
+
+        def start(self):
+            with pytest.raises(Stop):
+                self.target()
+
+    fakes = {'threading': SimpleNamespace(Thread=FakeThread),
+             'time': SimpleNamespace(sleep=fake_sleep)}
+    monkeypatch.setattr(eventlet.patcher, 'original', lambda name: fakes[name])
+    web_shutdown._start_deadline_watchdog(shutdown)
+    assert sleeps[:2] == [web_shutdown._IDLE_POLL_SECONDS] * 2
+    assert sleeps[2:] == [web_shutdown._DRAIN_POLL_SECONDS] * 2
+    assert web_shutdown._IDLE_POLL_SECONDS >= .2

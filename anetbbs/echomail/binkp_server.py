@@ -378,17 +378,30 @@ async def _recv_frame(reader: asyncio.StreamReader, transcript=None):
     return is_command, payload
 
 
+# A peer that stops reading (or a half-open path with a zero TCP window)
+# must not hold one of the listener's session slots forever.
+SEND_DRAIN_TIMEOUT = 120
+
+
+async def _drain(writer):
+    try:
+        await asyncio.wait_for(writer.drain(), SEND_DRAIN_TIMEOUT)
+    except asyncio.TimeoutError:
+        writer.transport.abort()
+        raise ConnectionError(f'peer stopped reading for {SEND_DRAIN_TIMEOUT}s')
+
+
 async def _send_cmd(writer, cmd, text='', transcript=None):
     name = CMD_NAMES.get(cmd, str(cmd))
     _log_transcript(transcript, f'>> CMD {name}' + (f': {text}' if text else ''))
     writer.write(_build_cmd(cmd, text))
-    await writer.drain()
+    await _drain(writer)
 
 
 async def _send_data(writer, data, transcript=None):
     _log_transcript(transcript, f'>> DATA: {len(data)} bytes')
     writer.write(_build_data(data))
-    await writer.drain()
+    await _drain(writer)
 
 
 def _inbound_poll_type(imported_total, sent_count):
@@ -1013,6 +1026,7 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
                 from .tosser import (
                     get_pending_for_node, mark_sent_for_node,
                     get_pending_netmail_for_node, mark_netmail_sent,
+                    claim_netmail, release_netmail,
                 )
                 outbound_echo = get_pending_for_node(downstream_node_id)
                 # Queued outbound NetmailMessage rows were NEVER flushed
@@ -1023,7 +1037,8 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
                 # in status='queued' because this node only ever calls IN).
                 # include_hold=True: this IS the node polling in -- exactly
                 # the moment hold-flagged netmail is supposed to release.
-                outbound_nm = get_pending_netmail_for_node(node, include_hold=True)
+                outbound_nm = claim_netmail(
+                    get_pending_netmail_for_node(node, include_hold=True))
 
                 from .poller import _NetmailAdapter
                 outbound = list(outbound_echo) + [_NetmailAdapter(nm) for nm in outbound_nm]
@@ -1031,9 +1046,13 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
                     pkt_bytes = _build_ftn_packet(outbound, matched_our_address, remote_addr)
                     fname, pkt_payload = _build_outbound_bundle(
                         pkt_bytes, compress=node_compress_outbound)
-                    accepted = await _send_pkt_file(reader, writer, fname, pkt_payload,
-                                                    peer, recv_state, inbound_files,
-                                                    transcript=transcript)
+                    try:
+                        accepted = await _send_pkt_file(reader, writer, fname, pkt_payload,
+                                                        peer, recv_state, inbound_files,
+                                                        transcript=transcript)
+                    except BaseException:
+                        release_netmail(outbound_nm)
+                        raise
                     if accepted:
                         if outbound_echo:
                             mark_sent_for_node(downstream_node_id,
@@ -1041,6 +1060,7 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
                         mark_netmail_sent(outbound_nm)
                         sent_count = len(outbound)
                     else:
+                        release_netmail(outbound_nm)
                         logger.warning('Hold-queue .pkt not accepted by %s — '
                                        'leaving pending for retry', remote_addr)
 
@@ -1110,7 +1130,8 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
                         db.session.commit()
             elif net_id is not None:
                 from ..models import EchomailMessage
-                from .tosser import get_pending_netmail_for_network, mark_netmail_sent
+                from .tosser import (get_pending_netmail_for_network, mark_netmail_sent,
+                                     claim_netmail, release_netmail)
                 from .poller import _NetmailAdapter
                 outbound_echo = EchomailMessage.query.filter_by(
                     network_id=net_id,
@@ -1128,7 +1149,8 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
                 # peer polling in is exactly when hold-flagged mail
                 # should release -- see get_pending_netmail_for_node()'s
                 # docstring for the full include_hold reasoning.
-                outbound_nm = get_pending_netmail_for_network(net_id, include_hold=True)
+                outbound_nm = claim_netmail(
+                    get_pending_netmail_for_network(net_id, include_hold=True))
                 outbound = list(outbound_echo) + [_NetmailAdapter(nm) for nm in outbound_nm]
                 if outbound:
                     pkt_bytes = _build_ftn_packet(
@@ -1139,9 +1161,13 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
                         default_direct=net_default_direct)
                     fname, pkt_payload = _build_outbound_bundle(
                         pkt_bytes, compress=net_compress_outbound)
-                    accepted = await _send_pkt_file(reader, writer, fname, pkt_payload,
-                                                    peer, recv_state, inbound_files,
-                                                    transcript=transcript)
+                    try:
+                        accepted = await _send_pkt_file(reader, writer, fname, pkt_payload,
+                                                        peer, recv_state, inbound_files,
+                                                        transcript=transcript)
+                    except BaseException:
+                        release_netmail(outbound_nm)
+                        raise
                     if accepted:
                         now = datetime.utcnow()
                         for m in outbound_echo:
@@ -1150,6 +1176,7 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
                         db.session.commit()
                         sent_count = len(outbound)
                     else:
+                        release_netmail(outbound_nm)
                         logger.warning('Outbound .pkt was not accepted by %s — '
                                        'leaving in queue for retry', remote_addr)
 
@@ -1820,7 +1847,10 @@ async def _consume_inbound_file_frame(is_cmd, payload, peer, writer, state, file
         filename = state['name']
         packet = bytes(state['buf'][:state['size']])
         persist_echomail = state.get('persist_echomail')
-        if persist_echomail and filename.lower().endswith('.pkt'):
+        # Only real FTS-0001 packets take the import-before-GOT path; a
+        # ZIP bundle named .pkt goes the normal way and gets unpacked.
+        if (persist_echomail and filename.lower().endswith('.pkt')
+                and _is_fts_packet(packet)):
             try:
                 imported = await asyncio.to_thread(persist_echomail, filename, packet)
             except Exception:

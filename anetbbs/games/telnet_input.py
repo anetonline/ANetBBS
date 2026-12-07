@@ -128,4 +128,15 @@ def door_input_decoder(session, on_naws=None):
     """
     if not getattr(session, 'telnet_input', False):
         return None
-    return TelnetInputFilter(on_naws=on_naws).feed
+    # Continue from the stale-input drain's parser state, so an IAC
+    # sequence it cut in half isn't passed to the door as typed bytes.
+    flt = getattr(session, '_telnet_filter_carry', None)
+    if isinstance(flt, TelnetInputFilter):
+        try:
+            del session._telnet_filter_carry
+        except AttributeError:
+            pass
+        flt.on_naws = on_naws
+    else:
+        flt = TelnetInputFilter(on_naws=on_naws)
+    return flt.feed

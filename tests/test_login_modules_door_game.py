@@ -109,6 +109,13 @@ class LoginModuleDoorGameTests(unittest.TestCase):
         self._run(_Session(access_level=100),
                   {'slug': 'lm-sysop'}).assert_awaited_once()
 
+    def test_games_suspended_user_is_not_launched(self):
+        """Same no_games gate as menu_engine._act_door (audit after v1.1.95)."""
+        from types import SimpleNamespace
+        with patch('anetbbs.features.menu_engine._get_flags',
+                   return_value=SimpleNamespace(no_games=True)):
+            self._run(_Session(), {'slug': 'lm-door'}).assert_not_awaited()
+
     def test_not_launched_once_the_caller_has_hung_up(self):
         """Logoff modules run from the session's finally: block, which
         is also reached after a dropped carrier."""

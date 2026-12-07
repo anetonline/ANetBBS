@@ -358,6 +358,7 @@ REGISTER_LIMIT_WINDOW_MINUTES = 60
 
 # Password-reset token TTL.
 PASSWORD_RESET_TTL_HOURS = 2
+PASSWORD_RESET_COOLDOWN = timedelta(minutes=5)
 
 
 class AuthForm(FlaskForm):
@@ -593,7 +594,11 @@ def login():
         # Block unverified accounts.
         if not getattr(user, 'is_verified', True) and not user.is_admin:
             from ..mailer import email_verify_enabled
-            if current_app.config.get('REGISTRATION_REQUIRE_VERIFIED_EMAIL') or email_verify_enabled():
+            if (current_app.config.get('NUV_ENABLED')
+                    and getattr(user, 'email_verified', False)):
+                flash(_t('auth.approval_pending', 'Your account is awaiting sysop approval. '
+                         'Try again later.'), 'warning')
+            elif current_app.config.get('REGISTRATION_REQUIRE_VERIFIED_EMAIL') or email_verify_enabled():
                 flash(_t('auth.verify_before_login', 'Please verify your email address before logging in. '
                          'Check your inbox for the verification link.'), 'warning')
             elif current_app.config.get('NUV_ENABLED'):
@@ -1181,6 +1186,17 @@ def _issue_reset_token_and_notify(user):
     except ValueError as exc:
         current_app.logger.error('Password recovery unavailable: %s', exc)
         return
+    # Per-account cooldown: the route's per-IP limit alone let several
+    # addresses fill one person's inbox. Same page either way, so the
+    # cooldown reveals nothing about the account.
+    recent = PasswordResetToken.query.filter(
+        PasswordResetToken.user_id == user.id,
+        PasswordResetToken.used_at.is_(None),
+        PasswordResetToken.created_at >= datetime.utcnow() - PASSWORD_RESET_COOLDOWN).first()
+    if recent is not None:
+        current_app.logger.info('Password reset for %s skipped: one was sent %s',
+                                user.username, recent.created_at)
+        return
     token = secrets.token_urlsafe(32)
     db.session.add(PasswordResetToken(
         user_id=user.id,
@@ -1458,6 +1474,15 @@ def verify_email(token):
     if require_password and (not user.is_active or user.is_locked):
         return redirect(url_for('auth.login'))
     vt.used_at = datetime.utcnow()
+    user.email_verified = True
+    if current_app.config.get('NUV_ENABLED') and not user.is_verified:
+        # Sysop approval is a separate gate: verifying the address must
+        # not approve the account (or log it in).
+        db.session.commit()
+        _log_activity(user.id, 'email_verified')
+        flash(_t('auth.email_verified_awaiting_approval',
+                 'Email verified. Your account is now waiting for sysop approval.'), 'success')
+        return redirect(url_for('auth.login'))
     user.is_verified = True
     db.session.commit()
     _log_activity(user.id, 'email_verified')
@@ -1494,6 +1519,10 @@ def resend_verification():
             check_password_hash(_DUMMY_PASSWORD_HASH, pw)
         elif user.check_password(pw) and not user.is_verified:
             from ..mailer import send_verification_email, email_verify_enabled
+            if user.email_verified:
+                flash(_t('auth.approval_pending', 'Your account is awaiting sysop approval. '
+                         'Try again later.'), 'warning')
+                return redirect(url_for('auth.login'))
             if not email_verify_enabled():
                 flash(_t('auth.verification_disabled', 'Email verification is not enabled. Contact the sysop.'), 'warning')
                 return redirect(url_for('auth.login'))

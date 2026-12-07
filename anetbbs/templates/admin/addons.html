@@ -83,6 +83,13 @@
 (function() {
   const CSRF = document.querySelector('meta[name="csrf-token"]')?.content || '';
 
+  // Server messages are shown as text, never parsed as HTML.
+  function addonLine(box, tag, cls, text) {
+    const el = document.createElement(tag);
+    el.className = cls;
+    el.textContent = String(text == null ? '' : text);
+    box.appendChild(el);
+  }
   async function fetchJson(url, opts) {
     const o = Object.assign({credentials: 'same-origin'}, opts || {});
     o.headers = Object.assign({}, CSRF ? {'X-CSRFToken': CSRF} : {}, o.headers || {});
@@ -134,14 +141,14 @@
       btn.disabled = false;
       btn.innerHTML = '<i class="bi bi-download"></i> Download &amp; Install';
       if (j.error) {
-        resultBox.innerHTML = '<span class="text-danger">' + j.error + '</span>';
+        addonLine(resultBox, 'span', 'text-danger', j.error);
         return;
       }
       let msg = 'Installed ' + j.installed + ' file(s)';
       if (j.skipped) msg += ', skipped ' + j.skipped;
-      resultBox.innerHTML = '<span class="text-success">' + msg + '</span>';
+      addonLine(resultBox, 'span', 'text-success', msg);
       if (j.restart_hint) {
-        resultBox.innerHTML += '<div class="addon-restart-hint">' + j.restart_hint + '</div>';
+        addonLine(resultBox, 'div', 'addon-restart-hint', j.restart_hint);
       }
       const toggle = card.querySelector('.addon-toggle');
       if (toggle) toggle.disabled = false;

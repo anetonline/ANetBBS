@@ -64,6 +64,14 @@ class ForgotPasswordTimingOracleTests(unittest.TestCase):
             if os.path.exists(path):
                 os.remove(path)
 
+    def setUp(self):
+        # Each test requests a reset for the same account; clear earlier
+        # tokens so the per-account cooldown doesn't skip the request.
+        from anetbbs.models import PasswordResetToken, db
+        with self.app.app_context():
+            PasswordResetToken.query.delete()
+            db.session.commit()
+
     def test_smtp_send_is_backgrounded_not_on_the_request_critical_path(self):
         release_event = threading.Event()
         call_record = {}

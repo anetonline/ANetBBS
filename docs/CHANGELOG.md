@@ -1,13 +1,70 @@
 # ANetBBS Changelog
 
-Current private test candidate: **`v1.1.94`** (December 2026). This file covers `v1.0.0`
+Current private test candidate: **`v1.1.96`** (December 2026). This file covers `v1.0.0`
 onward, which follows standard semantic versioning — patch releases are
 `v1.0.1`, `v1.0.2`, and so on. The full internal beta build-number
 history (`v1.0a1.1` through `v1.0b2.239`) that got the project to this
 release is preserved in
 [`CHANGELOG-beta.md`](CHANGELOG-beta.md).
 
-# ANetBBS v1.1.95 — Door input is now byte-transparent, no pause after a door
+## v1.1.96 — Hide accounts from Last Callers, netmail routing fixes, audit pass
+
+- New: a sysop can hide an account from Last Callers everywhere — the
+  web and terminal lists, the admin dashboard, Pulse, InterBBS Last
+  Callers and fsxNet IBLC. Tick **Hide from Last Callers** on the user's
+  Admin edit page; useful for bots that log in often. The account's
+  logins are still recorded in the caller log and activity logs. Hidden
+  accounts are listed on Admin → Last Callers.
+- Netmail: the network settings **Default: Crash** and **Default:
+  Direct** are back to their meaning before v1.1.77. They set the crash
+  attribute on netmail that still travels via the hub, instead of
+  forcing all of the network's netmail onto direct delivery (which
+  stranded mail to points, POTS-only nodes and anything without a
+  nodelist entry). Ticking Crash on a single message still delivers it
+  directly to the recipient.
+- Netmail: a Crash message that can't be delivered is now retried with a
+  growing delay (15 minutes, doubling up to 12 hours) and marked failed
+  after 10 attempts, instead of being dialled on every poll forever. A
+  direct send no longer delays the network's scheduled hub poll.
+- Netmail: an address's `@domain` now matches a network whose name is
+  longer than its FTN domain (for example `@fsxnet` on "fsxNet
+  Network") when the FTN domain field is blank.
+- Echomail: new MSGIDs use FTS-0009's eight-digit serial (they were 16
+  digits since v1.1.81), still unique for messages created in the same
+  second. A web reply to a received message that has no MSGID no longer
+  gets an invented REPLY kludge.
+- BinkP: new per-network option **Require CRAM-MD5**. When on, the
+  password is never sent in plain text to a hub that doesn't offer
+  CRAM-MD5. It replaces the old CRAM-MD5 checkbox, which was never used
+  (CRAM-MD5 is still always used when the hub offers it).
+- BinkP: a normal session end where the peer acknowledges our file
+  between its two end-of-batch frames is now shown as completed in the
+  poll log.
+- Registration: with sign-up approval (NUV) and email verification both
+  on, clicking the verification link confirms the address but leaves
+  the account waiting for sysop approval; it used to approve it.
+- File uploads (the v1.1.95 intake rework): interrupted publications
+  are finished or rolled back at startup; unreferenced private files
+  are cleaned up; uploads work where hard links aren't available;
+  PostgreSQL installs get the file queue upgrade automatically; every
+  service notices when the upgrade finishes; a name clash on approval
+  publishes under a new name instead of failing; terminal and PETSCII
+  downloads keep the real file name; slow checks no longer block other
+  callers.
+- NodeSpy mirrors PETSCII callers' screens again (they went blank in
+  v1.1.95).
+- Docs: anetbbs-mail added to the upgrade, install, ports and overview
+  guides; door idle-timeout and Synchronet `jsexec` settings corrected;
+  the file-moderation guide rewritten for sysops; netmail routing and
+  poll-log columns documented; CHANGELOG entries since v1.1.81 now page
+  correctly in the web docs; about 40 settings added to `.env.example`;
+  Docker gets a 20-second stop allowance for graceful shutdown.
+- Security and reliability hardening across BinkP, Internet Mail,
+  account recovery, mail display, the add-ons page and door sessions,
+  from a full audit of the changes since v1.1.76. Updating is
+  recommended.
+
+## v1.1.95 — Door input is now byte-transparent, no pause after a door
 
 - Telnet callers no longer leak protocol traffic into doors. Option
   replies, window-size reports and the doubled 0xFF (`IAC IAC`) used to
@@ -35,7 +92,7 @@ release is preserved in
   Press Enter to continue..." pauses are gone, and type-ahead from the
   closing door is discarded so it cannot trigger a menu action.
 
-# ANetBBS v1.1.94 — Restore DB restores the live database, plus graceful shutdown
+## v1.1.94 — Restore DB restores the live database, plus graceful shutdown
 
 - Restore DB now restores the database the BBS actually uses. It used to
   always write `data/anetbbs.db`, so on an install whose `DATABASE_URL`
@@ -71,7 +128,7 @@ release is preserved in
 
 ---
 
-# ANetBBS v1.1.93 — Durable echomail receipts and clearer poll results
+## v1.1.93 — Durable echomail receipts and clearer poll results
 
 - New opt-in setting, `BINKP_DURABLE_ECHOMAIL` (off by default). When it is
   on, the inbound BinkP listener saves the mail in a raw `.pkt` file to the
@@ -101,7 +158,7 @@ release is preserved in
 
 ---
 
-# ANetBBS v1.1.92 — Logon/logoff modules can run a real door
+## v1.1.92 — Logon/logoff modules can run a real door
 
 - Add a `door_game` logon/logoff module type that runs a door from the
   Games list, set with `{"slug": "<game slug>"}`. It launches the same
@@ -124,7 +181,7 @@ release is preserved in
 
 ---
 
-# ANetBBS v1.1.91 — Enhanced Client installs like the other add-ons
+## v1.1.91 — Enhanced Client installs like the other add-ons
 
 - Admin → Add-ons now installs the Enhanced Client the same way as the
   other add-ons. Its files go in `DATA_DIR/addons/enhanced_client/`
@@ -146,7 +203,7 @@ release is preserved in
 
 ---
 
-# ANetBBS v1.1.90 — Web Terminal wraps at column 80 like a BBS terminal
+## v1.1.90 — Web Terminal wraps at column 80 like a BBS terminal
 
 - Fix door and BBS screens coming apart in the Web Terminal, such as
   title art drawn in the wrong columns or a menu screen starting several
@@ -165,7 +222,7 @@ release is preserved in
 
 ---
 
-# ANetBBS v1.1.89 — Web Terminal scrollback keeps cleared screens
+## v1.1.89 — Web Terminal scrollback keeps cleared screens
 
 - Fix Web Terminal scrollback staying empty in normal BBS use. Clearing
   the screen (`ESC[2J`) discarded it, and a form feed only moved down a
@@ -181,7 +238,7 @@ release is preserved in
 
 ---
 
-# ANetBBS v1.1.88 — Web Terminal: sixel, SyncTERM graphics, JPEG XL and scrollback
+## v1.1.88 — Web Terminal: sixel, SyncTERM graphics, JPEG XL and scrollback
 
 - Rebuild the browser terminal used for web door games and the dial-out
   Web Terminal as one shared client (ANetTerm): a fixed 80×25 screen in
@@ -222,7 +279,7 @@ release is preserved in
 
 ---
 
-# ANetBBS v1.1.87 — CI fix and local CI-tree check
+## v1.1.87 — CI fix and local CI-tree check
 
 - Fix the Docker CI test run: a new ANetBBS Console test read the GitHub
   workflow file, which the container image deliberately leaves out. The
@@ -238,7 +295,7 @@ release is preserved in
 
 ---
 
-# ANetBBS v1.1.86 — optional ANetBBS Console
+## v1.1.86 — optional ANetBBS Console
 
 - Add ANetBBS Console to Admin → Add-ons: a full-screen sysop console for
   SSH or the local terminal, started with the new `anetbbs-console`
@@ -270,7 +327,7 @@ migration is needed.
 
 ---
 
-# ANetBBS v1.1.85 — Spanish taglines and navigation language menu
+## v1.1.85 — Spanish taglines and navigation language menu
 
 - Localize all 215 stock taglines for Spanish accounts in web composers
   and the shared terminal picker. Preserve custom wording, fixed profile
@@ -294,7 +351,7 @@ merged main commit also passed GitHub's full Docker build/test workflow.
 
 ---
 
-# ANetBBS v1.1.84 — optional Lightbar Door Menus
+## v1.1.84 — optional Lightbar Door Menus
 
 - Add Lightbar Door Menus to Admin → Add-ons, with an off-by-default
   switch that takes effect on the next Games visit without a restart.
@@ -324,7 +381,7 @@ live-terminal checks remain separate.
 
 ---
 
-# ANetBBS v1.1.83 — background scan logging and CI reliability
+## v1.1.83 — background scan logging and CI reliability
 
 - Report background file-listing failures on the owning Eventlet thread,
   avoiding logging-lock deadlocks between native storage workers and the
@@ -347,7 +404,7 @@ error regressions. Full-suite CI remains separate.
 
 ---
 
-# ANetBBS v1.1.82 — responsive NAS file listings
+## v1.1.82 — responsive NAS file listings
 
 - Serve web file-area counts, file lists and Manage Files from persistent
   local snapshots, keeping NAS scans off the page-load path.
@@ -372,7 +429,7 @@ passed. Full-suite CI and a test on the actual NAS remain separate checks.
 
 ---
 
-# ANetBBS v1.1.81 — localization and echomail reliability
+## v1.1.81 — localization and echomail reliability
 
 - Localize wiki pages, forms and feedback in Spanish, with safe translation
   handling, English fallback and SysOp overrides.
@@ -3109,7 +3166,7 @@ Added support for a set of MRC chat themes inspired by StackFault's (The Bottoml
 Also this round:
 - Door menu `sort_order` is now truly flat/global across the whole menu (terminal and web), not just within each game's own category. Categories used to always render grouped together in their own separate `sort_order`, so a sysop numbering every door 1-N as one flat list (the natural way to think about it) could add a new door with a "should be last" number and see it land in the middle instead, if its category happened to sort earlier. Category headers/sections now fall wherever the category naturally changes while walking that flat order.
 - Minesweeper's title bar rendered a garbled `←5C` before the real title text. `console.right`/`left`/`up`/`down` (and `cursor_right`/`left`/`up`/`down`) were string-concatenating a raw fractional cursor-move count straight into the ANSI escape sequence — Minesweeper's title-bar centering math produces a non-integer for odd-width text, and a fractional CSI parameter isn't legal, so terminals abort the sequence mid-parse and print the tail literally. Now rounds before it hits the wire.
-- The door-menu submenu screen (introduced in v1.0.12) now supports the same file-based ANSI art override as the top-level Door Games list — drop `door_games_<category-slug>.ans` into `data/text/menus/` to replace the generated layout for that category's second-level menu. See the slot-names reference on [`/docs/04-ansi-screens`](/docs/04-ansi-screens) for the full naming convention.
+- The door-menu submenu screen (introduced in v1.0.12) now supports the same file-based ANSI art override as the top-level Door Games list — drop `door_games_<category-slug>.ans` into `data/text/menus/` to replace the generated layout for that category's second-level menu. See the slot-names reference on [`04-ansi-screens`](04-ansi-screens.md) for the full naming convention.
 
 ## v1.0.12 — Door menu sections (drill-down categories) (August 2026)
 

@@ -8,13 +8,16 @@ import pytest
 from anetbbs.echomail import binkp_server
 from tests.test_binkp_inbound_dedup import _FakeArea, _FakeMsg
 
+# Minimal bytes that pass binkp_server._is_fts_packet (type 2 header).
+FTS = bytes(18) + b'\x02\x00' + bytes(40)
+
 
 @pytest.mark.parametrize('storage_fails', [False, True])
 def test_configured_listener_acknowledges_only_after_persistence(storage_fails):
     events = []
 
     def persist(filename, payload):
-        assert (filename, payload) == ('test.pkt', b'abc')
+        assert (filename, payload) == ('test.pkt', FTS)
         events.append('persist')
         if storage_fails:
             raise OSError('fixture: unavailable storage')
@@ -22,17 +25,17 @@ def test_configured_listener_acknowledges_only_after_persistence(storage_fails):
 
     async def ack(writer, command, argument, **kwargs):
         assert command == (binkp_server.CMD_SKIP if storage_fails else binkp_server.CMD_GOT)
-        assert argument == 'test.pkt 3 17'
+        assert argument == f'test.pkt {len(FTS)} 17'
         events.append('skip' if storage_fails else 'ack')
 
     state = {
-        'name': 'test.pkt', 'size': 3, 'mtime': '17',
+        'name': 'test.pkt', 'size': len(FTS), 'mtime': '17',
         'buf': bytearray(), 'persist_echomail': persist,
     }
     legacy_files = []
     with patch.object(binkp_server, '_send_cmd', new=AsyncMock(side_effect=ack)):
         receive = binkp_server._consume_inbound_file_frame(
-            False, b'abc', None, None, state, legacy_files,
+            False, FTS, None, None, state, legacy_files,
         )
         if storage_fails:
             assert asyncio.run(receive)
@@ -44,6 +47,22 @@ def test_configured_listener_acknowledges_only_after_persistence(storage_fails):
             assert events == ['persist', 'ack']
             assert state['imported_echomail'] == 1
         assert not legacy_files
+
+
+def test_zip_bundle_named_pkt_takes_the_normal_unpacking_path():
+    # Audit after v1.1.95: durable mode used to GOT-ack a ZIP named .pkt
+    # after "importing" nothing, and the bundle was lost.
+    zipped = b'PK\x03\x04' + bytes(80)
+    persist = AsyncMock()
+    state = {'name': 'bundle.pkt', 'size': len(zipped), 'mtime': '1',
+             'buf': bytearray(), 'persist_echomail': persist}
+    files = []
+    with patch.object(binkp_server, '_send_cmd', new=AsyncMock()) as send:
+        assert asyncio.run(binkp_server._consume_inbound_file_frame(
+            False, zipped, None, None, state, files))
+    persist.assert_not_called()
+    assert files == [('bundle.pkt', zipped)]
+    assert send.call_args.args[1] == binkp_server.CMD_GOT
 
 
 @pytest.mark.parametrize(

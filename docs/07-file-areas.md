@@ -137,13 +137,28 @@ to, or out of scope respectively). Usage resets at Eastern midnight.
 ## Upload moderation queue
 
 Set `FILE_MOD_QUEUE_ENABLED=true` in `.env` to require sysop approval
-for non-admin uploads.
+for non-admin uploads from the web (file areas, gallery, Smart Upload)
+and the terminal. FTP uploads are not queued.
 
 When on:
-- User uploads → file lands in `data/file-queue/`, a
+- An upload is kept privately in `DATA_DIR/file-queue/` and a
   `FileQueueEntry` row marks it pending.
-- **Admin → File Queue** (`/admin/file-queue/`) lets sysop approve
-  (moves to area `storage_path`) or reject (deletes).
+- **Admin → File Queue** (`/admin/file-queue/`) lets the sysop download,
+  approve (publish into the area), reject (discard) or later withdraw an
+  upload, with filters for pending, approved, rejected and withdrawn.
+
+Uploads also need `FILE_UPLOADS_ENABLED=true` (the default), an access
+level of at least `FILE_UPLOAD_MIN_ACCESS_LEVEL`, a verified email when
+`REGISTRATION_REQUIRE_VERIFIED_EMAIL=true`, and the account's **No
+files** flag off. See
+[45 — File intake and moderation queue](45-file-upload-moderation.md)
+for the full rules, startup recovery and upgrade notes.
+
+## Compact and Full description views
+
+On a file area's page the **Compact** / **Full** buttons switch between
+one-line descriptions and the complete description (FILE_ID.DIZ text)
+under each file. The choice is remembered in the browser.
 
 ## Upload safety checks
 
@@ -201,11 +216,12 @@ Echomail](06-echomail.md) for the full list) as well as any custom
 file-echo area you attach to a network yourself.
 
 Concretely: `_hatch_if_network_area()` in `anetbbs/web/file_areas.py`
-runs after every successful upload — the regular **Upload** form, the
-sysop's **Manage → Upload**, and **Smart Upload** all call it, as does
-the moderation queue's **Approve** action in
-`anetbbs/web/file_queue.py` (so a queued upload only hatches out once
-a sysop actually approves it, not the moment a user submits it). It
+runs whenever an upload is published. The shared intake path in
+`anetbbs/features/file_ingest.py` calls it for the regular **Upload**
+form, the sysop's **Manage → Upload**, **Smart Upload**, terminal
+uploads, and the moderation queue's **Approve** action (so a queued
+upload only hatches out once a sysop approves it, not the moment a user
+submits it). It
 calls `hatch_local_file()` in `tic.py`, which queues one `HatchQueue`
 row per subscribed peer (`FileEchoSubscription`) with a fresh CRC32
 and size — the same fan-out `process_tic()` does for a TIC that

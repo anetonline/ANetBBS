@@ -404,6 +404,16 @@ the BBS, they just won't work:
 - **`.lzh` archive extraction (`lhasa`)** and **sixel images in the
   terminal RSS reader (`libsixel-bin`)** — same story, not bundled.
 - **FTP passive-mode NAT traversal** — see above.
+- **Internet Mail (the port-25 SMTP receiver, `anetbbs-mail`)** — there
+  is no mail service in the compose file or the single-container image,
+  so `MAIL_ENABLED` has no effect in Docker. Outbound email (verification
+  and password resets through your SMTP relay) still works.
+
+**Graceful shutdown under Docker.** With `ANETBBS_GRACEFUL_SHUTDOWN=true`
+the web service may take up to 15 seconds to drain. The compose file and
+the single-container supervisor allow it 20 seconds. For the single
+container, stop it with `docker stop -t 25 anetbbs` so Docker's own
+10-second default doesn't cut the drain short.
 
 ## Self-upgrade
 

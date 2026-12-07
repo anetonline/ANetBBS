@@ -68,6 +68,10 @@ network.
   Sysop" setting for the local Last Callers list, scoped to this
   feature.
 
+Accounts flagged **Hide from Last Callers** on Admin → Users → Manage
+(for bots and service accounts) are never broadcast over IBLC, whatever
+this page is set to. See [06 — Echomail](06-echomail.md#hiding-an-account-from-last-callers).
+
 Enabling either toggle automatically creates the `FSX_DAT` area (if
 it doesn't exist yet) and a recurring background job that imports new
 network traffic every 15 minutes.

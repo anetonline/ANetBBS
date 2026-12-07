@@ -2699,11 +2699,17 @@ sudo -u anetbbs sqlite3 /opt/anetbbs/data/anetbbs.db \\
 ```
 
 cron this every 6 hours during the day if you want point-in-time
-recovery. Admin → Backups lets you restore `.env` or the DB from an
-existing `update.sh`-generated snapshot (or delete one) through the
-web UI — there's no on-demand "download the live DB right now" button
-there, so for your own off-site copies use the `sqlite3 .backup`
-command above directly.
+recovery. For a one-off copy, **Admin → DB Backup** downloads a
+verified snapshot of the live SQLite database straight to your browser.
+
+**Admin → Backups** lets you restore `.env` or the DB from an existing
+`update.sh`-generated snapshot (or delete one). Restore DB writes to the
+database the BBS really uses (`DATABASE_URL` in `.env`, otherwise
+`data/anetbbs.db` in production) and refuses, before stopping anything,
+when that is ambiguous: a non-SQLite or unusual `DATABASE_URL`, a file
+outside `data/`, database settings in a service unit or another
+environment file, duplicate `DATABASE_URL` lines, services holding a
+different database open, or a snapshot without that database.
 
 ## Off-site
 

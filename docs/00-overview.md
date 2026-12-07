@@ -31,10 +31,14 @@ ANSI art, FidoNet echomail, door games).
 ```
 
 Each *service* (not each protocol) runs separately — telnet, SSH,
-rlogin, and FTP all live inside ONE process (`anetbbs.service`), while
-the web app, the BinkP listener, the Finger responder (RFC 1288), the
-MRC bridge, and (if you've opted into it) the MRC↔IRC bridge each run
-as their own separate systemd unit. Run `systemctl list-units
+rlogin, and FTP all live inside ONE process (`anetbbs.service`), along
+with the optional PETSCII 40/80-column listeners (ports 6400/6401) and
+the Enhanced Client listener (port 6402). The web app, the BinkP
+listener, the Finger responder (RFC 1288), the Internet Mail SMTP
+receiver (`anetbbs-mail`, port 25, when `MAIL_ENABLED=true`), the MRC
+bridge, and (if you've opted into it) the MRC↔IRC bridge each run as
+their own separate systemd unit. The diagram leaves out the optional
+units. Run `systemctl list-units
 --type=service | grep anet` to see exactly which unit owns what before
 reading a journal — `journalctl -u anetbbs` covers telnet/SSH/rlogin/
 FTP but never BinkP or the web app, a real mix-up worth avoiding. All
@@ -127,10 +131,12 @@ once.
 - [38 — Add-ons (admin page for optional, not-in-the-stock-release pieces)](38-addons.md)
 - [39 — fsxNet IBOL/IBLC (real InterBBS Oneliners + Last Callers)](39-fsxnet-interbbs.md)
 - [40 — The Shattered Realm (built-in native multiplayer text MUD)](40-mud.md)
+- [41 — Lightbar door menus (optional add-on)](41-lightbar-door-menus.md)
 - [42 — ANetBBS Console (optional add-on: full-screen sysop console)](42-anetbbs-console.md)
 - [43 — Web Terminal (browser door games and dial-out: sixel, SyncTERM graphics, JPEG XL, scrollback)](43-web-terminal.md)
 - [44 — Graceful HTTP and SMTP shutdown (opt-in)](44-graceful-shutdown.md)
 - [45 — File intake and moderation queue](45-file-upload-moderation.md)
+- [Tagline localization (Spanish stock taglines)](tagline-localization.md)
 
 ### Reference
 

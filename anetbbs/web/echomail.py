@@ -547,7 +547,11 @@ def compose(area_id, reply_to_id=None):
         # reply can point to its parent's MSGID.
         reply_id = None
         if original and target_area.id == original.area_id:
-            if not original.msg_id:
+            # Only our own not-yet-sent post may be given a MSGID now; a
+            # received message without one keeps none, and per FTS-0009
+            # the reply then carries no REPLY kludge.
+            if (not original.msg_id and original.direction == 'outbound'
+                    and original.sent_at is None):
                 original_network = EchomailNetwork.query.get(original.network_id)
                 original_address = (
                     (original_network.our_address or '').strip()

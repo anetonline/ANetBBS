@@ -39,7 +39,14 @@ def address_key(address):
 
 
 def requires_direct(message, network):
-    return bool(message.is_crash or network.default_crash or network.default_direct)
+    """Only a message the user marked Crash is delivered direct.
+
+    The network-wide "Default: Crash"/"Default: Direct" settings keep
+    their pre-v1.1.77 meaning: they set the crash attribute on netmail
+    that still travels via the hub (see binkp.build_packet). Forcing all
+    of a network's netmail direct stranded mail to points, POTS-only
+    nodes and anything without a nodelist entry."""
+    return bool(message.is_crash)
 
 
 def _host(value):
@@ -115,10 +122,22 @@ def nodelist_endpoint(entry):
     return Endpoint(host, port) if host and 1 <= port <= 65535 else None
 
 
+def network_domain(network):
+    """The network's FTN domain: ftn_domain if set, else the first word
+    of its name in domain form (FTN domains are at most 8 characters),
+    so "fsxNet Network" matches @fsxnet addresses and its nodelist."""
+    explicit = (network.ftn_domain or '').strip().lower()
+    if explicit:
+        return explicit
+    words = (network.name or '').strip().lower().split()
+    first = re.sub(r'[^a-z0-9_-]', '', words[0]) if words else ''
+    return first[:8]
+
+
 def resolve_endpoint(network, address):
     """Resolve within this network only; return (endpoint, error)."""
     key = address_key(address)
-    domain = (network.ftn_domain or network.name or '').strip().lower()
+    domain = network_domain(network)
     suffix = (address or '').partition('@')[2].strip().lower()
     if key is None or (suffix and suffix != domain):
         return None, 'Invalid destination or destination domain does not match the network'
@@ -194,6 +213,16 @@ def recover_interrupted(network_id):
     return count
 
 
+MAX_DIRECT_ATTEMPTS = 10
+_BACKOFF_BASE = timedelta(minutes=15)
+_BACKOFF_MAX = timedelta(hours=12)
+
+
+def _next_delay(attempts):
+    """15 min, 30 min, 1 h, ... capped at 12 h (about 3.5 days in all)."""
+    return min(_BACKOFF_BASE * (2 ** max(attempts - 1, 0)), _BACKOFF_MAX)
+
+
 def retry_queued_netmail(app, network):
     """Retry on the network's poll schedule, including networks hosted here."""
     if network.network_type != 'binkp':
@@ -203,9 +232,10 @@ def retry_queued_netmail(app, network):
         NetmailMessage.network_id == network.id,
         NetmailMessage.direction == 'outbound',
         NetmailMessage.status == 'queued',
-        NetmailMessage.is_hold.isnot(True))
-    if not (network.default_crash or network.default_direct):
-        query = query.filter(NetmailMessage.is_crash.is_(True))
+        NetmailMessage.is_hold.isnot(True),
+        NetmailMessage.is_crash.is_(True),
+        db.or_(NetmailMessage.next_attempt_at.is_(None),
+               NetmailMessage.next_attempt_at <= datetime.utcnow()))
     ids = [nm.id for nm in query.all()]
     for netmail_id in ids:
         send_queued_netmail(app, netmail_id)
@@ -215,7 +245,7 @@ def retry_queued_netmail(app, network):
 def send_queued_netmail(app, netmail_id):
     """Send one crash message to its recipient; never silently relay to the hub."""
     from .binkp import BinkPClient
-    from .poller import _NetmailAdapter, _format_transcript, _import_netmail
+    from .poller import _NetmailAdapter, _format_transcript, _import_message, _import_netmail
 
     with app.app_context():
         nm = db.session.get(NetmailMessage, netmail_id)
@@ -260,7 +290,8 @@ def send_queued_netmail(app, netmail_id):
                 use_tls=endpoint.use_tls,
                 domain=network.ftn_domain or network.name,
                 default_crash=True, transcript=transcript,
-                require_remote_address=True)
+                require_remote_address=True,
+                insecure_session=not endpoint.password)
             result = client.poll(outbound_messages=[_NetmailAdapter(nm)],
                                  data_dir=app.config.get('ECHOMAIL_DATA_DIR', 'data'))
             if result.get('sent', 0) != 1:
@@ -270,14 +301,28 @@ def send_queued_netmail(app, netmail_id):
             nm.is_sent = True
             nm.sent_at = datetime.utcnow()
             nm.error_message = None
+            nm.next_attempt_at = None
             log.messages_sent = 1
             log.status = 'success'
             # Commit the acknowledgment before processing peer replies.
             db.session.commit()
             for message in result.get('received', []):
                 if message.get('area_tag'):
-                    logger.warning('Direct peer %s returned unexpected echomail; not imported',
-                                   nm.to_address)
+                    if not endpoint.password:
+                        # Unauthenticated peer: netmail only (Audit M-4).
+                        logger.warning('Direct peer %s returned echomail on a non-secure '
+                                       'session; not imported', nm.to_address)
+                        continue
+                    # A configured, password-authenticated link: we already
+                    # sent M_GOT, so the peer has deleted its copy. Import
+                    # it through the normal path instead of losing it.
+                    try:
+                        with db.session.begin_nested():
+                            if _import_message(network, message) > 0:
+                                log.messages_received = (log.messages_received or 0) + 1
+                    except Exception:
+                        logger.exception('Could not import echomail returned by direct peer %s',
+                                         nm.to_address)
                     continue
                 try:
                     with db.session.begin_nested():
@@ -304,8 +349,18 @@ def send_queued_netmail(app, netmail_id):
                 nm.error_message = None
                 log.messages_sent = 1
             else:
-                nm.status = 'queued'
-                nm.error_message = f'Direct delivery failed: {detail}'
+                nm.delivery_attempts = (nm.delivery_attempts or 0) + 1
+                if nm.delivery_attempts >= MAX_DIRECT_ATTEMPTS:
+                    nm.status = 'failed'
+                    nm.next_attempt_at = None
+                    nm.error_message = (f'Direct delivery gave up after '
+                                        f'{nm.delivery_attempts} attempts: {detail}')
+                else:
+                    nm.status = 'queued'
+                    nm.next_attempt_at = datetime.utcnow() + _next_delay(nm.delivery_attempts)
+                    nm.error_message = (f'Direct delivery failed (attempt '
+                                        f'{nm.delivery_attempts} of {MAX_DIRECT_ATTEMPTS}; next '
+                                        f'retry after {nm.next_attempt_at:%Y-%m-%d %H:%M} UTC): {detail}')
             transcript.append(detail)
             logger.warning('Direct netmail %s: %s', nm.id, detail)
         finally:

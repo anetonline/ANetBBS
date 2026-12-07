@@ -1034,8 +1034,8 @@ set `DOOR_ABORT_KEY` in the environment of the BBS service:
 | Value | Effect |
 | --- | --- |
 | *(unset)* | Ctrl+] then `q` (default) |
-| `Ctrl-^`, `Ctrl-\`, or `0x1e` style hex | Use that control key instead |
-| `none` | Interception off: the door gets a fully transparent stream. The only ways out are the door exiting, the idle timeout, or the caller disconnecting. |
+| `Ctrl-^`, `Ctrl-\`, or `0x1e` style hex | Use that control key instead (`Ctrl+^`, `^^`, `Ctrl+\` and `^\` also work) |
+| `none` (also `off`, `disabled`, `false`) | Interception off: the door gets a fully transparent stream. The only ways out are the door exiting, the idle timeout, or the caller disconnecting. |
 
 Unrecognised values fall back to Ctrl+] so a typo can never remove the
 caller's way out of a stuck door. Only control codes are accepted
@@ -1061,17 +1061,14 @@ Enter; an aborted or idle-aborted local door shows its message and
 returns to the menu. Idle-timeout behavior, however, is **not** the
 same everywhere:
 
-- **DOS doors** (`door_dos`/`door_dosemu`): 60-second idle timeout
-  (configurable via `DOOR_IDLE_TIMEOUT`), auto-closes if no traffic
-  flows in either direction.
-- **Web rlogin play**: 300-second idle timeout, same `DOOR_IDLE_TIMEOUT`
-  variable, different default for this path.
-- **Terminal (telnet/SSH) rlogin play** — the path used for A-Net
-  Online's own game server above: **no idle timeout at all**. A
-  session that goes silent (remote end hangs without closing the
-  socket) will sit there until the caller sends Ctrl+]q or the remote
-  socket actually closes/EOFs. If you hit a door that can go quiet
-  mid-session, budget for this — nothing will auto-recover it.
+- **Local doors** (native, DOS, DOSEMU): 60-second idle timeout
+  (`DOOR_IDLE_TIMEOUT`); the door is closed if no traffic flows in
+  either direction. A game can opt out by unticking **Auto-abort on inactivity** on
+  its edit page (for chat doors such as MRC or IRC clients).
+- **rlogin and telnet game servers** (terminal and web play, including
+  A-Net Online's own server above): 300-second idle timeout, the same
+  `DOOR_IDLE_TIMEOUT` variable with a longer default for these paths.
+  Setting `DOOR_IDLE_TIMEOUT` overrides both defaults.
 
 ## Acting as an rlogin game-server target (inbound)
 

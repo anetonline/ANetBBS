@@ -196,9 +196,12 @@ def post_lastcaller_to_interbbs(caller_log_row):
         return
     if caller_log_row.origin_bbs is not None:
         return
+    from ..models import User
+    caller_user = User.query.get(caller_log_row.user_id) if caller_log_row.user_id else None
+    # Sysop-flagged accounts (bots, service accounts) are never relayed.
+    if caller_user is not None and caller_user.hide_from_last_callers:
+        return
     if current_app.config.get('LASTCALLERS_HIDE_SYSOP'):
-        from ..models import User
-        caller_user = User.query.get(caller_log_row.user_id) if caller_log_row.user_id else None
         if caller_user is not None and caller_user.is_admin:
             return
     network = _configured_network(current_app.config.get('LASTCALLERS_INTERBBS_NETWORK_ID'))

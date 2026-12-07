@@ -12,6 +12,7 @@ Main entry point for the web interface
 import eventlet
 eventlet.monkey_patch()
 
+import re
 import os
 import platform
 import sys
@@ -61,6 +62,19 @@ def _source_tree_root():
     """Real path of the source checkout this package runs from (L-18)."""
     return os.path.realpath(
         os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir))
+
+
+
+def _portable_column_ddl(ddl, dialect):
+    """SQLite-style ALTER TABLE types that PostgreSQL rejects: an integer
+    default on a BOOLEAN column, and the DATETIME type name. Rewritten
+    for non-SQLite engines only; SQLite DDL is left exactly as before."""
+    if dialect == 'sqlite':
+        return ddl
+    if re.search(r'\bBOOLEAN\b', ddl, re.I):
+        ddl = re.sub(r'\bDEFAULT\s+0\b', 'DEFAULT FALSE', ddl, flags=re.I)
+        ddl = re.sub(r'\bDEFAULT\s+1\b', 'DEFAULT TRUE', ddl, flags=re.I)
+    return re.sub(r'^\s*DATETIME\b', 'TIMESTAMP', ddl, flags=re.I)
 
 
 def create_app(config_name=None):
@@ -278,6 +292,9 @@ def create_app(config_name=None):
                 ((request.blueprint == 'file_queue' and current_user.is_admin) or
                  request.endpoint in ('files.delete_file', 'file_areas.manage_delete'))):
             from flask import abort
+            from .features.file_queue_schema import queue_schema_ready
+            if queue_schema_ready(app):
+                return None  # another process finished the upgrade
             abort(503, description=app.config['FILE_QUEUE_MIGRATION_WARNING'])
 
     @app.before_request
@@ -1288,11 +1305,22 @@ def _lightweight_migrate(app):
     # the generic additive sweep cannot safely migrate this table.
     from .features.file_queue_schema import migrate_file_queue_startup
     migrate_file_queue_startup(app)
+    if not app.config.get('TESTING'):
+        # Resolve publication markers a crash left behind, then drop
+        # private files nothing refers to any more. Never fatal.
+        try:
+            from .features.file_ingest import (recover_publication_journals,
+                                               sweep_private_storage)
+            recover_publication_journals(app)
+            sweep_private_storage(app)
+        except Exception:
+            app.logger.exception('File library startup maintenance failed')
 
     engine = db.engine
     insp = _inspect(engine)
 
     def _ensure_column(table, col_name, ddl):
+        ddl = _portable_column_ddl(ddl, engine.dialect.name)
         try:
             existing = {c['name'] for c in insp.get_columns(table)}
             if col_name in existing:
@@ -1334,6 +1362,8 @@ def _lightweight_migrate(app):
     _ensure_column('users', 'auth_version', 'VARCHAR(64)')
     _ensure_column('password_reset_tokens', 'auth_version', 'VARCHAR(64)')
     _ensure_column('netmail_messages', 'delivery_started_at', 'TIMESTAMP')
+    _ensure_column('netmail_messages', 'delivery_attempts', 'INTEGER NOT NULL DEFAULT 0')
+    _ensure_column('netmail_messages', 'next_attempt_at', 'TIMESTAMP')
 
     # Posts: pinning + locking
     _ensure_column('posts', 'is_pinned',
@@ -1361,6 +1391,10 @@ def _lightweight_migrate(app):
     _ensure_column('users', 'is_locked', 'BOOLEAN NOT NULL DEFAULT 0')
     # Users: opt out of the public /watch live-activity page.
     _ensure_column('users', 'public_watch_optout', 'BOOLEAN NOT NULL DEFAULT 0')
+    # Users: sysop flag to keep an account (e.g. a bot) out of Last Callers.
+    _ensure_column('users', 'hide_from_last_callers', 'BOOLEAN NOT NULL DEFAULT FALSE')
+    # Users: emailed-link verification, separate from NUV approval.
+    _ensure_column('users', 'email_verified', 'BOOLEAN NOT NULL DEFAULT FALSE')
     # Users: Internet Mail (username@domain) opt-in. Both columns are
     # index=True on the model -- create_all() only adds indexes when
     # creating a table fresh, so an upgrading install needs the matching
@@ -1446,6 +1480,8 @@ def _lightweight_migrate(app):
                    'BOOLEAN NOT NULL DEFAULT 1')
     _ensure_column('echomail_networks', 'binkp_tls',
                    'BOOLEAN NOT NULL DEFAULT 0')
+    _ensure_column('echomail_networks', 'require_cram',
+                   'BOOLEAN NOT NULL DEFAULT FALSE')
     # Optional short domain-suffix override -- see the field's own comment
     # in models.py. NULL for existing networks preserves current behavior.
     _ensure_column('echomail_networks', 'ftn_domain', 'VARCHAR(8)')

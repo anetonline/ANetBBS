@@ -64,6 +64,9 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+    # The opt-in graceful HTTP drain (ANETBBS_GRACEFUL_SHUTDOWN) can take
+    # up to 15 s; Docker's default 10 s stop would SIGKILL it early.
+    stop_grace_period: 20s
     restart: unless-stopped
 
   terminal:

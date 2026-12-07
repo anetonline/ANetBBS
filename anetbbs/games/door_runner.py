@@ -2363,13 +2363,26 @@ async def _drain_stale_session_input(session, timeout=0.05):
     short-timeout drain pattern BBSSession.init_session already uses for
     telnet negotiation leftovers."""
     import asyncio
+    # Telnet callers: track the IAC parser state across what we discard,
+    # and leave it for door_input_decoder() to continue from.
+    flt = None
+    if getattr(session, 'telnet_input', False):
+        from .telnet_input import TelnetInputFilter
+        flt = TelnetInputFilter()
     try:
         while True:
             pending = await asyncio.wait_for(session.reader.read(4096), timeout=timeout)
             if not pending:
                 break
+            if flt is not None and isinstance(pending, (bytes, bytearray)):
+                flt.feed(bytes(pending))
     except (asyncio.TimeoutError, Exception):
         pass
+    if flt is not None:
+        try:
+            session._telnet_filter_carry = flt
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------------------

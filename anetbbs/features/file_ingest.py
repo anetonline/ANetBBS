@@ -53,6 +53,12 @@ def authorize_upload(user, area=None, *, password=None, check_password=True):
     """Check current account and area policy before any storage write."""
     if not _enabled('FILE_UPLOADS_ENABLED', True):
         raise UploadError('File uploads are disabled.', 'files.intake.disabled', 404)
+    from .file_queue_schema import queue_schema_ready
+    if not queue_schema_ready(current_app._get_current_object()):
+        # Covers every process, including the terminal one, which never
+        # runs the startup upgrade itself.
+        raise UploadError('File uploads are disabled: file queue upgrade needs '
+                          'administrator attention.', 'files.intake.disabled', 503)
     user = _user(user)
     if user is None or not user.is_active or user.is_locked:
         raise UploadError('This account cannot upload files.', 'files.intake.forbidden', 403)
@@ -65,6 +71,7 @@ def authorize_upload(user, area=None, *, password=None, check_password=True):
     if not evaluate_access(user, level):
         raise UploadError('This account cannot upload files.', 'files.intake.forbidden', 403)
     if area is None:
+        _check_private_storage_separate()
         return
     area = db.session.get(FileArea, area.id, populate_existing=True)
     if area is None or not area.is_active:
@@ -78,8 +85,7 @@ def authorize_upload(user, area=None, *, password=None, check_password=True):
     permission = (area.upload_permission or 'users').lower()
     if permission not in ('users', 'sysop') or (permission == 'sysop' and not user.is_admin):
         raise UploadError('Uploads to this file area are not permitted.', 'files.intake.area_forbidden', 403)
-    if not area.storage_path:
-        raise UploadError('This file area has no storage path.', 'files.intake.storage_missing')
+    _check_private_storage_separate()
     if check_password and area.password and not hmac.compare_digest(
             str(password or '').encode('utf-8'), area.password.encode('utf-8')):
         raise UploadError('Incorrect area password.', 'files.area.incorrect_password', 403)
@@ -96,7 +102,11 @@ def _overlap(a, b):
         return False
 
 
-def _private_directory():
+def _check_private_storage_separate():
+    """Refuse intake when a public area directory overlaps the private
+    queue. Checked on uploads and reviews only: running it on every lock
+    (as reads also take the lock) let one misconfigured area break every
+    download on the BBS."""
     path = _qdir()
     public = [a.storage_path for a in FileArea.query.all() if a.storage_path]
     public.append(current_app.config.get('UPLOADS_DIR') or
@@ -104,6 +114,10 @@ def _private_directory():
     if any(_overlap(path, os.path.realpath(p)) for p in public):
         raise UploadError('Quarantine must be separate from public storage.',
                           'files.intake.private_storage')
+
+
+def _private_directory():
+    path = _qdir()
     os.makedirs(path, mode=0o700, exist_ok=True)
     if os.name == 'posix':
         os.chmod(path, 0o700)
@@ -233,7 +247,9 @@ def _review_lock(entry):
 
 
 def _target_directory(area):
-    return os.path.realpath(area.storage_path if area else
+    # An area without a storage path keeps its files in UPLOADS_DIR, as
+    # top-level uploads do (the listings already handle such rows).
+    return os.path.realpath(area.storage_path if area is not None and area.storage_path else
         current_app.config.get('UPLOADS_DIR') or os.path.join(current_app.config['DATA_DIR'], 'uploads'))
 
 
@@ -316,7 +332,15 @@ def _restore_public_file(private, destination):
 def _publish_locked(path, name, user, area, description, entry=None):
     directory = _target_directory(area)
     os.makedirs(directory, exist_ok=True)
-    actual_name = name if area else uuid.uuid4().hex + os.path.splitext(name)[1]
+    if area is not None and area.storage_path:
+        actual_name = name
+        if entry is not None and os.path.lexists(os.path.join(directory, name)):
+            # Approval used to rename on a clash; without it the entry
+            # could only be rejected. Same base-<id>.ext form as before.
+            base, ext = os.path.splitext(name)
+            actual_name = f'{base}-{int(entry.id)}{ext}'
+    else:
+        actual_name = uuid.uuid4().hex + os.path.splitext(name)[1]
     dest = os.path.join(directory, actual_name)
     fd, hidden = tempfile.mkstemp(prefix='.upload-', dir=directory)
     published, backup, new_identity = False, None, None
@@ -339,7 +363,10 @@ def _publish_locked(path, name, user, area, description, entry=None):
             backup_fd, backup = tempfile.mkstemp(prefix='.replaced-', dir=_private_directory())
             os.close(backup_fd)
             _copy_file_durable(dest, backup)
-            begin_journal(_qdir(), directory, {'operation': 'replace', 'filename': actual_name})
+            begin_journal(_qdir(), directory, {
+                'operation': 'replace', 'filename': actual_name, 'destination': dest,
+                'backup': backup, 'staging': hidden,
+                'previous_upload_ids': [previous.id for previous in existing]})
             journal_started = True
             for previous in existing:
                 _cancel_distribution(previous, dest)
@@ -353,15 +380,32 @@ def _publish_locked(path, name, user, area, description, entry=None):
             if existing:
                 raise UploadError('A file record already uses this path.', 'files.intake.collision', 409)
             _invalidate_thumbnail(area, actual_name)
-            begin_journal(_qdir(), directory, {'operation': 'publish', 'filename': actual_name})
+            begin_journal(_qdir(), directory, {
+                'operation': 'publish', 'filename': actual_name, 'destination': dest,
+                'staging': hidden})
             journal_started = True
-            # Atomic, complete and exclusive. Unsupported hard-link filesystems
-            # fail closed rather than expose a partial destination.
+            # Atomic, complete and exclusive where hard links work.
             try:
                 os.link(hidden, dest)
             except FileExistsError as error:
                 raise UploadError('A file with this name already exists. Rename your contribution.',
                                   'files.intake.collision', 409) from error
+            except OSError:
+                # FAT/exFAT, some CIFS/sshfs mounts: no hard links. Fall
+                # back to an exclusive create plus durable copy, as the
+                # upload code did before. The journal covers a crash
+                # during the copy.
+                try:
+                    out_fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                except FileExistsError as error:
+                    raise UploadError('A file with this name already exists. Rename your contribution.',
+                                      'files.intake.collision', 409) from error
+                # Record the new file's identity before copying so a
+                # failed copy is recognised and removed on rollback.
+                out_stat = os.fstat(out_fd)
+                new_identity = (out_stat.st_dev, out_stat.st_ino)
+                published = True
+                _copy_file_durable(hidden, out_fd)
         published = True
         _fsync_directory(directory)
         with open(path, 'rb') as source:
@@ -598,7 +642,18 @@ def withdraw_own_upload(record, user):
         if record.uploader_id != actor.id or FileQueueEntry.query.filter_by(
                 published_upload_id=record.id).first() is not None:
             raise UploadError('SysOp access is required.', 'files.intake.sysop_required', 403)
-    return _withdraw_upload(record, actor)
+    record = _withdraw_upload(record, actor)
+    if not actor.is_admin:
+        # An owner deleting their own unreviewed upload expects it gone;
+        # there is no review history to keep a private copy for.
+        private = record.file_path
+        try:
+            if (private and os.path.dirname(os.path.realpath(private)) == _qdir()
+                    and os.path.isfile(_queue_path(private))):
+                os.unlink(private)
+        except (OSError, UploadError):
+            current_app.logger.exception('Could not remove withdrawn private copy')
+    return record
 
 
 def _withdraw_upload(record, actor, entry=None):
@@ -617,13 +672,29 @@ def _withdraw_upload(record, actor, entry=None):
         if entry is None:
             entry = FileQueueEntry.query.filter_by(published_upload_id=record.id).first()
         _invalidate_thumbnail(record.file_area, record.filename)
+        if not os.path.lexists(source):
+            # The binary is already gone (deleted outside the BBS). There
+            # is nothing to keep privately; retire the row so it can be
+            # removed instead of failing on every attempt.
+            record.is_public = False
+            if entry is not None:
+                entry.status, entry.reviewed_by_id, entry.reviewed_at = 'withdrawn', actor.id, datetime.utcnow()
+            _cancel_distribution(record, source)
+            db.session.add(UserActivity(user_id=actor.id, activity_type='file_review',
+                                        details=f'file_upload_id={record.id}: withdrawn (file missing)',
+                                        service='files'))
+            _invalidate_listing(record.file_area)
+            db.session.commit()
+            return record
         fd, private = tempfile.mkstemp(prefix='.withdrawn-', dir=_private_directory())
         os.close(fd)
         original = os.stat(source)
         journal_started = False
         try:
             _copy_file_durable(source, private)
-            begin_journal(_qdir(), directory, {'operation': 'withdraw', 'filename': record.filename})
+            begin_journal(_qdir(), directory, {
+                'operation': 'withdraw', 'filename': record.filename, 'destination': source,
+                'backup': private, 'upload_id': record.id})
             journal_started = True
             os.unlink(source)
             _fsync_directory(directory)
@@ -673,3 +744,140 @@ def _withdraw_entry_locked(entry, reviewer):
     if entry.status != 'approved' or not entry.published_upload:
         raise UploadError('No linked publication to withdraw.', 'files.intake.not_published', 409)
     return withdraw_upload(entry.published_upload, reviewer, entry)
+
+
+def _recover_one(marker_path):
+    """Reconcile one leftover publication marker with the database.
+
+    Returns a short description of what was done, or raises UploadError
+    when the marker can't be resolved safely (it is then left in place
+    and the area stays closed, as before).
+    """
+    import json as _json
+    with open(marker_path, 'rb') as source:
+        payload = _json.loads(source.read(512 * 1024))
+    directory = payload['directory']
+    meta = payload.get('metadata') or {}
+    operation = meta.get('operation')
+    dest = meta.get('destination')
+    staging = meta.get('staging')
+    backup = meta.get('backup')
+
+    def _in_dir(path):
+        return bool(path) and os.path.dirname(os.path.realpath(path)) == os.path.realpath(directory)
+
+    def _in_queue(path):
+        return bool(path) and os.path.dirname(os.path.realpath(path)) == _qdir()
+
+    if not _in_dir(dest) or (staging and not _in_dir(staging)) or (backup and not _in_queue(backup)):
+        raise UploadError('Publication marker predates recovery support or has unexpected paths; '
+                          'review it manually.', 'files.intake.recovery_needed', 503)
+    with _private_lock('.publish-' + hashlib.sha256(
+            os.path.normcase(os.path.realpath(directory)).encode()).hexdigest()):
+        if not os.path.lexists(marker_path):
+            return 'already resolved'
+        if operation == 'publish':
+            committed = FileUpload.query.filter_by(file_path=dest, is_public=True).first()
+            if committed is None and os.path.lexists(dest) and not os.path.islink(dest):
+                # The database never recorded this file; publish only ran
+                # when the name was free, so it is our uncommitted copy.
+                os.unlink(dest)
+            outcome = 'kept committed upload' if committed else 'removed uncommitted file'
+        elif operation == 'replace':
+            ids = meta.get('previous_upload_ids') or []
+            previous = FileUpload.query.filter(FileUpload.id.in_(ids)).all() if ids else []
+            committed = bool(previous) and all(p.file_path == backup for p in previous)
+            if not committed:
+                # Database still points at the original: put it back.
+                if not backup or not os.path.isfile(backup):
+                    raise UploadError('Replacement backup missing; review manually.',
+                                      'files.intake.recovery_needed', 503)
+                _restore_public_file(backup, dest)
+                os.unlink(backup)
+            outcome = 'kept replacement' if committed else 'restored original'
+        elif operation == 'withdraw':
+            record = db.session.get(FileUpload, meta.get('upload_id'))
+            committed = record is not None and not record.is_public and record.file_path == backup
+            if not committed:
+                if not os.path.lexists(dest):
+                    if not backup or not os.path.isfile(backup):
+                        raise UploadError('Withdrawal copy missing; review manually.',
+                                          'files.intake.recovery_needed', 503)
+                    _restore_public_file(backup, dest)
+                if backup and os.path.isfile(backup):
+                    os.unlink(backup)
+            outcome = 'kept withdrawal' if committed else 'restored published file'
+        else:
+            raise UploadError('Unknown publication marker; review manually.',
+                              'files.intake.recovery_needed', 503)
+        if staging and os.path.lexists(staging) and not os.path.islink(staging):
+            os.unlink(staging)
+        _fsync_directory(directory)
+        end_journal(_qdir(), directory)
+        return outcome
+
+
+def recover_publication_journals(app):
+    """Startup reconciliation of publication markers left by a crash.
+
+    Before this, a crash (OOM, power loss, a restart mid-upload) left a
+    marker that closed the whole area to uploads and downloads until
+    someone found and deleted a hidden file by hand.
+    """
+    results = []
+    with app.app_context():
+        qdir = _qdir()
+        if not os.path.isdir(qdir):
+            return results
+        for name in sorted(os.listdir(qdir)):
+            if not (name.startswith('.publication-') and name.endswith('.json')):
+                continue
+            path = os.path.join(qdir, name)
+            try:
+                outcome = _recover_one(path)
+                app.logger.warning('File library: recovered interrupted publication %s: %s',
+                                   name, outcome)
+                results.append((name, outcome))
+            except Exception as error:
+                db.session.rollback()
+                app.logger.error('File library: could not recover %s (%s); the area stays '
+                                 'closed until it is reviewed. See docs/45-file-upload-moderation.md.',
+                                 name, error)
+                results.append((name, None))
+    return results
+
+
+def sweep_private_storage(app, *, stale_seconds=86400):
+    """Remove private files nothing refers to any more: crashed intakes
+    older than a day, review lock files, and withdrawn/replaced copies
+    whose FileUpload row is gone (deleted from the admin)."""
+    import time as _time
+    removed = 0
+    with app.app_context():
+        qdir = _qdir()
+        if not os.path.isdir(qdir):
+            return 0
+        referenced = {os.path.realpath(p) for (p,) in db.session.query(FileUpload.file_path)
+                      .filter(FileUpload.is_public.isnot(True)) if p}
+        referenced |= {os.path.realpath(p) for (p,) in db.session.query(
+            FileQueueEntry.quarantine_path).filter(FileQueueEntry.status == 'pending') if p}
+        pending_ids = {str(i) for (i,) in db.session.query(FileQueueEntry.id)
+                       .filter(FileQueueEntry.status == 'pending')}
+        cutoff = _time.time() - stale_seconds
+        for name in os.listdir(qdir):
+            path = os.path.join(qdir, name)
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            try:
+                old = os.path.getmtime(path) < cutoff
+                if name.startswith('.intake-') and old and os.path.realpath(path) not in referenced:
+                    os.unlink(path); removed += 1
+                elif (name.startswith('.review-') and name.endswith('.lock')
+                      and name[len('.review-'):-len('.lock')] not in pending_ids and old):
+                    os.unlink(path); removed += 1
+                elif (name.startswith(('.withdrawn-', '.replaced-')) and old
+                      and os.path.realpath(path) not in referenced):
+                    os.unlink(path); removed += 1
+            except OSError:
+                app.logger.exception('File library: could not remove private file %s', name)
+    return removed

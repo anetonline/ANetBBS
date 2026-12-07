@@ -111,18 +111,19 @@ def test_legacy_clean_returns_do_not_fabricate_protocol_completion(frames,
     assert peer.closed
 
 
-@pytest.mark.parametrize('early_eobs', [1, 2])
-def test_ack_between_interleaved_eobs_invalidates_completion(early_eobs, tmp_path, monkeypatch):
+@pytest.mark.parametrize('early_eobs,completed', [(0, True), (1, True), (2, False)])
+def test_ack_between_interleaved_eobs(early_eobs, completed, tmp_path, monkeypatch):
     peer = ScriptedSocket([
         *[command(binkp.CMD_EOB) for _ in range(early_eobs)], got_for_offer,
         *[command(binkp.CMD_EOB) for _ in range(2 - early_eobs)],
     ])
     client = client_for(peer, monkeypatch)
     result = client.poll([_FakeMessage()], data_dir=str(tmp_path))
-    # The legacy receive loop still credits early EOBs to finish promptly,
-    # but GOT interrupted their sequence. Fewer than two fresh peer EOBs
-    # were observed after it; that does not prove a complete empty round.
-    assert result['session_completed'] is False
+    # EOB, GOT, EOB is binkd's normal two-batch end: the GOT closes batch
+    # one and the second EOB ends the empty batch two (audit after
+    # v1.1.95; FTS-1026 sec. 6). Two EOBs before the ack cannot both
+    # follow the transfer, so that order still reads as incomplete.
+    assert result['session_completed'] is completed
     assert result['sent'] == 1
     assert peer.eob_attempts == 2
 

@@ -323,7 +323,7 @@ Read this whole file before exposing the BBS to the internet.
   settings only from root-owned `/etc/anetbbs.install`, never from the
   service account's files, and they don't run any code the service
   account can modify as root. See
-  [12 — Upgrading](12-upgrading.md#web-upgrades-and-the-trusted-release-feed).
+  [12 — Upgrading](12-upgrading.md#auto-update-admin-ui).
 - **Signed, forward-only web upgrades.** Web upgrades require a release
   signed by a key in `/etc/anetbbs/release-signers` (an operator can
   turn this off for a private feed), refuse revoked keys and denylisted

@@ -52,8 +52,15 @@ def _quote(identifier):
 def _integrity(connection):
     _require(connection.execute('PRAGMA integrity_check').fetchall() == [('ok',)],
              'SQLite integrity check failed; no migration was committed')
-    _require(not connection.execute('PRAGMA foreign_key_check').fetchall(),
-             'SQLite foreign key check failed; no migration was committed')
+    # Only the rebuilt table is checked. ANetBBS ran SQLite with foreign
+    # keys off for years, so older databases commonly hold orphan rows in
+    # unrelated tables (e.g. tic_files pointing at a deleted upload). The
+    # migration doesn't touch those rows, and refusing to run because of
+    # them left uploads disabled on every boot with no clear cause.
+    violations = connection.execute('PRAGMA foreign_key_check(file_queue)').fetchall()
+    _require(not violations,
+             'SQLite foreign key check failed for file_queue (%d row(s), first: %r); '
+             'no migration was committed' % (len(violations), violations[:3]))
 
 
 def _schema_state(connection):
@@ -138,8 +145,58 @@ def _check_non_sqlite_queue(app):
     reference = any(key.get('constrained_columns') == ['published_upload_id'] and
                     key.get('referred_table') == 'file_uploads' and key.get('referred_columns') == ['id']
                     for key in inspector.get_foreign_keys('file_queue'))
-    _require(nullable and unique and reference,
-             'Automatic file queue rebuild supports SQLite only; upgrade this queue schema manually')
+    if nullable and unique and reference:
+        return
+    _require(db.engine.dialect.name == 'postgresql',
+             'Automatic file queue upgrade supports SQLite and PostgreSQL only; '
+             'upgrade this queue schema manually')
+    # PostgreSQL can alter the table in place inside one transaction.
+    with db.engine.begin() as conn:
+        if 'published_upload_id' not in columns:
+            conn.exec_driver_sql('ALTER TABLE file_queue ADD COLUMN published_upload_id '
+                                 'INTEGER REFERENCES file_uploads(id)')
+        conn.exec_driver_sql('ALTER TABLE file_queue ALTER COLUMN file_area_id DROP NOT NULL')
+        if not unique:
+            conn.exec_driver_sql('CREATE UNIQUE INDEX IF NOT EXISTS ' + _PUBLISHED_INDEX +
+                                 ' ON file_queue (published_upload_id)')
+
+
+_READY_CACHE = {}
+_READY_MAX_AGE = 30.0
+
+
+def queue_schema_ready(app, *, max_age=_READY_MAX_AGE):
+    """Read-only check, cached briefly, that the live database has the
+    current file_queue schema.
+
+    Every process uses this, not only the one that ran the startup
+    upgrade: the terminal process never runs it, and a process whose
+    own attempt failed should notice when another one has finished it.
+    """
+    import time
+    from sqlalchemy import inspect
+    from ..models import db
+
+    key = app.config.get('SQLALCHEMY_DATABASE_URI')
+    now = time.monotonic()
+    cached = _READY_CACHE.get(key)
+    if cached is not None and now - cached[1] < max_age:
+        return cached[0]
+    try:
+        with app.app_context():
+            names = {c['name'] for c in inspect(db.engine).get_columns('file_queue')}
+        ready = 'published_upload_id' in names
+    except Exception:
+        ready = False
+    _READY_CACHE[key] = (ready, now)
+    if ready and app.config.get('FILE_QUEUE_MIGRATION_FAILED'):
+        # Another process completed the upgrade: lift this process's guard.
+        if 'file_queue_uploads_before_failure' in app.extensions:
+            app.config['FILE_UPLOADS_ENABLED'] = app.extensions.pop(
+                'file_queue_uploads_before_failure')
+        app.config['FILE_QUEUE_MIGRATION_FAILED'] = False
+        app.config['FILE_QUEUE_MIGRATION_WARNING'] = None
+    return ready
 
 
 def migrate_file_queue_startup(app):
@@ -173,8 +230,10 @@ def migrate_file_queue_startup(app):
         app.config['FILE_UPLOADS_ENABLED'] = False
         app.config['FILE_QUEUE_MIGRATION_FAILED'] = True
         app.config['FILE_QUEUE_MIGRATION_WARNING'] = warning
+        _READY_CACHE.pop(app.config.get('SQLALCHEMY_DATABASE_URI'), None)
         app.logger.warning('%s (%s)', warning, error)
         return None
+    _READY_CACHE.pop(app.config.get('SQLALCHEMY_DATABASE_URI'), None)
     if 'file_queue_uploads_before_failure' in app.extensions:
         app.config['FILE_UPLOADS_ENABLED'] = app.extensions.pop('file_queue_uploads_before_failure')
     app.config['FILE_QUEUE_MIGRATION_FAILED'] = False
@@ -359,10 +418,23 @@ def _migrate_file_queue_sqlite(path, *, timeout=5):
             finally:
                 connection.execute('PRAGMA foreign_keys=ON')
     except FileQueueMigrationError:
+        _discard_backup(backup)
         raise
     except (OSError, sqlite3.Error) as error:
+        _discard_backup(backup)
         raise FileQueueMigrationError('Migration failed; no queue migration was committed') from error
     return {'changed': True, 'backup_path': str(backup), 'backup_sha256': digest}
+
+
+def _discard_backup(backup):
+    """Nothing was committed, so the pre-migration copy is not needed.
+    Keeping one full database copy per failed attempt (e.g. every restart
+    while another service holds a write lock) could fill the disk."""
+    if backup is not None:
+        try:
+            Path(backup).unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def main(argv=None):

@@ -16,6 +16,8 @@
 | 5010† | TCP   | off     | MRC bridge (native `umrc-client`) | Raw-TCP listener so `umrc-client` can connect directly to the same bridge, no separate `umrc-bridge` process — see `docs/27-mrc-chat.md` | `mrc_tcp_listen_port` (`mrc_tcp_enabled`) in `mrc/bridge/config.json` |
 | 6400  | TCP   | off     | PETSCII (40-col) | Commodore 64/128 terminal support, fixed 40-column | `PETSCII40_PORT` (`PETSCII40_ENABLED`) |
 | 6401  | TCP   | off     | PETSCII (80-col) | Commodore 64/128 terminal support, fixed 80-column | `PETSCII80_PORT` (`PETSCII80_ENABLED`) |
+| 6402  | TCP   | off     | Enhanced Client | Optional Enhanced Client add-on listener (see `docs/37-enhanced-client.md`) | `ENHANCED_PORT` (`ENHANCED_ENABLED`) |
+| 25    | TCP   | off     | Internet Mail (SMTP) | Inbound mail for `username@yourdomain` (`anetbbs-mail` unit; see `docs/19-email.md`) | `SMTP_LISTEN_PORT` (`MAIL_ENABLED`) |
 
 \* `install.sh` always derives `MRC_BRIDGE_PORT` as `WEB_PORT + 1` (5001
 on the standard `WEB_PORT=5000`) and writes it to both `.env` and
@@ -90,6 +92,7 @@ port-remap escape hatch available if your platform doesn't allow that).
 | 24554 | TCP   | BinkP poll to a FidoNet hub                       |
 | 21    | TCP   | FTP fetch of `sbbsimsg.lst` from `vert.synchro.net` (daily) |
 | 80/443| TCP   | QWK download from a hub that uses HTTP            |
+| 587/465/25 | TCP | Outbound email (verification, password resets, Internet Mail) through the SMTP relay set in Admin |
 | 53    | UDP   | DNS lookups for any hostname-based config         |
 
 ## Firewall rules (iptables)

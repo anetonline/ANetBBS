@@ -60,7 +60,9 @@ The wizard asks every question it needs, roughly in this order:
   [27 — MRC chat](27-mrc-chat.md) for the difference.
 - **Enable inter-BBS Instant Messaging (MSP/SYSTAT — privileged ports
   18/11)? Enable Finger (privileged port 79)? Enable BinkP (FidoNet
-  inbound mail, port 24554)?**
+  inbound mail, port 24554)? Enable Internet Mail (SMTP receiver,
+  privileged port 25)?** Internet Mail needs an MX record and a host
+  that doesn't block port 25; see [19 — Internet Mail](19-email.md).
 - *(if nginx enabled)* **Enable SSL via Let's Encrypt?**
 - **Optional extras**: DOSBox-staging (DOS door games), dosemu2
   (`door_dosemu` game type — TW2002-style doors needing a real

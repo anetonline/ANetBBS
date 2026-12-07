@@ -310,7 +310,12 @@ control sequences are stripped before display.
 - ANetBBS does not independently verify SPF or DKIM on inbound messages.
   DNSBL checks are configurable and fail open on lookup timeouts/errors so
   resolver problems do not silently block all legitimate mail.
-- Null-sender bounce/DSN messages are not accepted.
+- Null-sender (`MAIL FROM:<>`) bounce/DSN messages are accepted and
+  delivered like any other message to a valid local recipient.
 - The Internet Mail feature does not provide a generic mailbox for
   `Sysop@raspberrypi.local`; user addresses use the domain configured in
   Internet Mail Settings.
+- With `ANETBBS_GRACEFUL_SHUTDOWN=true`, stopping `anetbbs-mail` lets a
+  message already in progress finish before the listener exits; new
+  connections get a temporary `421` and the sender retries later. See
+  [44 — Graceful HTTP and SMTP shutdown](44-graceful-shutdown.md).

@@ -156,6 +156,15 @@ class SmtpShutdownTests(unittest.IsolatedAsyncioTestCase):
         await self.coordinator.finish()
         self.assertEqual(self.rows(), [])
 
+    async def test_noop_cannot_hold_a_transaction_open_through_shutdown(self):
+        # Audit after v1.1.95: NOOP used to answer 250 and keep the
+        # session (and the shutdown) waiting indefinitely.
+        reader, writer = await self.mail()
+        self.coordinator.request_shutdown()
+        self.assertTrue((await self.command(reader, writer, 'NOOP')).startswith('421'))
+        self.assertEqual(await self.reply(reader), '')
+        await asyncio.wait_for(self.coordinator.finish(), 2)
+
     async def test_rset_finishes_the_admitted_transaction_without_opening_another(self):
         reader, writer = await self.mail()
         self.coordinator.request_shutdown()

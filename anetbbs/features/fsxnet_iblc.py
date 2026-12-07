@@ -258,6 +258,25 @@ async def _scroll_lightbar(session, rows, render_header, render_row,
             return ('key', key, sel)
 
 
+def _without_hidden_local_accounts(query):
+    """Hide this BBS's own entries for accounts the sysop flagged with
+    User.hide_from_last_callers. New logins by those accounts are never
+    broadcast (fsxnet_sync.post_lastcall_to_fsxnet), but rows posted
+    before the flag was set are still in the table; this keeps them off
+    the local list too. Remote BBSes' rows are never touched."""
+    from flask import current_app
+    from ..models import db, FsxnetLastCaller, User
+    from ..echomail.fsxnet_sync import _bbs_name
+    hidden = [name[:80] for (name,) in db.session.query(User.username)
+              .filter(User.hide_from_last_callers.is_(True)) if name]
+    if not hidden:
+        return query
+    ours = _bbs_name(current_app)[:100]
+    return query.filter(db.not_(db.and_(
+        FsxnetLastCaller.bbs_name == ours,
+        FsxnetLastCaller.alias.in_(hidden))))
+
+
 async def show_last_callers(session, args=None) -> None:
     """Entry point -- matches lastcallers.show_last_callers(session,
     args)'s own signature convention."""
@@ -268,7 +287,7 @@ async def show_last_callers(session, args=None) -> None:
         with _app().app_context():
             from flask import current_app
             from ..models import FsxnetLastCaller
-            rows = (FsxnetLastCaller.query
+            rows = (_without_hidden_local_accounts(FsxnetLastCaller.query)
                     .order_by(FsxnetLastCaller.created_at.desc())
                     .limit(200).all())
             iblc_enabled = current_app.config.get('FSXNET_IBLC_ENABLED', False)

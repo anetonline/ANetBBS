@@ -13,6 +13,11 @@ import time
 logger = logging.getLogger(__name__)
 WEB_DRAIN_SECONDS = 15
 _EXIT_RESERVE_SECONDS = .1
+# Before a shutdown signal nothing is time-critical, so the watchdog and
+# monitor wake rarely instead of 100 times a second for the life of the
+# process. After the signal they poll every 10 ms as before.
+_IDLE_POLL_SECONDS = .25
+_DRAIN_POLL_SECONDS = .01
 
 
 def _force_exit(shutdown, native_threading):
@@ -41,7 +46,7 @@ def _start_deadline_watchdog(shutdown):
             # warning and actual process exit, rather than adding it afterwards.
             if deadline is not None and time.monotonic() >= deadline - _EXIT_RESERVE_SECONDS:
                 _force_exit(shutdown, native_threading)
-            native_time.sleep(.01)
+            native_time.sleep(_IDLE_POLL_SECONDS if deadline is None else _DRAIN_POLL_SECONDS)
 
     native_threading.Thread(target=watch, daemon=True).start()
 
@@ -166,7 +171,7 @@ def install_web_shutdown(app, socketio):
 
     def monitor():
         while not shutdown.stopping:
-            socketio.sleep(.01)
+            socketio.sleep(_IDLE_POLL_SECONDS)
         logger.info('Web drain started; total budget %ss from signal', WEB_DRAIN_SECONDS)
         try:
             # Close Engine.IO, NOT Socket.IO namespaces: a namespace-level
@@ -175,7 +180,7 @@ def install_web_shutdown(app, socketio):
         except Exception:
             logger.exception('Error closing Socket.IO transports during web drain')
         while shutdown.active:
-            socketio.sleep(.01)
+            socketio.sleep(_DRAIN_POLL_SECONDS)
         # In Eventlet mode this raises SystemExit in the server's hub. It is
         # after response close. The native deadline stays armed until actual
         # process exit, including if stop or a transport teardown gets stuck.

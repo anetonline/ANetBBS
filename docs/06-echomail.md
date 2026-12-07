@@ -184,6 +184,32 @@ fill in your assigned FTN address / packet ID and password on the
 seeded network row(s) at **Admin → Echomail Networks**, subscribe to
 whichever areas you want, and activate the network.
 
+## Hiding an account from Last Callers
+
+A bot or service account that logs in and out all day can bury real
+callers in every Last Callers list. To keep one out, open **Admin →
+Users → Manage** for that account and tick **Hide from Last Callers**.
+Admin → Last Callers lists every account that has it set.
+
+A flagged account's logins:
+
+- never appear in the terminal Last Callers screen, the inline "Last
+  10 Callers" block, the web one-liners page, or the "recent callers"
+  widgets on the admin dashboard and Pulse;
+- are never relayed to InterBBS Last Callers (`ANET_LASTCALLERS`) or
+  broadcast to fsxNet IBLC. This BBS's own earlier IBLC entries for the
+  account are also hidden from the local fsxNet Last Callers list;
+- are still written to the caller log. The sysop views (Admin → Last
+  Callers, Admin → Caller Log, the terminal sysop menu, anetbbs-cfg and
+  the console add-on) still show them, as do the login counts and
+  statistics.
+
+The filter applies when a list is shown, so setting the flag hides the
+account's earlier logins too, and clearing it brings them back. Entries
+already relayed to other BBSes before the flag was set can't be
+recalled. This works alongside the BBS-wide **Hide sysop logins**
+setting on Admin → Last Callers; either one hides a login.
+
 ## fsxNet IBOL / IBLC
 
 Real wire-format InterBBS Oneliners + Last Callers over fsxNet's
@@ -407,6 +433,37 @@ Note: netmail currently only has a **web** UI — there's no terminal
 menu action for it yet (unlike echomail, which has both `echo`/
 `echo_post` terminal actions and a web view).
 
+### How netmail is routed (normal, Crash, Hold)
+
+- **Normal netmail** goes into the next packet for the network's hub
+  (or is collected by a downstream node when it polls in) and the hub
+  routes it on.
+- **Crash** (the Crash box on the compose form) is delivered directly to
+  the recipient, not through the hub. ANetBBS looks the address up in
+  your BinkP connections (Admin → BinkP Nodes) first, then in the latest
+  imported nodelist for the network's domain (`IBN`/`INA` entries,
+  including custom ports), and dials it straight away. If that fails the
+  message stays queued and is retried on later polls with a growing
+  delay (15 minutes, doubling up to 12 hours). After 10 failed attempts
+  it is marked **failed** with the last error shown on the message. A
+  Crash message is never put in the hub's packet, so a recipient with no
+  BinkP listener and no nodelist entry can't get one; send it normally.
+- **Hold** keeps the message until the recipient polls in to collect it.
+
+The network-wide **Default: Crash** and **Default: Direct** settings
+(Admin → Echomail Networks → edit) only set the crash attribute in the
+packet header of netmail that still travels via the hub, so the
+receiving systems treat it as urgent. They don't switch a network's
+netmail to direct delivery; tick Crash on a message for that. The
+network's domain for the address and nodelist checks is its **FTN
+domain** setting, or, when that's blank, the first word of the network
+name (for example `fsxnet` for "fsxNet Network").
+
+A direct session to a node with no configured password is treated as
+insecure: only netmail is accepted from it, and file requests or other
+files it offers are refused. Echomail returned on a password-protected
+direct session is imported normally.
+
 ## Per-board ↔ per-area
 
 Boards and echomail areas are intentionally separate concepts:
@@ -439,8 +496,22 @@ The `anetbbs-web` process spins up a background poller that:
    packet).
 
 Poll status/history is visible at **Admin → Echomail Networks →
-Poll Logs** (`/admin/echomail/logs`) — filterable by network, showing
-start/completion time, sent/received counts, and any error.
+Poll Logs** (`/admin/echomail/logs`) — filterable by network. Each row
+shows start/completion time, the type (`both`, `send` or `receive`;
+a direct Crash netmail delivery is logged as `send`), status, and:
+
+- **Session**: *completed* when the BinkP session ended with the proper
+  end-of-batch exchange, *incomplete* when it ended early, *—* for
+  non-BinkP polls and older rows.
+- **Sent**: messages sent; a *GOT* tag means the count is of messages
+  the peer acknowledged.
+- **Pending for peer**: messages offered in this poll that the peer
+  didn't acknowledge; they stay queued for the next poll.
+- **Received**, and any error or warning in **Detail**, plus a link to
+  the full session transcript.
+
+A poll whose peer reported an error (M_ERR) or left messages
+unacknowledged shows a yellow *partial* status instead of success.
 
 ### Self-referential poll skip (informational, not an error)
 

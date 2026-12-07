@@ -156,11 +156,17 @@ sudo systemctl enable --now anetbbs-finger
 sudo cp deploy/anetbbs-binkp.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now anetbbs-binkp
+
+# Internet Mail (SMTP receiver, port 25) — only with MAIL_ENABLED=true in
+# .env, an MX record, and a host that allows port 25 (see docs/19-email.md)
+sudo cp deploy/anetbbs-mail.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now anetbbs-mail
 ```
 
-Both templates already carry `AmbientCapabilities=CAP_NET_BIND_SERVICE`
-where needed (Finger binds the privileged port 79) so they don't need
-to run as root.
+These templates already carry `AmbientCapabilities=CAP_NET_BIND_SERVICE`
+where needed (Finger binds the privileged port 79, Internet Mail port
+25) so they don't need to run as root.
 
 ## 6. Privileged ports (MSP/SYSTAT)
 

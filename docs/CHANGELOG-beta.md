@@ -5776,7 +5776,7 @@ Final shake-out before tagging the alpha.
   stay in the schema for now to avoid alpha migration churn.
 - Zero outstanding `TODO`/`FIXME`/`XXX`/`HACK` markers in our code
   (matches in vendored Synchronet `.js` stubs are upstream's).
-- New top-level [`FEATURES.md`](../FEATURES.md) — single-page inventory
+- New top-level `FEATURES.md` (since removed) — single-page inventory
   of every user-visible feature for the alpha.
 - `docs/00-overview.md` updated with the gallery feature.
 - `docs/PORTS.md` + `deploy/README.md` now document the Finger

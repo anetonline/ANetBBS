@@ -18,7 +18,11 @@ watchdog also covers a blocked Eventlet hub or transport-disconnect callback.
 The final 100 ms are reserved for bounded warning emission and actual process
 exit. A stuck log handler cannot prevent exit. Normal draining exits after
 admitted responses close. This fits both the 20-second user-unit and 45-second
-system-unit stop limits; the feature does not change those units.
+system-unit stop limits; the feature does not change those units. Under
+Docker, the compose file gives the web service `stop_grace_period: 20s`
+and the single-container supervisor `stopwaitsecs=20`; stop a single
+container with `docker stop -t 25` (Docker's default is 10 seconds). See
+[22 — Containers](22-containers.md).
 
 Socket.IO transports, including Engine.IO polling and WebSocket connections,
 are excluded from the ordinary HTTP request barrier. Engine.IO connections

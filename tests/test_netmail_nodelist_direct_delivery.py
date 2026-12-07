@@ -166,6 +166,18 @@ class DirectDeliveryTests(unittest.TestCase):
         self.assertEqual(args['packet_password'], '')
         self.assertEqual(EchomailPollLog.query.one().node_id, node.id)
 
+    def test_passwordless_direct_session_is_marked_insecure(self):
+        ctor, _ = self.send(self.message())
+        self.assertTrue(ctor.call_args.kwargs['insecure_session'])
+
+    def test_configured_node_with_password_is_not_insecure(self):
+        db.session.add(BinkPNode(name='Recipient', network_id=self.network.id,
+                                 ftn_address='1:123/999.0@fidonet', password='NODE-SECRET',
+                                 binkp_host='configured.example', binkp_port=12345))
+        db.session.commit()
+        ctor, _ = self.send(self.message())
+        self.assertFalse(ctor.call_args.kwargs['insecure_session'])
+
     def test_configured_password_survives_nodelist_host_lookup(self):
         db.session.add(BinkPNode(name='Recipient', network_id=self.network.id,
                                 ftn_address='1:123/999', password='NODE-SECRET'))
@@ -249,6 +261,64 @@ class DirectDeliveryTests(unittest.TestCase):
                 self.assertIsNone(nm.sent_at)
                 self.assertIsNone(nm.delivery_started_at)
                 self.assertTrue(nm.error_message)
+
+    def test_failed_direct_send_backs_off_then_gives_up(self):
+        nm = self.message()
+        self.send(nm, side_effect=ConnectionRefusedError('refused'))
+        self.assertEqual((nm.status, nm.delivery_attempts), ('queued', 1))
+        self.assertIsNotNone(nm.next_attempt_at)
+        self.assertGreater(nm.next_attempt_at, datetime.utcnow() + timedelta(minutes=10))
+        # Scheduled retry skips it until the backoff has passed.
+        with patch.object(direct, 'send_queued_netmail') as retry:
+            self.assertEqual(direct.retry_queued_netmail(self.app, self.network), 0)
+        retry.assert_not_called()
+        nm.next_attempt_at = datetime.utcnow() - timedelta(seconds=1)
+        db.session.commit()
+        with patch.object(direct, 'send_queued_netmail') as retry:
+            self.assertEqual(direct.retry_queued_netmail(self.app, self.network), 1)
+        # After the last allowed attempt it is marked failed, not retried.
+        nm.delivery_attempts = direct.MAX_DIRECT_ATTEMPTS - 1
+        nm.next_attempt_at = None
+        db.session.commit()
+        self.send(nm, side_effect=ConnectionRefusedError('refused'))
+        self.assertEqual(nm.status, 'failed')
+        self.assertIn('gave up', nm.error_message)
+
+    def test_configured_peer_echomail_is_imported_not_discarded(self):
+        db.session.add(BinkPNode(name='Recipient', network_id=self.network.id,
+                                 ftn_address='1:123/999.0@fidonet', password='NODE-SECRET',
+                                 binkp_host='configured.example', binkp_port=12345))
+        db.session.commit()
+        with patch.object(poller, '_import_message', return_value=1) as import_echo:
+            self.send(self.message(), result={'sent': 1, 'received': [
+                {'area_tag': 'SOME.ECHO', 'body': 'x'}]})
+        import_echo.assert_called_once()
+
+    def test_running_direct_send_does_not_block_hub_poll(self):
+        db.session.add(EchomailPollLog(network_id=self.network.id, poll_type='send',
+                                       status='running', started_at=datetime.utcnow()))
+        db.session.commit()
+        with patch.object(poller, '_run_client',
+                          return_value={'sent': 0, 'received': []}) as hub:
+            poller._do_poll(self.app, self.network)
+        hub.assert_called_once()
+
+    def test_claim_skips_rows_claimed_elsewhere_and_release_requeues(self):
+        # Audit after v1.1.95: the listener claims queued netmail
+        # atomically, so a row a direct retry already claimed is not also
+        # handed to a node polling in.
+        a = self.message(is_crash=False)
+        b = self.message(is_crash=False)
+        NetmailMessage.query.filter_by(id=b.id).update({'status': 'sending'})
+        db.session.commit()
+        claimed = tosser.claim_netmail([a, b])
+        self.assertEqual([m.id for m in claimed], [a.id])
+        self.assertEqual(a.status, 'sending')
+        self.assertEqual(tosser.claim_netmail([a]), [])
+        tosser.release_netmail(claimed)
+        db.session.expire_all()
+        self.assertEqual(db.session.get(NetmailMessage, a.id).status, 'queued')
+        self.assertEqual(db.session.get(NetmailMessage, b.id).status, 'sending')
 
     def test_retry_clears_previous_error(self):
         nm = self.message(error_message='Previous failure')
@@ -364,10 +434,12 @@ class DirectDeliveryTests(unittest.TestCase):
         source = Path(__file__).resolve().parents[1] / 'anetbbs' / 'web_app.py'
         tree = ast.parse(source.read_text())
         names = {'_lightweight_migrate', '_seed_default_hub_identity',
-                 '_backfill_binkp_node_network_id'}
+                 '_backfill_binkp_node_network_id', '_portable_column_ddl'}
         functions = ast.Module(body=[node for node in tree.body
             if isinstance(node, ast.FunctionDef) and node.name in names], type_ignores=[])
-        namespace = {'db': db, 'datetime': datetime, 'os': os, '__name__': 'anetbbs.web_app'}
+        import re
+        namespace = {'db': db, 'datetime': datetime, 'os': os, 're': re,
+                     '__name__': 'anetbbs.web_app'}
         exec(compile(functions, str(source), 'exec'), namespace)
         network_id = self.network.id
         db.session.remove()
@@ -406,11 +478,26 @@ class DirectDeliveryTests(unittest.TestCase):
         db.session.expire_all()
         self.assertEqual(crash.status, 'queued')
 
-    def test_network_default_direct_also_resolves_recipient(self):
-        self.network.default_direct = True
-        db.session.commit()
-        ctor, _ = self.send(self.message(is_crash=False))
-        self.assertEqual(ctor.call_args.kwargs['host'], 'recipient.example')
+    def test_network_defaults_route_unmarked_netmail_via_hub(self):
+        # Owner decision (audit after v1.1.95): Default Crash/Direct set
+        # the crash bit on hub-routed netmail, as before v1.1.77. They no
+        # longer force every message onto the direct route.
+        for flag in ('default_direct', 'default_crash'):
+            setattr(self.network, flag, True)
+            db.session.commit()
+            normal = self.message(is_crash=False)
+            ctor, _ = self.send(normal)
+            ctor.assert_not_called()
+            with patch.object(poller, '_run_client',
+                              return_value={'sent': 0, 'received': []}) as hub:
+                poller._do_poll(self.app, self.network)
+            # The unmarked message is offered in the hub packet.
+            self.assertEqual(len(hub.call_args.args[1]), 1)
+            pending = tosser.get_pending_netmail_for_network(self.network.id, include_hold=True)
+            self.assertIn(normal.id, {m.id for m in pending})
+            db.session.delete(normal)
+            setattr(self.network, flag, False)
+            db.session.commit()
 
     def test_hub_polling_in_cannot_pick_up_another_recipients_direct_mail(self):
         crash = self.message()
@@ -509,3 +596,25 @@ class DirectProtocolTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class NetworkDomainTests(unittest.TestCase):
+    """Audit after v1.1.95: with ftn_domain blank, the whole network name
+    ("fsxNet Network") was compared to an address's @domain."""
+
+    def test_domain_from_name_and_explicit_override(self):
+        net = SimpleNamespace
+        self.assertEqual(direct.network_domain(net(ftn_domain='', name='fsxNet Network')), 'fsxnet')
+        self.assertEqual(direct.network_domain(net(ftn_domain=None, name='FidoNet')), 'fidonet')
+        self.assertEqual(direct.network_domain(net(ftn_domain='Agora', name='x y')), 'agora')
+        self.assertEqual(direct.network_domain(net(ftn_domain=None, name='Verylongnetname')), 'verylong')
+        self.assertEqual(direct.network_domain(net(ftn_domain=None, name='')), '')
+
+    def test_suffixed_address_accepted_for_name_derived_domain(self):
+        network = SimpleNamespace(ftn_domain='', name='fsxNet Network', hub_address='21:1/100',
+                                  binkp_host='hub.example', binkp_port=24554,
+                                  binkp_password='', binkp_tls=False, packet_password='')
+        endpoint, error = direct.resolve_endpoint(network, '21:1/100@fsxnet')
+        self.assertIsNone(error)
+        self.assertEqual(endpoint.host, 'hub.example')
+

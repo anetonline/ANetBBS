@@ -177,6 +177,17 @@ class User(UserMixin, db.Model):
     # first place that data is shown to the anonymous public internet, so
     # it gets its own opt-out rather than reusing/overloading another flag.
     public_watch_optout = db.Column(db.Boolean, default=False, nullable=False)
+    # Sysop-set: keep this account out of every Last Callers display and
+    # relay (local terminal/web lists, the admin dashboard and Pulse
+    # widgets, the ANET_LASTCALLERS InterBBS relay, and fsxNet IBLC).
+    # Meant for bots and service accounts that log in and out all day.
+    # The login is still written to CallerLog and shows in the sysop's
+    # caller-log/audit views; only the "last callers" lists skip it.
+    hide_from_last_callers = db.Column(db.Boolean, default=False, nullable=False)
+    # The user clicked their emailed verification link. Kept apart from
+    # is_verified (which also means "sysop approved" under NUV) so that,
+    # with both gates on, verifying the email no longer skips approval.
+    email_verified = db.Column(db.Boolean, default=False, nullable=False)
     # Internet Mail opt-in: `<email_local_part>@<MailConfig.domain>` lands
     # in this user's InternetMail inbox. Gated separately by
     # MailConfig.enabled (whole feature on/off) and MailConfig.min_access_level
@@ -202,6 +213,16 @@ class User(UserMixin, db.Model):
         if self.password_hash:
             self.auth_version = secrets.token_urlsafe(32)
         self.password_hash = generate_password_hash(password)
+
+    def cancel_emailed_links(self):
+        """Void unused password-reset and verification links. Called when
+        the email address changes, so a link sent to the old address
+        stops working (audit after v1.1.95)."""
+        now = datetime.utcnow()
+        for model in (PasswordResetToken, EmailVerifyToken):
+            model.query.filter(model.user_id == self.id,
+                               model.used_at.is_(None)).update(
+                {'used_at': now}, synchronize_session=False)
 
     def ensure_auth_version(self):
         """Give a new account its revocable session generation (audit M-6).
@@ -815,10 +836,14 @@ class EchomailNetwork(db.Model):
 
     # SBBSecho parity:
     # - default_recipient: where netmail addressed to an unknown name lands
-    # - cram_md5: prefer/require CRAM-MD5 BinkP auth (Synchronet default)
+    # - cram_md5: legacy, never read (CRAM-MD5 is always used when the
+    #   hub offers it); superseded by require_cram
+    # - require_cram: refuse to send the password in plain text when
+    #   the hub doesn't offer CRAM-MD5 (off keeps the old fallback)
     # - binkp_tls: implicit TLS for outbound BinkP
     default_recipient = db.Column(db.String(100))
     cram_md5 = db.Column(db.Boolean, default=True)
+    require_cram = db.Column(db.Boolean, default=False, nullable=False)
     binkp_tls = db.Column(db.Boolean, default=False)
 
     # Per-network outbound netmail flavor defaults (FTS-0001 §5.2
@@ -1447,6 +1472,11 @@ class NetmailMessage(db.Model):
     # Lease for recipient-specific delivery. Other queue readers only
     # select 'queued'; interrupted 'sending' claims expire after 30 min.
     delivery_started_at = db.Column(db.DateTime)
+    # Direct (crash) delivery backoff: failed attempts so far and when
+    # the scheduled retry may try again. After MAX_DIRECT_ATTEMPTS the
+    # message is marked 'failed' instead of being dialled forever.
+    delivery_attempts = db.Column(db.Integer, default=0, nullable=False)
+    next_attempt_at = db.Column(db.DateTime)
     # Indexed as of v1.0b2.145 -- poller.py's content-based netmail dedup
     # fallback (v1.0b2.143) filters on this column to bound its lookback
     # window, but without an index that filter does nothing at the SQL

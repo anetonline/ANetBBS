@@ -266,6 +266,7 @@ def send_netmail_direct_now(app, netmail_id: int):
                 password='',
                 transcript=transcript_lines,
                 default_crash=True,
+                insecure_session=True,
             )
             data_dir = app.config.get('ECHOMAIL_DATA_DIR', 'data')
             result = client.poll(outbound_messages=[_NetmailAdapter(nm)],
@@ -474,8 +475,12 @@ def _do_poll(app, network):
     # future polls forever isn't a new risk this introduces: every exit
     # path below (including the except/finally) already unconditionally
     # flips status away from 'running' before returning.
+    # A direct netmail send (poll_type='send') runs its own session to a
+    # different peer and must not block, or be blocked by, the hub poll.
     already_running = EchomailPollLog.query.filter_by(
-        network_id=network.id, status='running').first()
+        network_id=network.id, status='running').filter(
+        db.or_(EchomailPollLog.poll_type.is_(None),
+               EchomailPollLog.poll_type != 'send')).first()
     if already_running:
         stale_cutoff = datetime.utcnow() - timedelta(
             minutes=_STALE_RUNNING_POLL_MINUTES)
@@ -558,13 +563,10 @@ def _do_poll(app, network):
                 NetmailMessage.is_hold.isnot(True),
                 NetmailMessage.is_crash.isnot(True),
             )
+            # Crash-marked messages (excluded above) follow the direct
+            # route and are never put in the hub's packet. The network
+            # defaults only set the crash bit on hub-routed netmail.
             outbound_nm = outbound_nm_query.all()
-            # Scheduled retries follow the same direct route as the
-            # compose-time attempt. Never put a failed crash message in
-            # the hub's packet merely because it remains queued.
-            if network.default_crash or network.default_direct:
-                outbound_nm = []
-                outbound_nm_query = None
 
         outbound = list(outbound_echo) + [_NetmailAdapter(nm) for nm in outbound_nm]
         if network.network_type == 'binkp':
@@ -983,6 +985,7 @@ def _run_client(network, outbound_messages, app, transcript=None):
             default_direct=bool(getattr(network, 'default_direct', False)),
             compress_outbound=bool(getattr(network, 'compress_outbound', False)),
             freq_requests=pending_freqs,
+            require_cram=bool(getattr(network, 'require_cram', False)),
         )
         data_dir = app.config.get('ECHOMAIL_DATA_DIR', 'data')
         # Pick up any pending hatch-out files for this peer (the network's

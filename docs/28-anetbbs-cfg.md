@@ -99,7 +99,7 @@ A blank value on a "nullable" field (shown as `(none)`) means
 "unset," not the empty string — that distinction matters for a few
 fields (e.g. a file area's `Min Upload Level` blank vs. `0`).
 
-## The 17 sections
+## The 18 sections
 
 ### Boards & Message Areas
 Local message boards: name, description, category, sort order, read/write
@@ -168,6 +168,16 @@ Five sub-screens under one menu:
 - **Registration Attempts** — read-only log.
 
 **Web admin only:** the `IpWhitelist` table (rarely touched).
+
+### Internet Mail
+The policy settings stored in the database, the same ones as the web
+admin's Internet Mail settings page: enabled, mail domain, minimum
+access level for users to opt in, maximum message size, maximum
+recipients per message, per-user outbound limits per hour and per day,
+mailbox quota, and attachment count/size limits. The SMTP receiver's
+bind address and port are `.env` settings under **System / Network
+Settings → Internet Mail (SMTP receiver)** and take effect when the
+`anetbbs-mail` service restarts. See [19 — Internet Mail](19-email.md).
 
 ### Games
 Three sub-screens: **Games** (the full `Game` field set — type, drop

@@ -2,6 +2,7 @@
 import ftplib
 import io
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from flask import Flask
 from pyftpdlib.ioloop import IOLoop
@@ -246,7 +247,11 @@ def test_failed_queue_upgrade_disables_human_writes_before_open(ftp_server, comm
     client = _login(ftp_server)
     try:
         ftp_server.app.config['FILE_QUEUE_MIGRATION_FAILED'] = True
-        with pytest.raises(ftplib.error_perm, match='^550 .*upgrade'):
+        # The guard also checks the live schema (another process may have
+        # finished the upgrade); simulate a schema that is still old.
+        with patch('anetbbs.features.file_queue_schema.queue_schema_ready',
+                   return_value=False), \
+                pytest.raises(ftplib.error_perm, match='^550 .*upgrade'):
             client.storbinary(command + ' blocked.txt', io.BytesIO(b'not published'))
         assert sorted(path.name for path in ftp_server.root.iterdir()) == ['public.txt']
         assert client.voidcmd('NOOP').startswith('200 ')

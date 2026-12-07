@@ -397,6 +397,40 @@ def get_pending_netmail_for_network(network_id: int, include_hold=False):
             or (hub is not None and address_key(m.to_address) == hub)]
 
 
+def claim_netmail(netmail_rows: list) -> list:
+    """Atomically move rows from 'queued' to 'sending' and return only the
+    ones this caller won. A node polling in and a direct retry dialling
+    the same node could otherwise both send one message (audit after
+    v1.1.95). Abandoned claims expire via direct_netmail.recover_interrupted."""
+    from ..models import db, NetmailMessage
+
+    claimed = []
+    now = datetime.utcnow()
+    for nm in netmail_rows or []:
+        won = NetmailMessage.query.filter_by(id=nm.id, status='queued').update(
+            {NetmailMessage.status: 'sending', NetmailMessage.delivery_started_at: now},
+            synchronize_session=False)
+        if won:
+            claimed.append(nm)
+    db.session.commit()
+    for nm in claimed:
+        db.session.refresh(nm)
+    return claimed
+
+
+def release_netmail(netmail_rows: list) -> None:
+    """Return claimed rows to the queue after an unaccepted send."""
+    from ..models import db, NetmailMessage
+
+    ids = [nm.id for nm in netmail_rows or []]
+    if ids:
+        NetmailMessage.query.filter(NetmailMessage.id.in_(ids),
+                                    NetmailMessage.status == 'sending').update(
+            {NetmailMessage.status: 'queued', NetmailMessage.delivery_started_at: None},
+            synchronize_session=False)
+        db.session.commit()
+
+
 def mark_netmail_sent(netmail_rows: list) -> int:
     """Mark a list of NetmailMessage rows as sent. Returns count updated.
 
@@ -413,5 +447,6 @@ def mark_netmail_sent(netmail_rows: list) -> int:
         nm.sent_at = now
         nm.status = 'sent'
         nm.is_sent = True
+        nm.delivery_started_at = None
     db.session.commit()
     return len(netmail_rows)

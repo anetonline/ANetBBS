@@ -47,20 +47,23 @@ class NetworkForm(FlaskForm):
     ftn_domain = StringField(
         'Domain suffix override (addr@domain, max 8 chars, optional)',
         validators=[Optional(), Length(max=8)])
-    cram_md5 = BooleanField(
-        'Use CRAM-MD5 for BinkP auth (recommended — required by Synchronet)',
-        default=True)
+    require_cram = BooleanField(
+        'Require CRAM-MD5 (never send the BinkP password in plain text; '
+        'CRAM-MD5 is always used when the hub offers it)',
+        default=False)
     binkp_tls = BooleanField('Use TLS for outbound BinkP', default=False)
     packet_password = PasswordField(
         'Packet Password (FTS-0001 header password — separate from the '
         'BinkP password above; leave blank if this hub doesn\'t require one)',
         validators=[Optional(), Length(max=20)])
     default_crash = BooleanField(
-        'Default: Crash (attempt immediate delivery)', default=False)
+        'Default: Crash (set the crash flag on netmail; it is still sent via the hub)',
+        default=False)
     default_hold = BooleanField(
         'Default: Hold (hold for pickup, don\'t push)', default=False)
     default_direct = BooleanField(
-        'Default: Direct (dial straight to destination, bypass routing)',
+        'Default: Direct (also sets the crash flag on hub-routed netmail; to dial a '
+        'recipient directly, mark that message Crash)',
         default=False)
     compress_outbound = BooleanField(
         'Compress outbound bundles sent to this hub (ArcMail/FTS-0006 ZIP)',
@@ -301,7 +304,7 @@ def new_network():
             qwk_upload_url=form.qwk_upload_url.data or None,
             poll_interval_minutes=form.poll_interval_minutes.data or 60,
             is_active=form.is_active.data,
-            cram_md5=form.cram_md5.data,
+            require_cram=form.require_cram.data,
             binkp_tls=form.binkp_tls.data,
             packet_password=form.packet_password.data or None,
             default_crash=form.default_crash.data,

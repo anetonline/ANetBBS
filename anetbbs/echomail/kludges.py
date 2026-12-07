@@ -29,6 +29,8 @@ This module:
 import json
 import re
 import secrets
+import threading
+import time
 
 SOH = '\x01'
 
@@ -169,12 +171,25 @@ def find_kludge(kludges, name):
     return ''
 
 
-def make_msgid(our_address, serial_hex=None):
-    """Generate an MSGID value with a unique hexadecimal serial.
+_MSGID_LOCK = threading.Lock()
+_MSGID_LAST = [0]
+_MSGID_NIBBLE = secrets.randbelow(16)
 
-    If no serial is supplied, use a random 64-bit value so messages created
-    or packetized in the same second cannot collide.
-    """
+
+def _next_serial():
+    """FTS-0009: the serial is an eight-character hex number, unique per
+    system for three years. seconds*16 plus a per-process nibble wraps
+    only every ~8.5 years; within a process it never repeats, even for
+    many messages in one second (it runs ahead of the clock instead),
+    and two services generating in the same second differ by nibble."""
+    with _MSGID_LOCK:
+        value = max(int(time.time()) * 16 + _MSGID_NIBBLE, _MSGID_LAST[0] + 1)
+        _MSGID_LAST[0] = value
+    return f'{value & 0xFFFFFFFF:08x}'
+
+
+def make_msgid(our_address, serial_hex=None):
+    """Generate an MSGID value with an FTS-0009 eight-digit hex serial."""
     if serial_hex is None:
-        serial_hex = secrets.token_hex(8)
+        serial_hex = _next_serial()
     return f'{our_address} {serial_hex}'

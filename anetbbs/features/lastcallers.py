@@ -17,12 +17,29 @@ from ..core.tz import fmt_eastern
 PAGE_SIZE = 20
 
 
+def exclude_hidden_accounts(query):
+    """Drop CallerLog rows for local accounts the sysop has flagged with
+    User.hide_from_last_callers (bots, service accounts). Rows with no
+    local user (InterBBS imports) are always kept. Used by every Last
+    Callers list, including the admin dashboard and Pulse widgets; the
+    sysop's caller-log/audit views deliberately do NOT use it."""
+    from ..models import db, CallerLog, User
+    hidden_ids = db.session.query(User.id).filter(
+        User.hide_from_last_callers.is_(True))
+    # notin_ on a subquery, not a join: callers may already have joined
+    # User themselves (recent_callers_query does for hide_sysop).
+    return query.filter(db.or_(CallerLog.user_id.is_(None),
+                               CallerLog.user_id.notin_(hidden_ids)))
+
+
 def recent_callers_query(limit=200):
     """Shared query builder for every user-facing Last Callers display
     (terminal full view, terminal inline block, web oneliners page --
     NOT the admin audit view, which always shows everything).
 
-    Applies the LASTCALLERS_HIDE_SYSOP filter: excludes CallerLog rows
+    Always excludes accounts flagged hide_from_last_callers (see
+    exclude_hidden_accounts). Also applies the LASTCALLERS_HIDE_SYSOP
+    filter: excludes CallerLog rows
     for a local login by an is_admin user. Uses an outer join so rows
     with no local user_id at all (InterBBS-imported entries, which
     never carry a real user_id -- see interbbs_sync.py's
@@ -33,7 +50,8 @@ def recent_callers_query(limit=200):
     from flask import current_app
     from ..models import db, CallerLog, User
 
-    query = CallerLog.query.order_by(CallerLog.started_at.desc())
+    query = exclude_hidden_accounts(
+        CallerLog.query.order_by(CallerLog.started_at.desc()))
     if current_app.config.get('LASTCALLERS_HIDE_SYSOP'):
         # isnot(True), not is_(False) -- a legacy/migrated User row with
         # is_admin IS NULL (nullable column, no DB-level default) must

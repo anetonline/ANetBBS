@@ -169,8 +169,9 @@ def test_failed_upgrade_disables_uploads_then_restores_configured_policy(legacy,
     assert 'Check the server logs' in app.config['FILE_QUEUE_MIGRATION_WARNING']
     assert legacy.read_bytes() == before
     assert rows(legacy) == original
-    backup, = legacy.parent.glob('.file-queue-migration-backups/*')
-    assert rows(backup) == original
+    # Nothing was committed, so the failed attempt's backup is discarded
+    # (one full copy per failed restart could fill the disk).
+    assert not list(legacy.parent.glob('.file-queue-migration-backups/*'))
     assert schema.migrate_file_queue_startup(app)['changed'] is True
     assert app.config['FILE_UPLOADS_ENABLED'] is uploads_enabled
     assert app.config['FILE_QUEUE_MIGRATION_FAILED'] is False
@@ -226,7 +227,7 @@ def test_non_sqlite_schema_gate_requires_current_constraints(legacy):
     db.init_app(app)
     try:
         with app.app_context():
-            with pytest.raises(FileQueueMigrationError, match='supports SQLite only'):
+            with pytest.raises(FileQueueMigrationError, match='supports SQLite and PostgreSQL only'):
                 _check_non_sqlite_queue(app)
             migrate_file_queue_sqlite(legacy, offline_confirmed=True)
             _check_non_sqlite_queue(app)

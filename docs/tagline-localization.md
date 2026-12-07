@@ -2,8 +2,8 @@
 
 The 215 bundled taglines have Spanish translations. They share the existing
 `MenuTranslation` catalogue with the rest of the web and terminal interface.
-English remains in `data/default_taglines.txt` and in `Tagline.text`; no schema
-migration or rewriting of the tagline pool is required.
+English remains in `anetbbs/data/default_taglines.txt` (in the program
+tree, not `DATA_DIR`) and in `Tagline.text`; no schema migration or rewriting of the tagline pool is required.
 
 ## Selection and composition
 
@@ -42,27 +42,10 @@ languages fall back to the original English phrase.
 The fixed `User.tagline` and profile signature are separate features and are
 unchanged. Existing published bodies are never rewritten or translated on read.
 
-## Terminal encodings and validation
+## Terminal encodings
 
 All stock Spanish phrases round-trip through UTF-8 and CP437. ASCII/PETSCII
 picker previews are transliterated for display while the selected, stored text
-remains Unicode Spanish. This does not claim a physical C64/terminal test.
-
-The localization tests use synthetic normal accounts, real CSRF/login/language
-forms, every web composer, a real ANEdit send path, and captured bytes from
-`BBSSession.write`. The browser screenshot was made on an isolated local app:
+remains Unicode Spanish.
 
 ![Spanish stock-tagline selector](images/taglines-es.jpg)
-
-Run the relevant regression set with:
-
-```sh
-python -m pytest -q tests/test_taglines_i18n.py \
-  tests/test_taglines_i18n_surfaces.py tests/test_taglines_i18n_terminal.py \
-  tests/test_taglines_model_and_admin.py tests/test_taglines_web_compose_integration.py \
-  tests/test_terminal_tagline_prompt.py tests/test_anedit_tagline_toggle.py \
-  tests/test_read_echo_area_reply_tagline_prompt.py tests/test_docs_categories.py
-```
-
-The focused GitHub Actions workflow runs that set on Linux. It supplements the
-existing checks; it does not replace or disable the full Docker test workflow.

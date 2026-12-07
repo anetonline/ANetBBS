@@ -1,109 +1,103 @@
 # File intake and moderation queue
 
-Gallery, file-area, Smart Upload, SysOp and terminal contributions use one
-intake path. Existing account and area permissions still apply. The queue is
-off by default (`FILE_MOD_QUEUE_ENABLED=false`); ordinary uploads, including
-SysOp uploads, can publish without ClamAV, as on existing installations.
-Scanning remains optional: a positive infection is rejected, while an absent
-scanner or scanner failure does not by itself block publication. Archive
-integrity checks still apply. This phase adds no strict scan policy.
+Every upload from the web (gallery, file areas, Smart Upload, the SysOp
+upload page) and from the terminal goes through one intake path. FTP is
+the exception; see [FTP uploads](#ftp-uploads) below.
 
-## Private review and publication
+## Who may upload
 
-Set `FILE_MOD_QUEUE_ENABLED=true` to hold non-admin web/terminal contributions
-for review. A pending contribution has a private queue entry and payload,
-including a gallery contribution without a file area. It is not a public
-gallery record, area file, share or queued network distribution. Only a SysOp
-can download the private review attachment or approve it. SysOp contributions
-retain the existing direct-publication exemption.
+An upload is refused before anything is written unless all of these hold:
 
-Approval rechecks the contributor and area permissions, invokes the optional
-scanner again and validates the archive. An infection or corrupt archive leaves
-the contribution private and pending; approval can be retried after resolving
-the problem. An absent scanner is not presented as a completed clean scan and
-does not prevent approval under this phase's compatibility policy.
+- `FILE_UPLOADS_ENABLED=true` (the default). Set it to `false` to turn off
+  every web and terminal upload.
+- The account is active and not locked, and its access level is at least
+  `FILE_UPLOAD_MIN_ACCESS_LEVEL` (default `0`) and the area's own upload
+  level.
+- With `REGISTRATION_REQUIRE_VERIFIED_EMAIL=true`, the account has a
+  verified email address.
+- The account's **No files** access flag is off (Admin → Users → edit).
+- The file queue database upgrade has finished (see
+  [Upgrades](#upgrades-and-recovery)).
 
-Publication records the original contributor and the binary served by the
-gallery and area. Repeated approval cannot create a second publication.
-Withdrawal hides the gallery and area entry, revokes shares and cancels
-distribution that has not already been admitted. It cannot retrieve copies
-already downloaded or distributed. A transfer already admitted under the
-publication lock can finish using its opened descriptor or private terminal
-snapshot.
+## The moderation queue
 
-The upstream Compact/Full controls and background NAS cache remain in use.
-Hot, stale and in-flight listings do not authorize a download or make private
-or withdrawn payloads public. Publication invalidates the listing generation;
-read paths also check current publication state while a refresh is pending.
+The queue is off by default (`FILE_MOD_QUEUE_ENABLED=false`): uploads
+publish straight away, as on older installs. Set it to `true` to hold
+uploads from non-SysOp callers for review. SysOp uploads always publish
+directly.
 
-## Normal SQLite upgrades and recovery
+A held upload is private. It is not in the gallery, the file area, shares
+or network distribution until a SysOp approves it. Review it under
+**Admin → File Queue** (`/admin/file-queue/`):
 
-The normal application startup migration upgrades the previous `file_queue`
-schema automatically: `file_area_id` becomes nullable and an optional unique
-`published_upload_id` links a decision to one publication. The migrator keeps
-a verified private SQLite backup, preserves existing queue history and public
-file records, and validates integrity and foreign keys before committing.
-Published and private pending payloads stay at their existing paths. A repeat
-startup recognizes the completed schema and does not rebuild it again.
-Automatic rebuilding is limited to SQLite. Other backends must already have
-the required nullable columns, unique publication link and foreign key;
-otherwise uploads stay disabled until an operator migrates that schema.
+- **Download** the private copy to check it.
+- **Approve** publishes it. Approval checks the uploader's and the area's
+  permissions again, runs the optional virus scan again and checks the
+  archive. If any check fails, the upload stays pending and you can try
+  again later. If a file with the same name is already in the area, the
+  new one is published as `name-<queue id>.ext` instead of replacing it.
+- **Reject** discards it.
+- **Withdraw** takes a published upload down again: it disappears from
+  the gallery and file area, its shares stop working and network
+  distribution that hasn't started is cancelled. Copies already
+  downloaded or sent out can't be recalled.
+- The filters show pending, approved, rejected and withdrawn entries.
 
-If the upgrade cannot complete, the BBS continues to start. File uploads and
-queue actions are disabled in that process; existing published downloads remain
-available. Administrators see a persistent warning and the operational log
-records the failure. Human FTP writes are also refused in this recovery state;
-the separate QWK packet protocol is unaffected. No partial queue alteration is
-performed by the generic column migration sweep. Do not ignore the warning or
-use old code to write into a partly reviewed schema.
+Virus scanning (ClamAV) stays optional. A detected infection is always
+rejected; a missing scanner or a scanner error doesn't block publication
+on its own.
 
-Retain the reported backup and associated file storage. Resolve the cause
-(permissions, storage, unsupported schema or integrity failure), stop all BBS
-writers, then retry using the offline recovery command if needed:
+Private copies live in `DATA_DIR/file-queue`. That directory must not be
+inside, or contain, any file area's storage path or `UPLOADS_DIR`;
+uploads and reviews are refused with an error until the overlap is fixed.
+
+## Housekeeping at startup
+
+When the web service starts it:
+
+- finishes or rolls back any publication that a crash or power cut
+  interrupted, using the small journal each publication writes first, so
+  a file is never left half-published;
+- removes private files nothing refers to any more: unfinished uploads
+  older than a day and private copies of deleted entries.
+
+When a publication can't use a hard link (for example the queue and the
+area are on different filesystems or a NAS share), the file is copied
+and synced to disk instead.
+
+## Upgrades and recovery
+
+The first start after upgrading to v1.1.95 or later upgrades the
+`file_queue` table automatically. On SQLite the table is rebuilt with a
+verified backup kept until the rebuild succeeds; queue history, published
+files and pending uploads are kept as they are. On PostgreSQL the missing
+column, nullable area and unique index are added in place. Other database
+engines are not supported for this step.
+
+If the upgrade can't complete, the BBS still starts, but uploads and queue
+actions are switched off and Admin shows a warning; downloads keep
+working. FTP uploads are refused too (QWK packet uploads are not
+affected). Each service checks again about every 30 seconds, so once the
+problem is fixed uploads come back on without a restart.
+
+Fix the cause (file permissions, a full disk, or a database integrity
+error reported in the log). To retry by hand on SQLite, stop **all** BBS
+services first, then run:
 
 ```sh
 python -m anetbbs.features.file_queue_schema \
   --database /absolute/path/to/anetbbs.db --offline-confirmed
 ```
 
-The confirmation asserts that all writers have stopped; it does not detect
-them. Restart affected services after successful recovery. The recovery flag
-is internal process state, not an environment option. Returning to old code
-requires a compatible database and file-storage recovery plan.
+`--offline-confirmed` is your statement that nothing else is writing to
+the database; the command can't detect other writers. Start the services
+again afterwards. Going back to an older ANetBBS version after this
+upgrade needs a database backup from before it.
 
-## FTP compatibility and deferred options
+## FTP uploads
 
-Human FTP uploads remain available under their existing authentication, area
-permissions and overwrite protections. Its post-transfer optional scan and
-accounting are unchanged. FTP is not routed through the web/terminal moderation
-queue in this phase: enabling the queue does not quarantine FTP contributions.
-QWK packet accounts retain their separate protocol.
-
-Two independently reviewable opt-in follow-ups are deferred:
-
-1. Require a completed clean ClamAV result before publication, including direct
-   SysOp publication. Its default would preserve optional scanning; enabling it
-   would require a working engine and current signatures, with unavailable or
-   incomplete scans leaving a contribution private.
-2. Let a SysOp block human FTP `STOR`/`APPE`/`STOU` before a destination is opened,
-   while preserving QWK packet writes. Its default would preserve human FTP.
-
-Neither setting is implemented or enabled by this PR.
-
-## Laboratory checks
-
-Use disposable storage, synthetic accounts and loopback services. Start from
-the previous version's SQLite with both published and pending files; boot the
-new application through its normal migration path, verify preserved rows and
-bytes, and check pending privacy with a warmed listing cache. Repeat on a
-separate copy with a deliberate SQLite DDL failure: startup must succeed,
-uploads must fail and the administrator warning must be visible.
-
-On a fresh default configuration without ClamAV, disable moderation and submit
-ordinary and SysOp contributions through the web/terminal intake. Compare
-publication with upstream. Use an authenticated real FTP client for new-file
-uploads, permitted SysOp appends and rejected unauthorized writes. Run privacy,
-terminal quota, publication, withdrawal and cache regressions separately.
-
-These checks do not certify physical NAS hardware, production migrations,
-power-loss atomicity, live modem sessions or a strict antivirus policy.
+FTP uploads keep their own login, area permissions and overwrite
+protection, and publish immediately: the moderation queue does not hold
+them. If you use the queue, consider giving untrusted callers no FTP
+upload access. QWK packet uploads use their own protocol and are not
+affected by any of this.

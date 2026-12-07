@@ -59,7 +59,9 @@ def _activity_snapshot(now):
 
     recent_callers = []
     try:
-        callers = (CallerLog.query.order_by(CallerLog.started_at.desc())
+        from ..features.lastcallers import exclude_hidden_accounts
+        callers = (exclude_hidden_accounts(CallerLog.query)
+                   .order_by(CallerLog.started_at.desc())
                    .limit(8).all())
         recent_callers = [{
             'username': row.username or '?',

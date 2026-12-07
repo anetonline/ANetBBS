@@ -25,7 +25,7 @@ The update script (8 steps):
    so there's nothing to restore for them.
 3. Stops `anetbbs-web`, `anetbbs` (the unified telnet/SSH/rlogin
    process), and any of `anetbbs-mrc-bridge`/`anetbbs-finger`/
-   `anetbbs-binkp` that are currently running. Also removes the
+   `anetbbs-binkp`/`anetbbs-mail` that are currently running. Also removes the
    legacy split `anetbbs-telnet`/`anetbbs-ssh` units if a very old
    install still has them (replaced by the unified `anetbbs.service`
    back in v1.0a2.10).
@@ -42,9 +42,13 @@ The update script (8 steps):
 7. Updates the database schema — adds missing columns/tables directly
    via a minimal script (deliberately avoids the normal app startup
    path, which would crash on an old schema missing new columns).
+   One exception: the file-queue table rebuild added in v1.1.95 runs at
+   the first normal service start, not here. If it can't run, uploads
+   are switched off and Admin shows a warning; see
+   [45 — File intake and moderation queue](45-file-upload-moderation.md).
 8. Restarts services (only restarts the optional ones —
-   mrc-bridge/finger/binkp — if they were already running before the
-   update) and probes `/healthz` for up to 30 seconds.
+   mrc-bridge/finger/binkp/mail — if they were already running before
+   the update or their `*_ENABLED` setting is on in `.env`) and probes `/healthz` for up to 30 seconds.
 
 If the web service fails to start after restart, the script
 **automatically rolls back** — no prompt — restoring `.env`, the DB
@@ -122,13 +126,13 @@ your install dir, so it survives a reboot). Find it with
 didn't note it down. Restore with:
 
 ```
-sudo systemctl stop anetbbs-web anetbbs anetbbs-mrc-bridge anetbbs-finger anetbbs-binkp
+sudo systemctl stop anetbbs-web anetbbs anetbbs-mrc-bridge anetbbs-finger anetbbs-binkp anetbbs-mail
 sudo cp /opt/anetbbs/data/backups/anetbbs-backup-YYYYMMDDHHMMSS/.env.bak /opt/anetbbs/.env
 sudo cp /opt/anetbbs/data/backups/anetbbs-backup-YYYYMMDDHHMMSS/anetbbs.db.bak /opt/anetbbs/data/anetbbs.db
-sudo systemctl start anetbbs-web anetbbs anetbbs-mrc-bridge anetbbs-finger anetbbs-binkp
+sudo systemctl start anetbbs-web anetbbs anetbbs-mrc-bridge anetbbs-finger anetbbs-binkp anetbbs-mail
 ```
 
-Only start the optional services (mrc-bridge/finger/binkp) if you were
+Only start the optional services (mrc-bridge/finger/binkp/mail) if you were
 actually running them before.
 
 ## What's safe to skip

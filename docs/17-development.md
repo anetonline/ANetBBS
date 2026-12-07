@@ -128,9 +128,12 @@ above to find your script. Drop-file generation, terminal I/O,
 ANSI/CP437 passthrough, and user info injection are all handled the
 same generic way every other door type gets them.
 
-**When the shim isn't enough:** drop a real Synchronet install in
-`/usr/local/sbbs/` and set `SBBS_PATH` in `.env`. The launcher detects
-`jsexec` and prefers it over the shim.
+**When the shim isn't enough:** install real Synchronet. The launcher
+prefers `jsexec` over the shim and looks for it in this order: the
+`SBBS_JSEXEC` setting (full path to the binary), the game's Synchronet
+exec dir, the `SBBSEXEC` setting (Synchronet's `exec` directory), then
+`/sbbs/exec`, `/opt/synchronet/exec`, `/usr/local/sbbs/exec`, and your
+`PATH`. Set these in `.env`; there is no `SBBS_PATH` setting.
 
 See [`15-synchronet-compat.md`](15-synchronet-compat.md) for the
 complete shim API surface and known gaps.

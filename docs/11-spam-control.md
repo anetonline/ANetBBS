@@ -27,6 +27,32 @@ in until a sysop clicks Approve at **Admin → Pending Users**.
 
 Approval triggers an automatic welcome PM.
 
+**With email verification on as well** (SMTP configured), the new user
+also gets a verification link. Clicking it confirms the address but does
+**not** approve the account: it still waits for a sysop, and a login
+attempt says it is awaiting approval. Without NUV, clicking the link
+activates the account straight away.
+
+### Requiring a verified email (`REGISTRATION_REQUIRE_VERIFIED_EMAIL`)
+
+```
+REGISTRATION_REQUIRE_VERIFIED_EMAIL=true
+NUV_ENABLED=false
+```
+
+Self-service signup where every account must confirm its email before
+it can sign in or upload files. It needs working outbound SMTP and a
+canonical HTTPS `PUBLIC_BASE_URL` (the link is built from it, never from
+the request's host). Registration is refused with "temporarily
+unavailable" while either is missing, and also while `NUV_ENABLED=true`,
+since the two modes don't combine; use NUV with ordinary email
+verification instead if you want both a confirmed address and sysop
+approval.
+
+Changing an account's email address (by the user or in Admin) cancels
+any password-reset and verification links already sent to the old
+address.
+
 ## 3. Manual IP bans
 
 **Admin → IP Bans** (`/admin/ip-bans`). Ban a single IP or a CIDR
@@ -83,9 +109,11 @@ on every add/toggle/delete — no manual reload step needed.
 FILE_MOD_QUEUE_ENABLED=true
 ```
 
-Non-admin uploads land in `data/file-queue/` with a `FileQueueEntry`
-row. **Admin → File Queue** lets sysop approve (publishes to area)
-or reject (deletes from quarantine).
+Non-admin web and terminal uploads are held privately in
+`data/file-queue/` with a `FileQueueEntry` row. **Admin → File Queue**
+lets the sysop approve (publish to the area), reject (discard) or later
+withdraw them. FTP uploads are not queued. See
+[45 — File intake and moderation queue](45-file-upload-moderation.md).
 
 ## 10. Closing registration entirely / invite codes
 
