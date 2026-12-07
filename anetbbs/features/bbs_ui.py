@@ -18,6 +18,7 @@ import asyncio
 import os
 import logging
 import re
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from ..core.tz import fmt_eastern
 
@@ -2370,17 +2371,21 @@ class BBSMenuUI:
 
     async def list_files(self):
         """Browse file areas, download via ZMODEM/YMODEM/XMODEM, upload via ZMODEM."""
-        from anetbbs.models import FileUpload, FileArea, FileAreaCategory, TicFile
+        from anetbbs.models import db, User, FileUpload, FileArea, FileAreaCategory, TicFile
         from .xfer import available_protocols
         from .ansi_ui import FG, RESET, BOLD
         app = _app()
 
         while True:
             with app.app_context():
-                is_sysop = bool(self.session.user.get('is_admin'))
+                actor = db.session.get(User, self.session.user.get('id'), populate_existing=True)
+                if (actor is None or not actor.is_active or actor.is_locked
+                        or (actor.access_flags and actor.access_flags.no_files)):
+                    return
+                is_sysop = bool(actor.is_admin)
                 # Sysop sees ALL areas (active + inactive, public + sysop-only).
                 # Regular users only see active non-sysop areas.
-                user_level = int((self.session.user or {}).get('access_level', 10))
+                user_level = int(actor.access_level)
                 if is_sysop:
                     areas = (FileArea.query
                              .order_by(FileArea.sort_order, FileArea.name).all())
@@ -2398,15 +2403,8 @@ class BBSMenuUI:
                 area_rows = []
                 for a in areas:
                     if a.storage_path and os.path.isdir(a.storage_path):
-                        # Count directly from disk (matches web view)
-                        try:
-                            cnt = sum(
-                                1 for f in os.listdir(a.storage_path)
-                                if not f.startswith('.')
-                                and os.path.isfile(
-                                    os.path.join(a.storage_path, f)))
-                        except OSError:
-                            cnt = 0
+                        from anetbbs.web.file_areas import _area_file_stats
+                        cnt, _size = _area_file_stats(a, user=actor)
                     else:
                         up_cnt = FileUpload.query.filter(
                             FileUpload.file_area_id == a.id,
@@ -2648,7 +2646,7 @@ class BBSMenuUI:
         about building batch download, just replacing how you select
         files for it). U still uploads, same as before.
         """
-        from anetbbs.models import FileUpload, TicFile, User, FileArea
+        from anetbbs.models import db, FileUpload, TicFile, User, FileArea
         from .ansi_ui import FG, RESET, BOLD, ui_width, banner
         app = _app()
         batch_set = set()
@@ -2660,13 +2658,24 @@ class BBSMenuUI:
             _name_w = max(24, _w - 44)
             with app.app_context():
                 f_list = []
+                actor = db.session.get(User, self.session.user.get('id'), populate_existing=True)
+                if (actor is None or not actor.is_active or actor.is_locked
+                        or (actor.access_flags and actor.access_flags.no_files)):
+                    return
+                if area_filter == 'area':
+                    from .access_control import evaluate_access
+                    current_area = db.session.get(FileArea, area_id, populate_existing=True)
+                    if (current_area is None or (not current_area.is_active and not actor.is_admin)
+                            or not evaluate_access(actor, current_area.min_access_level,
+                                is_sysop_only=current_area.is_sysop_only, bypass_admin=True)):
+                        return
 
                 if area_filter == 'area' and storage_path and os.path.isdir(storage_path):
                     # Primary path: read files from disk (matches web view)
                     from anetbbs.web.file_areas import _scan_area as _disk_scan
                     area_obj = FileArea.query.get(area_id)
                     if area_obj:
-                        disk_files = _disk_scan(area_obj)
+                        disk_files = _disk_scan(area_obj, user=actor)
                         for df in disk_files:
                             full_desc = (df.get('description') or '').strip()
                             f_list.append({
@@ -2677,7 +2686,7 @@ class BBSMenuUI:
                                 'who':  'FidoNet' if full_desc else 'sysop',
                                 'desc': full_desc.split('\n')[0][:60],
                                 'desc_full': full_desc,
-                                'path': os.path.join(storage_path, df['name']),
+                                'path': os.path.join(area_obj.storage_path, df['name']),
                                 'date': df.get('mtime'),
                                 'area_id_for_web': area_id,
                             })
@@ -2938,6 +2947,74 @@ class BBSMenuUI:
 
         await self.session.read_line(f"\r\n{FG['cyan']}Press Enter...{RESET}")
 
+    @contextmanager
+    def _file_download_snapshot(self, file):
+        """Open a coherent private snapshot before an asynchronous transfer.
+
+        A synchronous publication lock must not survive an ``await`` in
+        the terminal's asyncio loop. Copy under that lock, then release it
+        before sending; withdrawal cannot expose an uncommitted binary or
+        deadlock a slow transfer. Like an already opened HTTP response,
+        this admitted transfer can finish after a later withdrawal.
+        """
+        import shutil
+        import tempfile
+        from werkzeug.utils import secure_filename
+        from ..models import db, FileArea, FileUpload, TicFile, User
+        from .access_control import evaluate_access
+        from .file_ingest import (_publication_lock, _private_directory,
+                                  _target_directory, private_upload_path, UploadError)
+        from .file_quota import check_quota
+        private = directory = None
+        try:
+            with _app().app_context():
+                source = file.get('path') or ''
+                public_dir = os.path.dirname(os.path.realpath(source))
+                with _publication_lock(public_dir):
+                    user = db.session.get(User, self.session.user.get('id'), populate_existing=True)
+                    if (user is None or not user.is_active or user.is_locked
+                            or (user.access_flags and user.access_flags.no_files)):
+                        raise UploadError('File access is unavailable.', 'files.intake.forbidden', 403)
+                    area_id = file.get('area_id_for_web')
+                    if file.get('upload_id'):
+                        record = db.session.get(FileUpload, file['upload_id'], populate_existing=True)
+                        record_path = ((record.file_path or os.path.join(
+                            _target_directory(None), record.filename)) if record is not None else '')
+                        if (record is None or record.is_public is False
+                                or os.path.realpath(record_path) != os.path.realpath(source)):
+                            raise UploadError('File is no longer available.', 'files.area.missing', 404)
+                        area_id = record.file_area_id
+                    elif file.get('tic_id'):
+                        tic = db.session.get(TicFile, file['tic_id'], populate_existing=True)
+                        if tic is None or tic.status != 'filed' or tic.stored_path != source:
+                            raise UploadError('File is no longer available.', 'files.area.missing', 404)
+                        area_id = tic.file_area_id
+                    area = db.session.get(FileArea, area_id, populate_existing=True) if area_id else None
+                    if area_id and (area is None or not area.is_active or not evaluate_access(
+                            user, area.min_access_level, is_sysop_only=area.is_sysop_only,
+                            bypass_admin=True)):
+                        raise UploadError('File access is unavailable.', 'files.intake.forbidden', 403)
+                    allowed = {_target_directory(None)}
+                    if area is not None and area.storage_path:
+                        allowed.add(_target_directory(area))
+                    if (not source or public_dir not in allowed or os.path.islink(source)
+                            or private_upload_path(source, public_root=public_dir)
+                            or not os.path.isfile(source)):
+                        raise UploadError('File is no longer available.', 'files.area.missing', 404)
+                    size = os.path.getsize(source)
+                    ok, message = check_quota(user, size)
+                    if not ok:
+                        raise UploadError(message, 'files.intake.quota', 429)
+                    directory = tempfile.mkdtemp(prefix='.download-', dir=_private_directory())
+                    private = os.path.join(directory, secure_filename(file.get('name') or '') or 'download')
+                    shutil.copyfile(source, private)
+            yield private, size
+        finally:
+            if private is not None and os.path.exists(private):
+                os.unlink(private)
+            if directory is not None and os.path.isdir(directory):
+                os.rmdir(directory)
+
     async def _batch_download(self, files, web_base, protos):
         """Prompt for protocol once, then sequentially send multiple files."""
         from .xfer import send_file
@@ -3003,7 +3080,8 @@ class BBSMenuUI:
                 f"Begin your terminal's {FG['wht']}receive{RESET} now.\r\n\r\n")
             await asyncio.sleep(1)
             try:
-                ok = await send_file(self.session, fpath, protocol)
+                with self._file_download_snapshot(f) as (snapshot, size):
+                    ok = await send_file(self.session, snapshot, protocol)
             except Exception as exc:
                 logger.exception('batch send_file failed for %s: %s', fpath, exc)
                 ok = False
@@ -3144,7 +3222,8 @@ class BBSMenuUI:
         await asyncio.sleep(1)
 
         try:
-            ok = await send_file(self.session, fpath, protocol)
+            with self._file_download_snapshot(f) as (snapshot, quota_size):
+                ok = await send_file(self.session, snapshot, protocol)
         except Exception as exc:
             logger.exception('send_file failed for %s: %s', fpath, exc)
             ok = False
@@ -3172,159 +3251,112 @@ class BBSMenuUI:
 
     async def _upload_terminal_file(self, area_id, uploads_dir, protos,
                                     storage_path=''):
-        """Receive a file upload from the user via ZMODEM/YMODEM/XMODEM.
+        """Receive privately, then apply the web library's ingestion policy.
 
-        *uploads_dir* is the generic fallback directory for areas with no
-        disk storage configured (DB-backed FileUpload rows, matches the
-        DB-fallback branch in _file_area_browse). *storage_path* is the
-        area's own on-disk directory when it has one -- confirmed live
-        that this was previously being ignored entirely: uploads always
-        went into uploads_dir regardless of area, so a file uploaded
-        into a disk-backed area got a FileUpload DB row pointing at
-        uploads_dir, but the web view for that area (file_areas.py's
-        _scan_area()) only ever scans area.storage_path and has no DB
-        fallback -- the file existed, just never where the web looked."""
-        from anetbbs.models import db, FileUpload
+        The directory arguments are retained for the terminal caller's API,
+        but are not authority to publish: current area configuration and user
+        permissions are reloaded before receive and again at ingestion.
+        recv_file() uses its own private mkdtemp directory; no receive writes
+        into an area's browsable storage_path.
+        """
+        app = _app()
+        from anetbbs.models import db, FileArea
+        from .file_ingest import UploadError, authorize_upload, submit_upload
         from .xfer import recv_file
-        import uuid, mimetypes, shutil as _shutil
+        from werkzeug.datastructures import FileStorage
         from werkzeug.utils import secure_filename
-        from ..features.archive_meta import extract_archive_description
 
-        opts = []
+        def selected_area():
+            if area_id is None:
+                return None
+            area = db.session.get(FileArea, area_id)
+            if area is None:
+                raise UploadError('That file area no longer exists.',
+                                  key='files.area_missing', status=403)
+            return area
+
+        async def show_error(error):
+            message = error.message
+            await self.session.write('\r\n' + _strip_untrusted(message) + '\r\n')
+
+        # Deny before the transfer program can create any received files.
+        # Check the password separately, only after the account/area gates.
+        try:
+            with app.app_context():
+                area = selected_area()
+                authorize_upload(self.session.user, area, check_password=False)
+                password_needed = bool(area and area.password)
+            password = None
+            if password_needed:
+                password = await self.session.read_line('Area password: ')
+            with app.app_context():
+                authorize_upload(self.session.user, selected_area(),
+                                 password=password)
+        except UploadError as error:
+            await show_error(error)
+            return
+
         labels = {'zmodem': 'Z=ZMODEM', 'ymodem': 'Y=YMODEM', 'xmodem': 'X=XMODEM'}
-        for p in protos:
-            opts.append(labels[p])
-        opts.append("Q=Cancel")
-
+        opts = [labels[p] for p in protos] + ['Q=Cancel']
         proto_choice = (await self.session.read_line(
             f"\r\nUpload protocol [{' '.join(opts)}]: ") or '').strip().upper()
         if proto_choice == 'Q' or not proto_choice:
             return
-
-        proto_map = {'Z': 'zmodem', 'Y': 'ymodem', 'X': 'xmodem'}
-        protocol = proto_map.get(proto_choice)
+        protocol = {'Z': 'zmodem', 'Y': 'ymodem', 'X': 'xmodem'}.get(proto_choice)
         if not protocol or protocol not in protos:
-            await self.session.write("\r\nUnknown protocol.\r\n")
+            await self.session.write('\r\nUnknown protocol.\r\n')
             return
-
-        desc = (await self.session.read_line(
-            "Description (optional, blank to skip): ") or '').strip()
-
+        description = (await self.session.read_line(
+            'Description (optional, blank to skip): ') or '').strip()
         await self.session.write(
             f"\r\nReady for {protocol.upper()} receive.\r\n"
             f"Begin your terminal's send now.\r\n\r\n")
         await asyncio.sleep(1)
-
         received = await recv_file(self.session, protocol)
-
         if not received:
-            await self.session.write("\r\n[Upload failed or no file received.]\r\n")
-            await self.session.read_line("Press Enter...")
+            await self.session.write('\r\n[Upload failed or no file received.]\r\n')
+            await self.session.read_line('Press Enter...')
             return
 
-        # Disk-backed area (has its own storage_path): save the file
-        # there under its real name, matching file_areas.py's web upload
-        # route exactly. No FileUpload DB row -- _scan_area() has no DB
-        # fallback and only ever lists what's physically on disk under
-        # storage_path, same as every other file already in this area.
-        use_disk_area = bool(storage_path)
-        target_dir = storage_path if use_disk_area else uploads_dir
-        os.makedirs(target_dir, exist_ok=True)
-
-        app = _app()
-        uid = self.session.user.get('id')
         saved = []
-
-        for raw_orig_name, tmp_path in received:
-            # Real gap found in a security/performance audit: unlike the
-            # web upload route (web/files.py's upload(), which runs
-            # every filename through secure_filename()), this ZMODEM/
-            # YMODEM/XMODEM path stored the filename the CLIENT'S sz/rz
-            # sent -- verbatim -- straight into FileUpload.
-            # original_filename (DB-fallback areas) or, for disk-backed
-            # areas, into the REAL on-disk filename (os.path.basename()
-            # only strips directory components, not arbitrary bytes). A
-            # filename with an embedded ANSI/CSI escape sequence, once
-            # uploaded, gets rendered unsanitized straight into every
-            # OTHER caller's terminal the moment they browse this file
-            # area (_file_area_browse()'s listing table below) --
-            # exactly the same chrome-injection shape as the echomail/
-            # InstantMessage findings above, but reachable by any
-            # regular user's own upload, not just a network peer.
-            # secure_filename() matches the web route's own precedent
-            # exactly, so a file uploaded via ZMODEM and one uploaded
-            # via the web end up with the same filename-safety guarantee.
-            orig_name = secure_filename(raw_orig_name) or 'upload.bin'
-            try:
-                if use_disk_area:
-                    safe_name = os.path.basename(orig_name)
-                    if not safe_name or safe_name.startswith('.'):
-                        await self.session.write(
-                            f"\r\nSkipped {raw_orig_name!r}: invalid filename.\r\n")
-                        continue
-                    dest = os.path.join(target_dir, safe_name)
-                    # Never replace an existing area file (audit H-3).
-                    try:
-                        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-                    except FileExistsError:
-                        try:
-                            os.remove(tmp_path)
-                        except OSError:
-                            pass
-                        await self.session.write(
-                            f"\r\nSkipped {safe_name!r}: a file with that name already exists.\r\n")
-                        continue
-                    with os.fdopen(fd, 'wb') as _out, open(tmp_path, 'rb') as _src:
-                        _shutil.copyfileobj(_src, _out)
-                    os.remove(tmp_path)
-                    saved.append(orig_name)
-                else:
-                    ext = orig_name.rsplit('.', 1)[-1].lower() \
-                          if '.' in orig_name else ''
-                    stored = f"{uuid.uuid4().hex}.{ext}" if ext \
-                             else uuid.uuid4().hex
-                    dest = os.path.join(uploads_dir, stored)
-                    _shutil.move(tmp_path, dest)
-                    size = os.path.getsize(dest)
-                    mime = mimetypes.guess_type(orig_name)[0] \
-                           or 'application/octet-stream'
-
-                    # Auto-extract FILE_ID.DIZ if user left desc blank
-                    file_desc = desc
-                    if not file_desc:
-                        try:
-                            file_desc = extract_archive_description(dest) or ''
-                        except Exception:
-                            pass
-
-                    with app.app_context():
-                        fu = FileUpload(
-                            uploader_id=uid,
-                            filename=stored,
-                            original_filename=orig_name,
-                            file_path=dest,
-                            file_size=size,
-                            mime_type=mime,
-                            description=file_desc,
-                            file_area_id=area_id,
-                            is_public=True,
-                        )
-                        db.session.add(fu)
-                        db.session.commit()
-                    saved.append(orig_name)
-            except Exception as exc:
-                await self.session.write(f"\r\nFailed to save {orig_name}: {exc}\r\n")
-            finally:
+        try:
+            for raw_name, temp_path in received:
+                # The transfer client's filename must never become terminal chrome.
+                name = secure_filename(raw_name) or 'upload.bin'
                 try:
-                    _shutil.rmtree(os.path.dirname(tmp_path),
-                                   ignore_errors=True)
+                    if os.path.islink(temp_path):
+                        raise UploadError('Invalid upload file.',
+                                          key='files.area.invalid_filename', status=400)
+                    with open(temp_path, 'rb') as source, app.app_context():
+                        result = submit_upload(
+                            FileStorage(stream=source, filename=name),
+                            self.session.user, selected_area(),
+                            description=description, password=password)
+                    if result.pending:
+                        await self.session.write(
+                            f'\r\n{name} uploaded -- pending sysop approval.\r\n')
+                    else:
+                        saved.append(name)
+                except UploadError as error:
+                    await show_error(error)
                 except Exception:
+                    logger.exception('Terminal file ingestion failed for %r', name)
+                    await self.session.write('\r\nUpload failed; no file was published.\r\n')
+        finally:
+            # Each source is owned by the private receive operation. Unlink
+            # only those files, then remove a receive directory only if empty.
+            for _raw_name, temp_path in received:
+                try:
+                    os.remove(temp_path)
+                except OSError:
                     pass
-
+                try:
+                    os.rmdir(os.path.dirname(temp_path))
+                except OSError:
+                    pass
         if saved:
-            await self.session.write(
-                f"\r\n[Uploaded: {', '.join(saved)}]\r\n")
-        await self.session.read_line("Press Enter...")
+            await self.session.write(f"\r\n[Uploaded: {', '.join(saved)}]\r\n")
+        await self.session.read_line('Press Enter...')
 
     # ------------------------------------------------------------------
     # User profile
@@ -6737,12 +6769,22 @@ BBSMenuUI.sysop_wall = _sysop_wall
 
 
 async def _sysop_file_queue(self):
-    from anetbbs.models import db, FileQueueEntry, FileArea
+    from anetbbs.models import db, User, FileQueueEntry
+    from .file_ingest import UploadError, approve_entry, reject_entry
     from .ansi_ui import FG, RESET
-    import os as _os
+
+    if _app().config.get('FILE_QUEUE_MIGRATION_FAILED', False):
+        message = _app().config.get('FILE_QUEUE_MIGRATION_WARNING') or (
+            'File uploads are disabled: file queue upgrade needs administrator attention.')
+        await self.session.write(f"\r\n{FG['red']}{_strip_untrusted(message)}{RESET}\r\n")
+        await self.session.read_line('Press Enter...')
+        return
 
     def _fetch_rows():
         with _app().app_context():
+            actor = db.session.get(User, self.session.user.get('id'), populate_existing=True)
+            if actor is None or not actor.is_admin or not actor.is_active or actor.is_locked:
+                return []
             rows = (FileQueueEntry.query.filter_by(status='pending')
                     .order_by(FileQueueEntry.created_at.asc()).all())
             return [(e.id, e.filename, e.file_area_id, e.size_bytes or 0,
@@ -6751,64 +6793,38 @@ async def _sysop_file_queue(self):
     def render_row(idx, row, selected):
         eid, fname, area_id, size, uid = row
         kb = (size or 0) // 1024
-        return f"  {FG['wht']}{eid:>4}{RESET}  {FG['grn']}{fname[:40]:<40}{RESET} {FG['dim']}{kb:>6} KB{RESET}"
+        name = _strip_untrusted(fname)
+        return f"  {FG['wht']}{eid:>4}{RESET}  {FG['grn']}{name[:40]:<40}{RESET} {FG['dim']}{kb:>6} KB{RESET}"
 
     def render_hint_extra(sel, total):
         return f"{FG['cyan']}A{RESET}=approve  {FG['cyan']}X{RESET}=reject  {FG['cyan']}Q{RESET}=back"
 
     async def _approve(ui, row):
-        eid = row[0]
-        with _app().app_context():
-            entry = FileQueueEntry.query.get(eid)
-            if not entry or entry.status != 'pending':
-                return
-            area = FileArea.query.get(entry.file_area_id)
-            if not area or not area.storage_path:
-                await ui.session.write(f"\r\n{FG['red']}Area has no storage path.{RESET}\r\n")
-                await ui.session.read_line("Press Enter...")
-                return
-            try:
-                _os.makedirs(area.storage_path, exist_ok=True)
-                safe_name = _os.path.basename(entry.filename)
-                dest = _os.path.join(area.storage_path, safe_name)
-                if _os.path.exists(dest):
-                    base, ext = _os.path.splitext(safe_name)
-                    dest = _os.path.join(area.storage_path, f'{base}-{entry.id}{ext}')
-                _os.rename(entry.quarantine_path, dest)
-            except OSError as exc:
-                await ui.session.write(f"\r\n{FG['red']}Approve failed: {exc}{RESET}\r\n")
-                await ui.session.read_line("Press Enter...")
-                return
-            entry.status = 'approved'
-            entry.reviewed_by_id = ui.session.user.get('id')
-            entry.reviewed_at = datetime.utcnow()
-            db.session.commit()
-            if area.network_id is not None:
-                try:
-                    from anetbbs.echomail.tic import hatch_local_file
-                    hatch_local_file(area, dest, safe_name, entry.description or '')
-                except Exception:
-                    logger.exception('hatch_local_file failed for %s', safe_name)
-        await ui.session.write(f"\r\n{FG['grn']}Approved.{RESET}\r\n")
-        await ui.session.read_line("Press Enter...")
+        try:
+            with _app().app_context():
+                entry = db.session.get(FileQueueEntry, row[0])
+                if entry is None:
+                    return
+                approve_entry(entry, ui.session.user)
+        except UploadError as error:
+            message = error.message
+            await ui.session.write(f"\r\n{FG['red']}{_strip_untrusted(message)}{RESET}\r\n")
+        else:
+            await ui.session.write(f"\r\n{FG['grn']}Approved.{RESET}\r\n")
+        await ui.session.read_line('Press Enter...')
 
     async def _reject(ui, row):
-        eid = row[0]
-        reason = (await ui.session.read_line("\r\nReject reason: ") or '').strip()
-        with _app().app_context():
-            entry = FileQueueEntry.query.get(eid)
-            if not entry or entry.status != 'pending':
-                return
-            try:
-                if entry.quarantine_path and _os.path.isfile(entry.quarantine_path):
-                    _os.remove(entry.quarantine_path)
-            except OSError:
-                logger.exception('Failed to delete quarantine file')
-            entry.status = 'rejected'
-            entry.rejection_reason = reason or None
-            entry.reviewed_by_id = ui.session.user.get('id')
-            entry.reviewed_at = datetime.utcnow()
-            db.session.commit()
+        reason = (await ui.session.read_line('\r\nReject reason: ') or '').strip()
+        try:
+            with _app().app_context():
+                entry = db.session.get(FileQueueEntry, row[0])
+                if entry is None:
+                    return
+                reject_entry(entry, ui.session.user, reason=reason)
+        except UploadError as error:
+            message = error.message
+            await ui.session.write(f"\r\n{FG['red']}{_strip_untrusted(message)}{RESET}\r\n")
+            await ui.session.read_line('Press Enter...')
 
     await self._sysop_record_list(
         'File Upload Queue', _fetch_rows, render_row, render_hint_extra,

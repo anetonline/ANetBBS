@@ -316,6 +316,7 @@ what each command actually does, and troubleshooting).
 - [`docs/35-mods-directory.md`](docs/35-mods-directory.md) — customizing art/scripts/login logic so changes survive updates
 - [`docs/36-ansi-editor.md`](docs/36-ansi-editor.md) — web ANSI editor's file browser, extra export formats, TheDraw font picker
 - [`docs/44-graceful-shutdown.md`](docs/44-graceful-shutdown.md) — opt-in HTTP and SMTP shutdown behavior and limits
+- [`docs/45-file-upload-moderation.md`](docs/45-file-upload-moderation.md) — common file intake, private moderation queue and SQLite upgrade recovery
 
 ## License
 

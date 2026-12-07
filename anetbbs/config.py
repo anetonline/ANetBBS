@@ -387,8 +387,7 @@ class Config:
     IDLE_TIMEOUT_SECONDS = int(os.environ.get('IDLE_TIMEOUT_SECONDS', '1800'))
     # ClamAV scan timeout (seconds) — how long anetbbs/features/virus_scan.py's
     # scan_path() waits for `clamscan` on one file before giving up. On
-    # timeout the file passes through as clean (fail-open, same as a
-    # missing/uninstalled scanner) rather than being rejected.
+    # timeout scanning remains optional; a detected infection blocks upload.
     CLAMSCAN_TIMEOUT = int(os.environ.get('CLAMSCAN_TIMEOUT', '60'))
 
     # Data directory
@@ -544,6 +543,8 @@ class Config:
     WEB_MATRIX_ENABLED = os.environ.get('WEB_MATRIX_ENABLED', 'false').lower() == 'true'
 
     # File uploads
+    FILE_UPLOADS_ENABLED = os.environ.get('FILE_UPLOADS_ENABLED', 'true').lower() == 'true'
+    FILE_UPLOAD_MIN_ACCESS_LEVEL = int(os.environ.get('FILE_UPLOAD_MIN_ACCESS_LEVEL', '0'))
     UPLOAD_MAX_SIZE = 100 * 1024 * 1024  # 100MB
     AVATAR_MAX_SIZE = 2 * 1024 * 1024  # 2MB
     ALLOWED_EXTENSIONS = {

@@ -23,6 +23,7 @@ import os
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch, AsyncMock
 
@@ -96,8 +97,10 @@ class BbsUiTerminalUploadFilenameSanitizationTests(unittest.TestCase):
 
         recv_dir = tempfile.mkdtemp()
         recv_path = os.path.join(recv_dir, 'received_payload')
-        with open(recv_path, 'wb') as fh:
-            fh.write(b'payload bytes')
+        # A positive publication case needs a valid archive and a completed
+        # clean scan; the client's hostile filename remains unchanged.
+        with zipfile.ZipFile(recv_path, 'w') as archive:
+            archive.writestr('payload.txt', b'payload bytes')
 
         uploads_dir = tempfile.mkdtemp()
 
@@ -106,7 +109,12 @@ class BbsUiTerminalUploadFilenameSanitizationTests(unittest.TestCase):
             responses=['Z', '', ''])
         ui = BBSMenuUI(session)
 
-        with patch('anetbbs.features.xfer.recv_file', new_callable=AsyncMock,
+        from anetbbs.features.virus_scan import ScanResult
+        with patch.dict(self.app.config, UPLOADS_DIR=uploads_dir,
+                        FILE_MOD_QUEUE_ENABLED=False), \
+             patch('anetbbs.features.virus_scan.scan_path',
+                   return_value=ScanResult(False, '', 'clean', True)) as scan, \
+             patch('anetbbs.features.xfer.recv_file', new_callable=AsyncMock,
                   return_value=[(_EVIL_NAME, recv_path)]) as mock_recv, \
              self._patched_app():
             asyncio.run(ui._upload_terminal_file(
@@ -114,6 +122,7 @@ class BbsUiTerminalUploadFilenameSanitizationTests(unittest.TestCase):
                 storage_path=''))
 
         mock_recv.assert_called_once()
+        scan.assert_called_once()
 
         with self.app.app_context():
             from anetbbs.models import FileUpload

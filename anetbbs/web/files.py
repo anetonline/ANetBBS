@@ -3,24 +3,31 @@
 File gallery blueprint
 """
 import os
-import uuid
-import mimetypes
 from flask import Blueprint, render_template, redirect, url_for, flash, send_from_directory, abort, current_app, request, session as flask_session
 from flask_login import login_required, current_user
-from wtforms import TextAreaField, SubmitField, SelectField
+from wtforms import TextAreaField, SubmitField, SelectField, PasswordField
 from wtforms.validators import Optional
 from flask_wtf import FlaskForm
 from flask_wtf.file import FileField, FileRequired
-from werkzeug.utils import secure_filename
 
-from ..models import db, FileUpload, FileArea, UserActivity
-from ..features.archive_meta import extract_archive_description
+from ..models import db, FileUpload, FileArea, FileQueueEntry, UserActivity, User
+from ..features.i18n import translate
 from ..features.access_control import evaluate_access
 from .list_pagination import ListPagination
+from ..features.file_ingest import (authorize_upload, submit_upload, UploadError,
+                                     private_upload_path, withdraw_entry, withdraw_own_upload,
+                                     _publication_lock)
+from ..features.rate_limit import rate_limit, _user_or_ip
 
 FILES_PER_PAGE = 50
 
 files_bp = Blueprint('files', __name__, url_prefix='/files')
+
+
+@files_bp.app_errorhandler(UploadError)
+def library_operation_error(error):
+    return (translate(error.key, error.message), error.status,
+            {'Content-Type': 'text/plain; charset=utf-8'})
 
 
 def _visible_to(user, area):
@@ -34,6 +41,8 @@ def _visible_to(user, area):
     fully listed and directly downloadable by anyone. None (a
     top-level, unscoped upload) is always visible.
     """
+    if getattr(user, 'is_authenticated', False) and getattr(user, 'access_flags', None) and user.access_flags.no_files:
+        return False
     if area is None:
         return True
     if not area.is_active:
@@ -46,6 +55,7 @@ def _visible_to(user, area):
 class UploadForm(FlaskForm):
     file_area_id = SelectField('File Area', coerce=int, validators=[Optional()])
     description = TextAreaField('Description', validators=[Optional()])
+    password = PasswordField('Area password (if required)', validators=[Optional()])
     file = FileField('File', validators=[FileRequired()])
     submit = SubmitField('Upload')
 
@@ -78,7 +88,7 @@ def list_files():
               .options(db.joinedload(FileUpload.uploader),
                        db.joinedload(FileUpload.file_area))
               .order_by(FileUpload.created_at.desc()).all()
-              if _visible_to(current_user, u.file_area)]
+              if u.is_public and _visible_to(current_user, u.file_area)]
     page = request.args.get('page', 1, type=int)
     pagination = ListPagination(page, FILES_PER_PAGE, len(uploads))
     page_uploads = pagination.slice(uploads)
@@ -87,145 +97,61 @@ def list_files():
 
 @files_bp.route('/upload', methods=['GET', 'POST'])
 @login_required
+@rate_limit('file_area_upload', limit=20, window=300, key_fn=_user_or_ip)
 def upload():
-    """Upload a file"""
+    try:
+        authorize_upload(current_user)
+    except UploadError as error:
+        abort(error.status)
     form = UploadForm()
-    # Build the file-area picker. (0, '— Top-level —') means no area scoping.
-    areas = FileArea.query.filter_by(is_active=True).order_by(FileArea.name).all()
-    form.file_area_id.choices = [(0, '— Top-level (no area) —')] + [
-        (a.id, f'{a.name or a.tag}') for a in areas]
-
+    areas = []
+    for area in FileArea.query.filter_by(is_active=True).order_by(FileArea.name).all():
+        try:
+            authorize_upload(current_user, area, check_password=False)
+            areas.append(area)
+        except UploadError:
+            pass
+    form.file_area_id.choices = [(0, translate('files.top_level', '— Top-level (no area) —'))] + [
+        (a.id, a.name or a.tag) for a in areas]
+    chosen_area = None
+    if request.method == 'POST' and request.form.get('file_area_id', type=int):
+        chosen_area = db.session.get(FileArea, request.form.get('file_area_id', type=int))
+        if chosen_area is None:
+            abort(403)
+        try:
+            authorize_upload(current_user, chosen_area, password=request.form.get('password'))
+        except UploadError as error:
+            abort(error.status)
     if form.validate_on_submit():
-        f = form.file.data
-        if not f or not f.filename:
-            flash('No file selected.', 'danger')
+        file = form.file.data
+        if not file or not allowed_file(file.filename):
+            flash(translate('files.type_not_allowed', 'File type not allowed.'), 'danger')
             return render_template('files/upload.html', form=form)
-
-        # Per-area access control. upload_permission values:
-        #   'users' = any logged-in user
-        #   'sysop' = admin only
-        #   'none'  = uploads disabled to this area
-        chosen_area = None
-        if form.file_area_id.data:
-            chosen_area = FileArea.query.get(form.file_area_id.data)
-            if chosen_area is None or not chosen_area.is_active:
-                flash('That file area no longer exists.', 'danger')
-                return render_template('files/upload.html', form=form)
-            perm = (chosen_area.upload_permission or 'users').lower()
-            if perm == 'none':
-                flash(f'Uploads to "{chosen_area.name}" are disabled.', 'danger')
-                return render_template('files/upload.html', form=form)
-            if perm == 'sysop' and not current_user.is_admin:
-                flash(f'"{chosen_area.name}" accepts uploads from the sysop only.',
-                      'danger')
-                return render_template('files/upload.html', form=form)
-
-        if not allowed_file(f.filename):
-            flash('File type not allowed.', 'danger')
-            return render_template('files/upload.html', form=form)
-
-        # Check file size
-        f.seek(0, 2)
-        size = f.tell()
-        f.seek(0)
-        max_size = current_app.config.get('UPLOAD_MAX_SIZE', 5 * 1024 * 1024)
-        if size > max_size:
-            flash(f'File too large. Maximum size is {max_size // 1024 // 1024}MB.', 'danger')
-            return render_template('files/upload.html', form=form)
-
-        # Save file with unique name
-        ext = secure_filename(f.filename).rsplit('.', 1)[-1].lower() if '.' in f.filename else ''
-        unique_name = f"{uuid.uuid4().hex}.{ext}" if ext else uuid.uuid4().hex
-
-        uploads_dir = current_app.config.get('UPLOADS_DIR', os.path.join(current_app.config['DATA_DIR'], 'uploads'))
-        os.makedirs(uploads_dir, exist_ok=True)
-
-        filepath = os.path.join(uploads_dir, unique_name)
-        f.save(filepath)
-
-        # Optional virus scan. If clamscan is installed and detects an
-        # infection we delete the file and reject the upload.
         try:
-            from ..features.virus_scan import scan_path
-            result = scan_path(filepath)
-            if result.infected:
-                try:
-                    os.remove(filepath)
-                except OSError:
-                    pass
-                flash(f'Upload rejected: virus detected ({result.signature}).',
-                      'danger')
-                return redirect(url_for('files.upload'))
-        except Exception:
-            current_app.logger.exception(
-                'virus scan crashed during user upload; allowing file')
-
-        # Optional archive integrity test. Same reject pattern as the
-        # virus scan above; fails open on anything we can't actually
-        # check (missing optional library, unrecognized format).
-        try:
-            from ..features.archive_meta import test_archive_integrity
-            result = test_archive_integrity(filepath)
-            if not result.ok:
-                try:
-                    os.remove(filepath)
-                except OSError:
-                    pass
-                flash(f'Upload rejected: corrupt archive ({result.message}).',
-                      'danger')
-                return redirect(url_for('files.upload'))
-        except Exception:
-            current_app.logger.exception(
-                'archive integrity test crashed during user upload; allowing file')
-
-        # Duplicate-content check, scoped to the same file area (a
-        # top-level upload only dupe-checks against other top-level
-        # uploads). A notice, not a hard block -- the upload still
-        # succeeds, since a sysop/user might genuinely want two copies
-        # under different names/descriptions.
-        try:
-            from ..features.file_dedup import hash_file
-            content_hash = hash_file(filepath)
-            existing = FileUpload.query.filter_by(
-                file_area_id=chosen_area.id if chosen_area else None,
-                content_hash=content_hash).first()
-            if existing:
-                flash(f'Note: identical file already uploaded as '
-                      f'"{existing.original_filename}".', 'warning')
-        except Exception:
-            current_app.logger.exception(
-                'dedup hash failed during user upload; continuing without it')
-            content_hash = None
-
-        mime_type = mimetypes.guess_type(f.filename)[0] or 'application/octet-stream'
-
-        # Auto-pull a description from the archive if the user didn't type one.
-        # Tries FILE_ID.DIZ first (the BBS standard), then README.* fallbacks.
-        description = (form.description.data or '').strip()
-        if not description:
-            try:
-                description = extract_archive_description(filepath) or ''
-            except Exception:
-                current_app.logger.exception(
-                    'description-extract failed; continuing without it')
-
-        upload_obj = FileUpload(
-            uploader_id=current_user.id,
-            filename=unique_name,
-            original_filename=secure_filename(f.filename),
-            file_path=filepath,
-            file_size=size,
-            mime_type=mime_type,
-            description=description,
-            file_area_id=chosen_area.id if chosen_area else None,
-            content_hash=content_hash,
-        )
-        db.session.add(upload_obj)
-        db.session.commit()
-
-        flash('File uploaded successfully!', 'success')
+            result = submit_upload(file, current_user, chosen_area,
+                                   description=(form.description.data or '').strip(),
+                                   password=form.password.data)
+        except UploadError as error:
+            flash(translate(error.key, error.message), 'danger')
+            return redirect(url_for('files.upload'))
+        except OSError:
+            current_app.logger.exception('Private file intake failed')
+            flash(translate('files.intake.failed', 'The upload could not be saved.'), 'danger')
+            return redirect(url_for('files.upload'))
+        if result.pending:
+            flash(translate('transfer.notice.pending', '{filename} uploaded — pending sysop approval.',
+                            filename=result.entry.filename), 'info')
+        else:
+            duplicate = FileUpload.query.filter_by(
+                file_area_id=result.upload.file_area_id,
+                content_hash=result.upload.content_hash, is_public=True).filter(
+                    FileUpload.id != result.upload.id).first()
+            if duplicate is not None:
+                flash(translate('files.duplicate_notice',
+                    'Note: identical file already uploaded as "{filename}".',
+                    filename=duplicate.original_filename), 'warning')
+            flash(translate('files.upload_success', 'File uploaded successfully!'), 'success')
         return redirect(url_for('files.list_files'))
-
     return render_template('files/upload.html', form=form)
 
 
@@ -233,11 +159,46 @@ def upload():
 def download(file_id):
     """Download a file"""
     upload_obj = FileUpload.query.get_or_404(file_id)
+    if not upload_obj.is_public or not _visible_to(current_user, upload_obj.file_area):
+        abort(404 if not upload_obj.is_public else 403)
+    parent = os.path.dirname(os.path.realpath(upload_obj.file_path))
+    roots = {os.path.realpath(current_app.config.get('UPLOADS_DIR') or
+                             os.path.join(current_app.config['DATA_DIR'], 'uploads'))}
+    if upload_obj.file_area and upload_obj.file_area.storage_path:
+        roots.add(os.path.realpath(upload_obj.file_area.storage_path))
+    if parent not in roots or private_upload_path(upload_obj.file_path, parent):
+        abort(404)
+    with _publication_lock(parent):
+        db.session.refresh(upload_obj)
+        if upload_obj.file_area_id is not None:
+            db.session.get(FileArea, upload_obj.file_area_id, populate_existing=True)
+        if current_user.is_authenticated:
+            db.session.get(User, current_user.id, populate_existing=True)
+            db.session.expire(current_user._get_current_object(), ['access_flags'])
+            if not current_user.is_active or current_user.is_locked:
+                abort(403)
+        return _download_locked(upload_obj)
 
+
+def _download_locked(upload_obj):
+
+    if not upload_obj.is_public:
+        abort(404)
+    if (current_user.is_authenticated and current_user.access_flags and current_user.access_flags.no_files):
+        abort(403)
     if not _visible_to(current_user, upload_obj.file_area):
         abort(403)
 
     uploads_dir = current_app.config.get('UPLOADS_DIR', os.path.join(current_app.config['DATA_DIR'], 'uploads'))
+
+    parent = os.path.dirname(os.path.realpath(upload_obj.file_path))
+    allowed_dirs = {os.path.realpath(uploads_dir)}
+    if upload_obj.file_area and upload_obj.file_area.storage_path:
+        allowed_dirs.add(os.path.realpath(upload_obj.file_area.storage_path))
+    if (parent not in allowed_dirs or private_upload_path(upload_obj.file_path)
+            or os.path.basename(upload_obj.file_path) != upload_obj.filename
+            or os.path.islink(upload_obj.file_path)):
+        abort(404)
 
     # Daily download quota (FR: Firehawke, 2026-07-24) -- see
     # features/file_quota.py. Anonymous visitors (no login_required on
@@ -277,7 +238,7 @@ def download(file_id):
     consume_quota(current_user, upload_obj.file_size or 0)
 
     return send_from_directory(
-        uploads_dir,
+        parent,
         upload_obj.filename,
         as_attachment=True,
         download_name=upload_obj.original_filename
@@ -293,14 +254,32 @@ def delete_file(file_id):
     if upload_obj.uploader_id != current_user.id and not current_user.is_admin:
         abort(403)
 
+    review = FileQueueEntry.query.filter_by(published_upload_id=upload_obj.id).first()
+    if review is not None:
+        if not current_user.is_admin:
+            abort(403)
+        if review.status == 'approved':
+            try:
+                withdraw_entry(review, current_user)
+            except UploadError as error:
+                flash(translate(error.key, error.message), 'danger')
+        return redirect(url_for('files.list_files'))
     uploads_dir = current_app.config.get('UPLOADS_DIR', os.path.join(current_app.config['DATA_DIR'], 'uploads'))
-    filepath = os.path.join(uploads_dir, upload_obj.filename)
+    filepath = upload_obj.file_path
+    allowed_dirs = {os.path.realpath(uploads_dir)}
+    if upload_obj.file_area and upload_obj.file_area.storage_path:
+        allowed_dirs.add(os.path.realpath(upload_obj.file_area.storage_path))
+    if os.path.dirname(os.path.realpath(filepath)) not in allowed_dirs or private_upload_path(filepath) or os.path.islink(filepath):
+        abort(404)
 
-    if os.path.exists(filepath):
-        os.remove(filepath)
+    try:
+        withdraw_own_upload(upload_obj, current_user)
+    except UploadError as error:
+        abort(error.status)
+    except OSError:
+        current_app.logger.exception('File withdrawal failed')
+        flash(translate('files.intake.failed', 'The file operation could not be completed.'), 'danger')
+        return redirect(url_for('files.list_files'))
 
-    db.session.delete(upload_obj)
-    db.session.commit()
-
-    flash('File deleted.', 'success')
+    flash(translate('files.deleted', 'File deleted.'), 'success')
     return redirect(url_for('files.list_files'))

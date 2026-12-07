@@ -26,6 +26,10 @@
                         {% for e in form.file.errors %}<div class="text-danger">{{ e }}</div>{% endfor %}
                     </div>
                     <div class="mb-3">
+                        {{ form.password.label(class="form-label") }}
+                        {{ form.password(class="form-control", autocomplete="off") }}
+                    </div>
+                    <div class="mb-3">
                         {{ form.description.label(class="form-label") }}
                         {{ form.description(class="form-control", rows="3",
                             placeholder="Leave blank to auto-extract FILE_ID.DIZ from the archive") }}

@@ -270,6 +270,17 @@ def create_app(config_name=None):
         return user
 
     @app.before_request
+    def file_queue_upgrade_guard():
+        # A failed queue rebuild must not bring down unrelated BBS pages or
+        # query missing queue columns through review/withdrawal routes.
+        if (app.config.get('FILE_QUEUE_MIGRATION_FAILED') and
+                current_user.is_authenticated and
+                ((request.blueprint == 'file_queue' and current_user.is_admin) or
+                 request.endpoint in ('files.delete_file', 'file_areas.manage_delete'))):
+            from flask import abort
+            abort(503, description=app.config['FILE_QUEUE_MIGRATION_WARNING'])
+
+    @app.before_request
     def track_user_session():
         """Track authenticated user sessions for online presence"""
         from flask_login import current_user
@@ -1273,6 +1284,11 @@ def _lightweight_migrate(app):
     import sqlalchemy as _sa
     from sqlalchemy import inspect as _inspect
 
+    # Queue nullability and its publication FK/index must change atomically;
+    # the generic additive sweep cannot safely migrate this table.
+    from .features.file_queue_schema import migrate_file_queue_startup
+    migrate_file_queue_startup(app)
+
     engine = db.engine
     insp = _inspect(engine)
 
@@ -1504,6 +1520,8 @@ def _lightweight_migrate(app):
     # ------------------------------------------------------------------
     try:
         for table_obj in db.metadata.sorted_tables:
+            if table_obj.name == 'file_queue':
+                continue
             try:
                 existing = {c['name'] for c in insp.get_columns(table_obj.name)}
             except Exception:

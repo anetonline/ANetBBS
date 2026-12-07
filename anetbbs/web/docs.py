@@ -137,6 +137,7 @@ DOC_CATEGORIES = [
     ]),
     ('Files & Transfers', 'bi-folder2-open', [
         '07-file-areas', 'FILEBASE-MIGRATION',
+        '45-file-upload-moderation',
     ]),
     ('Look & Feel', 'bi-palette', [
         '04-ansi-screens', '08-themes', '36-ansi-editor', '35-mods-directory',

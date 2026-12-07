@@ -12,11 +12,19 @@ import io
 import os
 import sys
 import unittest
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import anetbbs.config as cfg_mod
+
+
+def _zip_bytes():
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        archive.writestr('README.txt', 'Harmless synthetic smart-upload fixture.\n')
+    return buffer.getvalue()
 
 
 class SmartUploadModerationQueueTests(unittest.TestCase):
@@ -102,7 +110,7 @@ class SmartUploadModerationQueueTests(unittest.TestCase):
         self.app.config['FILE_MOD_QUEUE_ENABLED'] = True
         client = self._user_client('smartmoduser1')
         resp = client.post('/file-areas/smart-upload', data={
-            'file': (io.BytesIO(b'file content here'), 'test.zip'),
+            'file': (io.BytesIO(_zip_bytes()), 'test.zip'),
             'area_id': str(area_id),
         }, content_type='multipart/form-data', follow_redirects=True)
         self.assertEqual(resp.status_code, 200)
@@ -130,7 +138,7 @@ class SmartUploadModerationQueueTests(unittest.TestCase):
         self.app.config['FILE_MOD_QUEUE_ENABLED'] = False
         client = self._user_client('smartmoduser2')
         resp = client.post('/file-areas/smart-upload', data={
-            'file': (io.BytesIO(b'file content here'), 'test2.zip'),
+            'file': (io.BytesIO(_zip_bytes()), 'test2.zip'),
             'area_id': str(area_id),
         }, content_type='multipart/form-data', follow_redirects=True)
         self.assertEqual(resp.status_code, 200)
@@ -154,7 +162,7 @@ class SmartUploadModerationQueueTests(unittest.TestCase):
         self.app.config['FILE_MOD_QUEUE_ENABLED'] = True
         client = self._admin_client('smartmodadmin')
         resp = client.post('/file-areas/smart-upload', data={
-            'file': (io.BytesIO(b'file content here'), 'test3.zip'),
+            'file': (io.BytesIO(_zip_bytes()), 'test3.zip'),
             'area_id': str(area_id),
         }, content_type='multipart/form-data', follow_redirects=True)
         self.assertEqual(resp.status_code, 200)

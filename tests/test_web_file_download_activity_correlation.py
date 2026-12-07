@@ -71,7 +71,8 @@ class WebFileDownloadActivityCorrelationTests(unittest.TestCase):
             cls.app.config['UPLOADS_DIR'] = upload_dir
             upload = FileUpload(
                 uploader_id=user.id, filename='upload.bin',
-                original_filename='upload.bin', file_path='x', file_size=1,
+                original_filename='upload.bin',
+                file_path=os.path.join(upload_dir, 'upload.bin'), file_size=1,
                 file_area_id=None)
             db.session.add(upload)
             db.session.commit()
