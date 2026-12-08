@@ -59,6 +59,57 @@ def test_orphan_rows_in_file_queue_still_block_upgrade(legacy):  # noqa: F811
     assert not list(legacy.parent.glob('.file-queue-migration-backups/*'))
 
 
+def test_bare_published_column_from_interim_builds_is_upgraded(legacy):  # noqa: F811
+    # Exact layout seen on a live install: published_upload_id appended as a
+    # bare column (no foreign key, no unique index), file_area_id NOT NULL.
+    from anetbbs.features.file_queue_schema import migrate_file_queue_startup
+    with closing(sqlite3.connect(legacy)) as connection:
+        connection.execute('ALTER TABLE file_queue ADD COLUMN published_upload_id INTEGER')
+        connection.executescript("""
+            CREATE INDEX ix_file_queue_status ON file_queue(status);
+            CREATE INDEX ix_file_queue_user_id ON file_queue(user_id);
+        """)
+        connection.commit()
+    app = startup_app(legacy)
+    result = migrate_file_queue_startup(app)
+    assert result is not None and result['changed'] is True
+    assert app.config['FILE_QUEUE_MIGRATION_FAILED'] is False
+    with closing(sqlite3.connect(legacy)) as connection:
+        columns = [row[1] for row in connection.execute('PRAGMA table_info(file_queue)')]
+        assert columns.count('published_upload_id') == 1
+        refs = {(row[2], row[3]) for row in connection.execute('PRAGMA foreign_key_list(file_queue)')}
+        assert ('file_uploads', 'published_upload_id') in refs
+        notnull = {row[1]: row[3] for row in connection.execute('PRAGMA table_info(file_queue)')}
+        assert notnull['file_area_id'] == 0
+        assert connection.execute('SELECT count(*) FROM file_queue').fetchone()[0] == 3
+    # Second start sees the finished layout and changes nothing.
+    again = migrate_file_queue_startup(startup_app(legacy))
+    assert again is not None and again['changed'] is False
+
+
+def test_bare_published_column_in_use_needs_review(legacy):  # noqa: F811
+    from anetbbs.features.file_queue_schema import migrate_file_queue_startup
+    with closing(sqlite3.connect(legacy)) as connection:
+        connection.execute('ALTER TABLE file_queue ADD COLUMN published_upload_id INTEGER')
+        connection.execute('UPDATE file_queue SET published_upload_id=100 WHERE id=2')
+        connection.commit()
+    before = legacy.read_bytes()
+    app = startup_app(legacy)
+    assert migrate_file_queue_startup(app) is None
+    assert legacy.read_bytes() == before
+
+
+def test_bare_published_column_with_unique_index_needs_review(legacy):  # noqa: F811
+    from anetbbs.features.file_queue_schema import migrate_file_queue_startup
+    with closing(sqlite3.connect(legacy)) as connection:
+        connection.execute('ALTER TABLE file_queue ADD COLUMN published_upload_id INTEGER')
+        connection.execute('CREATE UNIQUE INDEX odd ON file_queue(published_upload_id)')
+        connection.commit()
+    app = startup_app(legacy)
+    assert migrate_file_queue_startup(app) is None
+    assert app.config['FILE_QUEUE_MIGRATION_FAILED'] is True
+
+
 def test_readiness_check_lifts_guard_when_another_process_upgraded(legacy):  # noqa: F811
     from anetbbs.features import file_queue_schema as schema
     from anetbbs.models import db

@@ -61,8 +61,10 @@ walkthrough.
 
 ## Large libraries and NAS storage
 
-The web area list, individual area browser and sysop Manage Files page
-read persistent listings from `DATA_DIR/file-listings/`. Keep `DATA_DIR`
+The web area list, individual area browser and sysop Manage Files page,
+and the terminal (ANSI and PETSCII) area list and file browser, all
+read the same persistent listings from `DATA_DIR/file-listings/`, so a
+listing prepared by one is used by the others. Keep `DATA_DIR`
 on the VM's local disk; the large downloads can remain on an SMB/NFS NAS.
 No database migration or extra service is required.
 
@@ -89,7 +91,13 @@ file lock preventing different workers from scanning the same area at
 once. Archive description probing is skipped for files larger than
 64 MiB; existing manual/TIC descriptions still display for those files.
 Downloads continue to read the original file and enforce the normal
-access and quota checks. Terminal/FTP listing behavior is unchanged.
+access and quota checks.
+
+On the terminal, opening an area that has no listing yet waits up to
+20 seconds for the background scan's first results (filenames and
+sizes appear before archive descriptions), then falls back to the
+recorded uploads. An existing listing opens at once while it refreshes.
+FTP directory listings still read the folder directly.
 
 ## FTP access
 

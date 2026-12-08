@@ -121,7 +121,11 @@ def test_unconfirmed_or_partial_migration_never_changes_database(legacy, partial
     from anetbbs.features.file_queue_schema import migrate_file_queue_sqlite, FileQueueMigrationError
     if partial:
         with closing(sqlite3.connect(legacy)) as connection:
+            # A bare column that already holds values is ambiguous. (An
+            # unused bare column is upgraded: see
+            # test_bare_published_column_from_interim_builds_is_upgraded.)
             connection.execute('ALTER TABLE file_queue ADD COLUMN published_upload_id INTEGER')
+            connection.execute('UPDATE file_queue SET published_upload_id=100 WHERE id=2')
             connection.commit()
     before = legacy.read_bytes()
     with pytest.raises(FileQueueMigrationError):
@@ -182,6 +186,7 @@ def test_unknown_partial_schema_boots_without_uploads_and_stays_unchanged(legacy
     from anetbbs.features.file_queue_schema import migrate_file_queue_startup
     with closing(sqlite3.connect(legacy)) as connection:
         connection.execute('ALTER TABLE file_queue ADD COLUMN published_upload_id INTEGER')
+        connection.execute('UPDATE file_queue SET published_upload_id=100 WHERE id=2')
         connection.commit()
     before = legacy.read_bytes()
     app = startup_app(legacy)

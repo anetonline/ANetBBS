@@ -88,6 +88,12 @@ def _docs_dir():
     return here / 'docs'
 
 
+# Files that used to ship in docs/ but no longer do. Updates copy new
+# files over an install without deleting old ones, so an upgraded install
+# can still have them on disk; never list or serve them.
+RETIRED_DOCS = frozenset({'DEVELOPMENT-WORKFLOW'})
+
+
 def _list_docs():
     """Return list of {slug, title, order} dicts, sorted by order."""
     out = []
@@ -96,6 +102,8 @@ def _list_docs():
         return out
     for p in sorted(base.glob('*.md')):
         slug = p.stem
+        if slug in RETIRED_DOCS:
+            continue
         title = slug.replace('-', ' ').replace('_', ' ').title()
         order = 100
         try:
@@ -199,7 +207,7 @@ def index():
 def view(slug):
     base = _docs_dir()
     target = base / f'{slug}.md'
-    if not target.is_file():
+    if slug in RETIRED_DOCS or not target.is_file():
         abort(404)
     body = target.read_text(encoding='utf-8', errors='replace')
     # Rewrite relative .md links to point at our /docs/<slug> route so

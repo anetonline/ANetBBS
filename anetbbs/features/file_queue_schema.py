@@ -68,6 +68,13 @@ def _schema_state(connection):
     _require(columns, 'file_queue is absent; use normal initial schema creation for a new database')
     names = {row[1] for row in columns}
     has_published = 'published_upload_id' in names
+    # Builds between the column's introduction and the auto-sweep's
+    # file_queue skip appended published_upload_id as a bare column (no
+    # foreign key, no unique index) to the original table. Treat that as
+    # the original layout plus the column and finish the rebuild.
+    bare_published = has_published and not any(
+        row[3] == 'published_upload_id'
+        for row in connection.execute('PRAGMA foreign_key_list(file_queue)'))
     expected = dict(_OLD_TYPES)
     if has_published:
         expected['published_upload_id'] = 'INTEGER'
@@ -83,14 +90,26 @@ def _schema_state(connection):
         _require(by_name[name][3] == 1, 'Unexpected file_queue nullability')
     keys = connection.execute('PRAGMA foreign_key_list(file_queue)').fetchall()
     expected_refs = _REFERENCES | ({('file_uploads', 'published_upload_id', 'id')}
-                                   if has_published else set())
+                                   if has_published and not bare_published else set())
     _require({(row[2], row[3], row[4]) for row in keys} == expected_refs and
              len(keys) == len(expected_refs), 'Unexpected file_queue foreign keys')
     _require(not connection.execute('SELECT 1 FROM sqlite_master WHERE name=?',
                                     (_TEMP_TABLE,)).fetchone(),
              'A migration table already exists; manual review is required')
     indexes = connection.execute('PRAGMA index_list(file_queue)').fetchall()
-    if has_published:
+    if bare_published:
+        _require(by_name['published_upload_id'][3] == 0,
+                 'published_upload_id must remain nullable')
+        _require(not any(
+            [part[2] for part in connection.execute('PRAGMA index_info(' + _quote(row[1]) + ')')]
+            == ['published_upload_id'] for row in indexes),
+            'Partially migrated file_queue; manual review is required')
+        # Only an unused column is unambiguous: nothing has published
+        # through it, so the rebuild changes no meaning.
+        _require(not connection.execute(
+            'SELECT 1 FROM file_queue WHERE published_upload_id IS NOT NULL LIMIT 1').fetchone(),
+            'Partially migrated file_queue; manual review is required')
+    if has_published and not bare_published:
         _require(by_name['published_upload_id'][3] == 0,
                  'published_upload_id must remain nullable')
         unique_published = any(
@@ -327,7 +346,8 @@ def _replacement_sql(original):
     constraints = {'constraint', 'primary', 'unique', 'check', 'foreign'}
     position = next((index for index, part in enumerate(parts)
                      if _first_identifier(part) in constraints), len(parts))
-    parts.insert(position, '\n published_upload_id INTEGER')
+    if not any(_first_identifier(part) == 'published_upload_id' for part in parts):
+        parts.insert(position, '\n published_upload_id INTEGER')
     parts.append('\n FOREIGN KEY(published_upload_id) REFERENCES file_uploads(id)')
     return 'CREATE TABLE ' + _quote(_TEMP_TABLE) + ' (' + ','.join(parts) + ')' + suffix
 

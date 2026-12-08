@@ -2424,7 +2424,9 @@ class BBSMenuUI:
 
                 area_rows = []
                 for a in areas:
-                    if a.storage_path and os.path.isdir(a.storage_path):
+                    # Counts come from the local listing snapshot (as on the
+                    # web); no per-area NAS check on the event loop.
+                    if a.storage_path:
                         from anetbbs.web.file_areas import _area_file_stats
                         cnt, _size = _area_file_stats(a, user=actor)
                     else:
@@ -2680,19 +2682,13 @@ class BBSMenuUI:
             _name_w = max(24, _w - 44)
             prescanned = None
             if area_filter == 'area' and storage_path:
-                # The disk scan takes the area's publication lock and may
-                # extract archive descriptions: run it in a worker thread.
+                # Read the same local listing snapshot as the web file
+                # pages; the NAS scan runs in the background. A first visit
+                # may wait briefly for it, so stay off the event loop.
                 def _scan():
-                    from anetbbs.web.file_areas import _scan_area
+                    from anetbbs.web.file_areas import terminal_area_listing
                     with app.app_context():
-                        if not os.path.isdir(storage_path):
-                            return None
-                        scan_actor = db.session.get(User, self.session.user.get('id'),
-                                                    populate_existing=True)
-                        scan_area = db.session.get(FileArea, area_id)
-                        if scan_actor is None or scan_area is None:
-                            return None
-                        return _scan_area(scan_area, user=scan_actor)
+                        return terminal_area_listing(area_id, self.session.user)
                 try:
                     prescanned = await asyncio.to_thread(_scan)
                 except Exception as error:

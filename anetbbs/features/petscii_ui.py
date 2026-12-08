@@ -1127,9 +1127,13 @@ async def _files_browse(session, area_id, area_name):
             if area is None:
                 return None
             rows = []
+            listed = None
             if area.storage_path:
-                from ..web.file_areas import _scan_area
-                for f in _scan_area(area, user=session.user):
+                # Same local listing snapshot as the web file pages.
+                from ..web.file_areas import terminal_area_listing
+                listed = terminal_area_listing(area_id, session.user)
+            if listed is not None:
+                for f in listed:
                     rows.append((f['name'], f['size'], f['description'],
                                os.path.join(area.storage_path, f['name'])))
             else:

@@ -23,6 +23,7 @@ from functools import wraps
 import stat
 import threading
 import sys
+import time
 from flask import (Blueprint, render_template, abort, send_from_directory,
                    redirect, url_for, flash, request, current_app, send_file,
                    session as flask_session)
@@ -465,6 +466,34 @@ def _area_file_stats(area, user=None):
         return 0, 0
     files, _state = _cached_area(area)
     return len(files), sum(row['size'] for row in files)
+
+
+def terminal_area_listing(area_id, user, wait=20.0, poll=0.25):
+    """Terminal (ANSI/PETSCII) file list from the same local snapshot as the web.
+
+    Blocking: call from a worker thread inside an app context. Returns the
+    visible rows (name, size, description, mtime, is_image); an empty list
+    when the reader may not see the area; None only when the area has no
+    storage path or no listing exists yet (callers fall back to the
+    database). Only a missing listing waits, up to ``wait`` seconds,
+    for the background scan's first publish (filenames and sizes come before
+    archive descriptions); a stale listing is shown at once and refreshed in
+    the background. Nothing here touches the area's storage directly.
+    """
+    deadline = time.monotonic() + wait
+    while True:
+        area = db.session.get(FileArea, area_id, populate_existing=True)
+        if area is None or not area.storage_path:
+            return None
+        if not _area_reader_allowed(area, user):
+            return []
+        files, state = _cached_area(area)
+        if state['ready']:
+            return files
+        if state['error'] or time.monotonic() >= deadline:
+            return files or None
+        db.session.rollback()  # see the next poll's snapshot, not a stale read
+        time.sleep(poll)
 
 
 def _scan_area(area, publish=None, strict=False, deferred_errors=None, user=None):
