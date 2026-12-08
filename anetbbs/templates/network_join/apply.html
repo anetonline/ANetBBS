@@ -38,6 +38,11 @@
             <div class="card-body">
                 <form method="POST" action="{{ url_for('network_join.apply', slug=(identity.slug if identity and not identity.is_default else None)) }}">
                     {{ form.hidden_tag() }}
+                    {# Honeypot: off-screen, people never see or fill it. #}
+                    <div style="position:absolute; left:-10000px; top:auto; width:1px; height:1px; overflow:hidden;" aria-hidden="true">
+                        {{ form.homepage.label }}
+                        {{ form.homepage(tabindex="-1", autocomplete="off") }}
+                    </div>
 
                     {% for field in [form.name, form.location, form.bbs_name, form.bbs_software,
                                      form.bbs_os, form.telnet_address, form.website_url, form.email] %}

@@ -23,12 +23,17 @@ being csrf-exempted -- anonymous Flask sessions still get a session
 cookie for CSRF token storage fine.
 """
 import logging
+import time
 from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
 from flask import (Blueprint, render_template,
                    flash, request, abort, current_app, send_from_directory)
 from flask_wtf import FlaskForm
-from wtforms import (StringField, TextAreaField, BooleanField, SubmitField)
+from wtforms import (StringField, TextAreaField, BooleanField, SubmitField,
+                     HiddenField)
 from wtforms.validators import DataRequired, Length, Optional, Email, Regexp
 
 from ..models import db, NetworkJoinConfig, NetworkJoinRequest, HubIdentity
@@ -106,6 +111,12 @@ class JoinApplicationForm(FlaskForm):
         'I have read and agree to the rules above',
         validators=[DataRequired(message='You must confirm you read the rules.')])
 
+    # Anti-spam, see _spam_verdict(). `homepage` is the honeypot: kept
+    # off-screen by the template, so people never fill it, while form
+    # bots fill every input they find. `form_ts` is a signed render time.
+    homepage = StringField('Leave this field empty', validators=[Optional()])
+    form_ts = HiddenField()
+
     submit = SubmitField('Submit Application')
 
     def validate(self, extra_validators=None):
@@ -140,6 +151,50 @@ def _ratelimit_check(source_ip):
     return None
 
 
+# Anti-spam. The form had only CSRF + a per-IP rate limit, and bots do
+# fetch the page (so CSRF passes) and rotate IPs, so automated junk
+# applications kept landing in the review queue. Two invisible checks,
+# no third-party CAPTCHA service, no JavaScript, no CSP change:
+#   - a honeypot field (`homepage`) that only bots fill in;
+#   - a signed render timestamp: a submission faster than
+#     JOIN_MIN_FILL_SECONDS, or without a valid timestamp, is refused.
+JOIN_MIN_FILL_SECONDS = 5
+JOIN_FORM_MAX_AGE = 24 * 3600
+_TS_SALT = 'network-join-form-ts'
+
+
+def _ts_serializer():
+    return URLSafeTimedSerializer(current_app.config['SECRET_KEY'], salt=_TS_SALT)
+
+
+def _new_form_ts():
+    return _ts_serializer().dumps(int(time.time()))
+
+
+def _spam_verdict(form):
+    """None if the submission looks human. Otherwise ('silent', reason)
+    for a certain bot (show a fake success, store nothing, notify no one)
+    or ('retry', message) for something a real person could hit."""
+    if not current_app.config.get('JOIN_FORM_SPAM_CHECKS', True):
+        return None
+    if (form.homepage.data or '').strip():
+        return ('silent', 'honeypot field filled')
+    token = (form.form_ts.data or '').strip()
+    if not token:
+        return ('silent', 'missing form timestamp')
+    try:
+        rendered = _ts_serializer().loads(token, max_age=JOIN_FORM_MAX_AGE)
+    except SignatureExpired:
+        return ('retry', 'This form was open too long and has expired -- '
+                         'please submit it again.')
+    except BadSignature:
+        return ('silent', 'bad form timestamp signature')
+    if not isinstance(rendered, int) or time.time() - rendered < JOIN_MIN_FILL_SECONDS:
+        return ('retry', 'That was submitted too quickly -- please check '
+                         'your details and submit again.')
+    return None
+
+
 @network_join_bp.route('/', methods=['GET', 'POST'], defaults={'slug': None})
 @network_join_bp.route('/<slug>/', methods=['GET', 'POST'])
 def apply(slug):
@@ -152,11 +207,33 @@ def apply(slug):
         abort(404)
 
     form = JoinApplicationForm()
+
+    def _render_form():
+        # Every render gets a fresh timestamp and an empty honeypot.
+        form.form_ts.data = _new_form_ts()
+        form.homepage.data = ''
+        return render_template('network_join/apply.html', cfg=cfg, form=form, identity=identity)
+
     if form.validate_on_submit():
+        verdict = _spam_verdict(form)
+        if verdict is not None:
+            kind, detail = verdict
+            if kind == 'silent':
+                logger.info('Network join spam blocked (%s) from %s: bbs_name=%r',
+                            detail, _peer_ip(), (form.bbs_name.data or '')[:100])
+                fake = SimpleNamespace(name=form.name.data.strip(),
+                                       bbs_name=form.bbs_name.data.strip(),
+                                       email=form.email.data.strip())
+                return render_template('network_join/submitted.html',
+                                       cfg=cfg, req=fake, identity=identity)
+            logger.info('Network join submission refused (%s) from %s', detail, _peer_ip())
+            flash(detail, 'warning')
+            return _render_form()
+
         rl = _ratelimit_check(_peer_ip())
         if rl:
             flash(rl, 'danger')
-            return render_template('network_join/apply.html', cfg=cfg, form=form, identity=identity)
+            return _render_form()
 
         req = NetworkJoinRequest(
             hub_identity_id=identity.id,
@@ -190,7 +267,7 @@ def apply(slug):
 
         return render_template('network_join/submitted.html', cfg=cfg, req=req, identity=identity)
 
-    return render_template('network_join/apply.html', cfg=cfg, form=form, identity=identity)
+    return _render_form()
 
 
 @network_join_bp.route('/infopack.zip', defaults={'slug': None})

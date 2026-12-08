@@ -649,7 +649,12 @@ form — real session/download credentials are always hub-generated at
 approval time, never applicant-supplied, the same security rule the
 QWK node-request wizard already follows. The endpoint is fully
 unauthenticated, so it's rate-limited per IP: a 30-second floor between
-submissions and a 10/hour cap.
+submissions and a 10/hour cap. Since v1.1.99 it also filters bots
+without a CAPTCHA: a hidden "honeypot" field that only bots fill in, and
+a signed timestamp that refuses submissions sent less than 5 seconds
+after the page loaded (or more than 24 hours later). Bot submissions see
+the normal confirmation page but are never saved or notified; each one
+is logged as `Network join spam blocked` in the web service log.
 
 **Setting it up**, on the **Join Form** tab:
 

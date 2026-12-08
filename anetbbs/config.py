@@ -792,6 +792,9 @@ class TestingConfig(Config):
     TESTING = True
     SQLALCHEMY_DATABASE_URI = 'sqlite:///:memory:'
     WTF_CSRF_ENABLED = False
+    # Join-form anti-spam (honeypot + minimum fill time) off by default
+    # in tests, like CSRF; tests/test_network_join_spam.py turns it on.
+    JOIN_FORM_SPAM_CHECKS = False
     PUBLIC_BASE_URL = 'http://localhost'
 
     # Runtime paths never point into the source tree under test (L-18).

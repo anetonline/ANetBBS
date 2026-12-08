@@ -1,10 +1,11 @@
-# ANetBBS v1.1.98 — File uploads stay off after a simultaneous restart
+# ANetBBS v1.1.99 — Spam protection for the network join form
 
-- Fixed: when the services restarted together after updating from an
-  older version, one of them finished the file queue upgrade and the
-  web service, whose own attempt ran at the same moment, left file
-  uploads disabled until it was restarted again. A service that finds
-  the upgrade already finished by another one now carries on normally,
-  and a service that did switch uploads off notices on the next request
-  once the upgrade is complete.
-
+- Added: spam protection on the public network join form (`/join/`).
+  Automated submissions were reaching the hub's review queue despite
+  the per-IP rate limit. The form now has a hidden field that people
+  never see but form bots fill in, and a signed timestamp that rejects
+  submissions sent within a few seconds of the page loading. Bot
+  submissions get a normal confirmation page but are not saved, and no
+  admin notification is sent. A real applicant who submits very quickly,
+  or after leaving the page open for over a day, is asked to submit
+  again. No third-party CAPTCHA service or JavaScript is involved.
