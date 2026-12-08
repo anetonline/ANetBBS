@@ -5897,12 +5897,9 @@ BBSMenuUI.list_threads = _list_threads_v2
 async def _read_thread_v2(self, post_id, board_id, board_name):
     """Scrollable ANView reader instead of the old page-break [MORE]
     pager -- matches how echo/private messages are already read.
-    Local board posts, unlike bulletins, ARE composed at a real
-    terminal via the same ANEdit editor echomail/PM use, so this
-    renders each post's content through the same CP437-decode +
-    pipe-code + VT-render pipeline launch_aneview() uses (via the
-    shared render_message_body_lines() helper) rather than the
-    plain-Unicode path bulletins use for web-authored text.
+    Local Post.content is Unicode, whether authored through the web,
+    ANEdit or PETSCII. Bypass legacy byte reinterpretation while keeping
+    the shared pipe-code and ANSI/VT rendering pipeline.
 
     This is the function actually reachable from the menu (via
     list_threads -> _list_threads_v2 -> read_thread_v2, wired at the
@@ -5942,7 +5939,7 @@ async def _read_thread_v2(self, post_id, board_id, board_name):
         lines.append(f'\x1b[36m{tag} \x1b[0m{p["subject"] or "(no subject)"}')
         lines.append(f'\x1b[36mFrom:\x1b[0m {p["author"]}    \x1b[36mDate:\x1b[0m {ts}')
         lines.append('\x1b[36m' + '─' * col_w + '\x1b[0m')
-        lines.extend(render_message_body_lines(p['content'] or ''))
+        lines.extend(render_message_body_lines(p['content'] or '', decode_cp437=False))
         lines.append('')
     subject = rendered[0]['subject'] or '(no subject)' if rendered else '(no subject)'
     viewer = ANView(self.session, lines, subject=subject)

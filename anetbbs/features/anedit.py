@@ -1971,40 +1971,28 @@ class ANView(ANEdit):
             self.view_result = 'new';   self.done = True
 
 
-def render_message_body_lines(body: str) -> list:
-    """Decode a stored message body (CP437-as-latin1 mojibake, the real
-    wire convention for FidoNet/terminal-composed text) into a list of
-    80-col ANSI-coloured terminal lines, same pipeline launch_aneview()
-    uses for a single message. Extracted so other terminal-composed
-    message types (local board threads, which go through the same
-    ANEdit-based compose path as echomail/private messages) can render
-    correctly through ANView too, instead of duplicating this logic --
-    the CP437/pipe-code/flat-art-vs-cursor-pos handling here is subtle
-    enough that a second, drifted copy would be a real correctness risk.
+def render_message_body_lines(body: str, *, decode_cp437: bool = True) -> list:
+    """Render a message as 80-column ANSI terminal lines.
+
+    The default preserves the legacy CP437-bytes-as-latin1 convention.
+    Callers with known Unicode content, such as local Post.content,
+    explicitly disable that decode. A str alone cannot distinguish the
+    two representations. Both paths share the pipe-code and VT pipeline.
     """
     from .ansi_html import to_ansi_lines, _HAS_CURSOR_POS, _HAS_BLOCK_ART, _CSI_RE
 
-    # CP437 decode — body is stored as latin-1 mojibake from DB for
-    # wire-composed messages (BinkP/QWK). Real bug found live (same
-    # class as web/render_msg.py's now-fixed _decode_charset(), fixed
-    # here too): a message composed through the web UI stores genuine
-    # already-decoded Unicode text instead -- box-drawing characters a
-    # user pasted directly (codepoints above 0xFF, which a real latin-1
-    # decode of raw bytes could never produce) were getting silently
-    # turned into '?' by the old unconditional
-    # encode('latin-1', errors='replace') below. Decode per character:
-    # only byte-representable characters (0-0xFF) go through the CP437
-    # round-trip; anything already outside that range passes through
-    # untouched, so a message with a genuine mix of raw CP437 bytes and
-    # real Unicode characters still renders correctly.
-    out = []
-    for c in (body or ''):
-        b = ord(c)
-        if b > 0xFF or 0x01 <= b <= 0x1F:
-            out.append(c)
-            continue
-        out.append(bytes([b]).decode('cp437', errors='replace'))
-    body_unicode = ''.join(out)
+    body_unicode = body or ''
+    if decode_cp437:
+        # Preserve the existing per-character decode, including mixed
+        # legacy bytes and Unicode glyphs outside the byte range.
+        out = []
+        for c in body_unicode:
+            b = ord(c)
+            if b > 0xFF or 0x01 <= b <= 0x1F:
+                out.append(c)
+                continue
+            out.append(bytes([b]).decode('cp437', errors='replace'))
+        body_unicode = ''.join(out)
 
     # Pipe codes (|NN Synchronet/Mystic format) → ANSI SGR.
     if '|' in body_unicode:
