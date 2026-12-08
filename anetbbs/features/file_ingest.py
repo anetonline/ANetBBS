@@ -51,10 +51,15 @@ def _user(user):
 
 def authorize_upload(user, area=None, *, password=None, check_password=True):
     """Check current account and area policy before any storage write."""
+    from .file_queue_schema import queue_schema_ready
+    app = current_app._get_current_object()
+    if app.config.get('FILE_QUEUE_MIGRATION_FAILED'):
+        # Recheck first: if another process has since finished the upgrade,
+        # this lifts the guard and restores FILE_UPLOADS_ENABLED.
+        queue_schema_ready(app)
     if not _enabled('FILE_UPLOADS_ENABLED', True):
         raise UploadError('File uploads are disabled.', 'files.intake.disabled', 404)
-    from .file_queue_schema import queue_schema_ready
-    if not queue_schema_ready(current_app._get_current_object()):
+    if not queue_schema_ready(app):
         # Covers every process, including the terminal one, which never
         # runs the startup upgrade itself.
         raise UploadError('File uploads are disabled: file queue upgrade needs '

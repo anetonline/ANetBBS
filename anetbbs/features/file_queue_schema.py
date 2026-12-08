@@ -244,14 +244,14 @@ def migrate_file_queue_startup(app):
         result = (_migrate_file_queue_sqlite(database) if state == 'old' else
                   {'changed': False, 'backup_path': None, 'backup_sha256': None})
     except Exception as error:
-        app.extensions.setdefault('file_queue_uploads_before_failure',
-                                  app.config.get('FILE_UPLOADS_ENABLED', True))
-        app.config['FILE_UPLOADS_ENABLED'] = False
-        app.config['FILE_QUEUE_MIGRATION_FAILED'] = True
-        app.config['FILE_QUEUE_MIGRATION_WARNING'] = warning
-        _READY_CACHE.pop(app.config.get('SQLALCHEMY_DATABASE_URI'), None)
-        app.logger.warning('%s (%s)', warning, error)
-        return None
+        if _completed_elsewhere(app):
+            # Every service runs this at startup. When two start together,
+            # the slower one sees the database change under it ("changed
+            # since backup") because the faster one just finished the job.
+            app.logger.info('File queue already upgraded by another process')
+            result = {'changed': False, 'backup_path': None, 'backup_sha256': None}
+        else:
+            return _disable_uploads(app, warning, error)
     _READY_CACHE.pop(app.config.get('SQLALCHEMY_DATABASE_URI'), None)
     if 'file_queue_uploads_before_failure' in app.extensions:
         app.config['FILE_UPLOADS_ENABLED'] = app.extensions.pop('file_queue_uploads_before_failure')
@@ -260,6 +260,31 @@ def migrate_file_queue_startup(app):
     if result['changed']:
         app.logger.info('Upgraded file queue; verified backup retained at %s', result['backup_path'])
     return result
+
+
+def _completed_elsewhere(app):
+    """True when the SQLite queue already has the current schema."""
+    try:
+        database = _sqlite_database_path(app.config['SQLALCHEMY_DATABASE_URI'], app.instance_path)
+        if database is None or not database.is_file():
+            return False
+        with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True,
+                                     isolation_level=None, timeout=5)) as connection:
+            connection.execute('BEGIN')
+            return _schema_state(connection) == 'current'
+    except Exception:
+        return False
+
+
+def _disable_uploads(app, warning, error):
+    app.extensions.setdefault('file_queue_uploads_before_failure',
+                              app.config.get('FILE_UPLOADS_ENABLED', True))
+    app.config['FILE_UPLOADS_ENABLED'] = False
+    app.config['FILE_QUEUE_MIGRATION_FAILED'] = True
+    app.config['FILE_QUEUE_MIGRATION_WARNING'] = warning
+    _READY_CACHE.pop(app.config.get('SQLALCHEMY_DATABASE_URI'), None)
+    app.logger.warning('%s (%s)', warning, error)
+    return None
 
 
 def _sha256(path):

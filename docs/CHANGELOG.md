@@ -1,11 +1,21 @@
 # ANetBBS Changelog
 
-Current private test candidate: **`v1.1.97`** (December 2026). This file covers `v1.0.0`
+Current private test candidate: **`v1.1.98`** (December 2026). This file covers `v1.0.0`
 onward, which follows standard semantic versioning — patch releases are
 `v1.0.1`, `v1.0.2`, and so on. The full internal beta build-number
 history (`v1.0a1.1` through `v1.0b2.239`) that got the project to this
 release is preserved in
 [`CHANGELOG-beta.md`](CHANGELOG-beta.md).
+
+## v1.1.98 — File uploads stay off after a simultaneous restart
+
+- Fixed: when the services restarted together after updating from an
+  older version, one of them finished the file queue upgrade and the
+  web service, whose own attempt ran at the same moment, left file
+  uploads disabled until it was restarted again. A service that finds
+  the upgrade already finished by another one now carries on normally,
+  and a service that did switch uploads off notices on the next request
+  once the upgrade is complete.
 
 ## v1.1.97 — Faster terminal file areas, file upload upgrade fix, documentation cleanup
 

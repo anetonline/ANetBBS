@@ -287,6 +287,11 @@ def create_app(config_name=None):
     def file_queue_upgrade_guard():
         # A failed queue rebuild must not bring down unrelated BBS pages or
         # query missing queue columns through review/withdrawal routes.
+        if app.config.get('FILE_QUEUE_MIGRATION_FAILED'):
+            # Cheap (cached 30 s): notices when another process finished the
+            # upgrade, re-enabling uploads and clearing the admin banner.
+            from .features.file_queue_schema import queue_schema_ready
+            queue_schema_ready(app)
         if (app.config.get('FILE_QUEUE_MIGRATION_FAILED') and
                 current_user.is_authenticated and
                 ((request.blueprint == 'file_queue' and current_user.is_admin) or
