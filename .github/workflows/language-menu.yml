@@ -41,7 +41,7 @@ jobs:
         run: python -m pytest -q --disable-warnings tests/test_language_navigation_flow.py tests/test_spanish_localization.py tests/test_menu_translation.py tests/test_command_deck_theme.py
       - name: Real Linux Chromium desktop, keyboard and mobile acceptance
         run: python tests/browser_language_menu.py --out "$RUNNER_TEMP/language-menu-evidence"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: language-menu-evidence
