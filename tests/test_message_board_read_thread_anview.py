@@ -23,6 +23,7 @@ dead end for board readers.
 """
 import asyncio
 import os
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -299,6 +300,53 @@ class MessageBoardReadThreadAnviewTests(unittest.TestCase):
 
         self.assertTrue(captured.get('called'),
                         'N from within the populated lightbar must reach _post_compose')
+
+
+def test_read_thread_v2_preserves_unicode_accents_in_root_and_reply(tmp_path, monkeypatch):
+    # Real SQLite rows and rendering; only the interactive viewer is replaced.
+    # A minimal Flask context avoids unrelated background services/platform deps.
+    from flask import Flask
+    from anetbbs.features import anedit, bbs_ui
+    from anetbbs.models import db, Board, Post, User
+
+    app = Flask(__name__)
+    app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///' + (tmp_path / 'reader.db').as_posix()
+    db.init_app(app)
+    root_body = 'España: ¿Qué tal? Conexión, niño y pingüino.'
+    reply_body = 'Respuesta: información, acción y sesión.'
+    with app.app_context():
+        db.create_all()
+        user = User(username='accent_reader', email='accent_reader@example.invalid',
+                    password_hash='unused', access_level=10, is_admin=False)
+        board = Board(name='Spanish board', description='Reader regression')
+        db.session.add_all([user, board])
+        db.session.flush()
+        root = Post(board_id=board.id, author_id=user.id,
+                    subject='Spanish root', content=root_body)
+        db.session.add(root)
+        db.session.flush()
+        db.session.add(Post(board_id=board.id, author_id=user.id, parent_id=root.id,
+                            subject='Spanish reply', content=reply_body))
+        db.session.commit()
+        root_id, board_id, user_id = root.id, board.id, user.id
+
+    try:
+        _StubANView.last_instance = None
+        _StubANView.next_result = 'back'
+        session = FakeSession()
+        session.user = {'id': user_id, 'username': 'accent_reader',
+                        'access_level': 10, 'is_admin': False}
+        monkeypatch.setattr(bbs_ui, '_app', lambda: app)
+        monkeypatch.setattr(anedit, 'ANView', _StubANView)
+        asyncio.run(bbs_ui.BBSMenuUI(session).read_thread_v2(root_id, board_id, 'Spanish board'))
+
+        visible = re.sub(r'\x1b\[[0-9;]*m', '', '\n'.join(_StubANView.last_instance.lines))
+        assert root_body in visible
+        assert reply_body in visible
+    finally:
+        with app.app_context():
+            db.session.remove()
+            db.engine.dispose()
 
 
 if __name__ == '__main__':
