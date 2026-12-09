@@ -242,36 +242,125 @@ def test_forced_exit_does_not_wait_for_a_blocked_log_handler(monkeypatch):
             reporter.join(1)
 
 
-def test_watchdog_polls_slowly_until_a_shutdown_is_requested(monkeypatch):
-    # Audit after v1.1.95: the native watchdog woke every 10 ms for the
-    # whole life of the web process.
-    import eventlet.patcher
-    sleeps = []
+@pytest.fixture
+def native_watchdog(monkeypatch):
+    from eventlet import patcher
+    original = patcher.original
+    native_threading, native_time = original('threading'), original('time')
+    state = SimpleNamespace(threads=[], sleeps=[], shutdowns=[], forced_at=[],
+                            expired=native_threading.Event(), clock=native_time)
 
-    class Stop(Exception):
+    class WatchdogStopped(Exception):
         pass
 
-    shutdown = WebShutdown(lambda *args: [])
+    def thread(*, target, **kwargs):
+        def guarded():
+            try:
+                target()
+            except WatchdogStopped:
+                pass
+        worker = native_threading.Thread(target=guarded, **kwargs)
+        state.threads.append(worker)
+        return worker
 
-    def fake_sleep(delay):
-        sleeps.append(delay)
-        if len(sleeps) == 2:
-            shutdown.request_shutdown()
-        if len(sleeps) == 4:
-            raise Stop()
+    def sleep(delay):
+        state.sleeps.append(delay)
+        native_time.sleep(delay)
 
-    class FakeThread:
-        def __init__(self, target, daemon):
-            self.target = target
+    def force_exit(shutdown, _native_threading):
+        state.forced_at.append(native_time.monotonic())
+        state.expired.set()
+        raise WatchdogStopped()
 
-        def start(self):
-            with pytest.raises(Stop):
-                self.target()
+    state.threading = SimpleNamespace(Thread=thread, Event=native_threading.Event)
+    clock = SimpleNamespace(monotonic=native_time.monotonic, sleep=sleep)
+    monkeypatch.setattr(patcher, 'original', lambda name:
+                        state.threading if name == 'threading' else clock if name == 'time' else original(name))
+    monkeypatch.setattr(web_shutdown, '_force_exit', force_exit)
+    monkeypatch.setattr(web_shutdown, 'WEB_DRAIN_SECONDS', .2)
+    monkeypatch.setattr(web_shutdown, '_EXIT_RESERVE_SECONDS', .05)
 
-    fakes = {'threading': SimpleNamespace(Thread=FakeThread),
-             'time': SimpleNamespace(sleep=fake_sleep)}
-    monkeypatch.setattr(eventlet.patcher, 'original', lambda name: fakes[name])
+    def create():
+        shutdown = WebShutdown(lambda *args: [])
+        state.shutdowns.append(shutdown)
+        return shutdown
+
+    state.create = create
+    yield state
+    for shutdown in state.shutdowns:
+        shutdown.request_shutdown()
+    for worker in state.threads:
+        worker.join(1)
+    assert not any(worker.is_alive() for worker in state.threads)
+
+
+def test_native_watchdog_is_dormant_until_first_shutdown_and_wakes_for_deadline(native_watchdog):
+    state = native_watchdog
+    shutdown = state.create()
     web_shutdown._start_deadline_watchdog(shutdown)
-    assert sleeps[:2] == [web_shutdown._IDLE_POLL_SECONDS] * 2
-    assert sleeps[2:] == [web_shutdown._DRAIN_POLL_SECONDS] * 2
-    assert web_shutdown._IDLE_POLL_SECONDS >= .2
+    state.clock.sleep(.07)
+    # Before shutdown there is no timed wake/sleep cycle at all, including
+    # the slower idle polling interval used by upstream.
+    assert state.sleeps == []
+    assert not state.expired.is_set()
+    shutdown.request_shutdown()
+    deadline = shutdown.deadline
+    state.clock.sleep(.03)
+    shutdown.request_shutdown()
+    assert shutdown.deadline == deadline
+    assert state.expired.wait(1)
+    assert len(state.forced_at) == 1
+    assert state.forced_at[0] >= deadline - .05 - .01
+    assert state.forced_at[0] < deadline + .5
+
+
+def test_shutdown_before_watchdog_start_keeps_the_original_expired_budget(native_watchdog):
+    state = native_watchdog
+    shutdown = state.create()
+    shutdown.request_shutdown()
+    deadline = shutdown.deadline
+    state.clock.sleep(.23)
+    started = state.clock.monotonic()
+    web_shutdown._start_deadline_watchdog(shutdown)
+    assert state.expired.wait(.5)
+    assert shutdown.deadline == deadline
+    assert state.sleeps == []
+    assert state.forced_at[0] - started < .2
+
+
+def test_reentrant_shutdown_during_native_event_set_does_not_arm_twice(native_watchdog):
+    state = native_watchdog
+    native_event = state.threading.Event
+    calls = []
+
+    class ReentrantEvent(native_event):
+        def set(self):
+            calls.append(True)
+            assert shutdown.stopping and shutdown.deadline is not None
+            shutdown.request_shutdown()
+            assert len(calls) == 1
+            super().set()
+
+    state.threading.Event = ReentrantEvent
+    shutdown = state.create()
+    shutdown.request_shutdown()
+    deadline = shutdown.deadline
+    shutdown.request_shutdown()
+    assert shutdown.deadline == deadline
+    assert calls == [True]
+
+
+def test_reentrant_shutdown_during_clock_read_cannot_reanchor(native_watchdog, monkeypatch):
+    state = native_watchdog
+    shutdown = state.create()
+    calls = []
+
+    def clock():
+        calls.append(True)
+        shutdown.request_shutdown()
+        return 100.0
+
+    monkeypatch.setattr(web_shutdown.time, 'monotonic', clock)
+    shutdown.request_shutdown()
+    assert calls == [True]
+    assert shutdown.deadline == 100.2
