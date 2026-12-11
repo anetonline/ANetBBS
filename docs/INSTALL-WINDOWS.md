@@ -1,28 +1,233 @@
 # ANetBBS on Windows
 
-ANetBBS itself is pure Python with no Windows-specific code anywhere —
-`install.sh`, the systemd units, and every path in the codebase assume
-a Linux userspace. Rather than maintain a second, parallel native-
-Windows install/service-management path, the supported route on
-Windows is to give ANetBBS a real Linux environment to run in. Two
-ways to do that, both well-trodden and both free:
+There are three ways to run ANetBBS on Windows:
 
-- **WSL2 + Ubuntu** — a real Linux kernel running alongside Windows.
-  `install.sh` runs completely unmodified inside it, exactly like a
-  native Ubuntu box. This is the closer-to-native option and the one
-  to reach for if you want systemd units, `ufw`, and the full
-  `install.sh` wizard experience.
-- **Docker Desktop** — if you'd rather not manage a Linux install at
-  all. See [`docs/22-containers.md`](22-containers.md) for the full
-  Docker walkthrough; this page only covers what's different running
-  it under Docker Desktop specifically rather than Docker-on-Linux.
+- **The Windows installer** (recommended): a native 64-bit Windows
+  build. One setup program installs ANetBBS with its own Python,
+  runs it as a Windows service that starts with the PC, and adds the
+  ANetBBS Control Center to the notification area. No Linux, WSL or
+  Docker needed.
+- **WSL2 + Ubuntu**: a real Linux kernel running alongside Windows,
+  with the normal Linux `install.sh` inside it.
+- **Docker Desktop**: the container build; see
+  [`docs/22-containers.md`](22-containers.md).
 
-**A transparency note on how tested this page is:** both paths have
-now been confirmed end-to-end on a real Windows machine — WSL2 running
-the normal `install.sh` wizard, and Docker Desktop (see the
-transparency note at the top of `docs/22-containers.md` for the
-Docker-specific confirmation details). If you hit something that
-doesn't match what's written here, please report it.
+## The Windows installer
+
+### Requirements
+
+- 64-bit Windows 10 (version 1809 or newer), Windows 11, or Windows
+  Server 2019 or newer.
+- An administrator account to install. Day-to-day use of the Control
+  Center doesn't need administrator rights.
+- Nothing else: the installer brings its own Python.
+
+### Installing
+
+1. Download `ANetBBS-vX.Y.Z-win64-setup.exe` from the release page and
+   run it. Until the installer carries a Windows code-signing
+   certificate, Windows SmartScreen warns about an unknown publisher:
+   choose **More info → Run anyway**. You can check the download
+   against the `.sha256` file published beside it:
+   `Get-FileHash .\ANetBBS-vX.Y.Z-win64-setup.exe`.
+2. The setup asks for:
+   - your board's name and description;
+   - the sysop account (name and a password of at least 8 characters);
+   - the ports (telnet 2233, SSH 2234 and web 5000 by default);
+   - which extra services to run (the MRC bridge, finger, BinkP mail
+     and the internet mail server are off unless you tick them);
+   - who may reach the BBS: **your local network only** (the default),
+     or **the whole internet**.
+3. Setup installs to `C:\ANetBBS`, creates the database, the sysop
+   account and the Windows Firewall rules, then starts the **ANetBBS**
+   service.
+
+Everything lives in the install folder, as with Synchronet's
+`C:\sbbs`:
+
+| Folder / file | What it is |
+|---|---|
+| `.env` | The settings (as on Linux) |
+| `data\` | The database, uploads, message bases and other board data |
+| `logs\` | One log per service, plus `service.log` for the service itself |
+| `python\` | The bundled Python. Don't change it |
+
+Setup locks `.env`, `data\` and `logs\` so only administrators and the
+service can read them; the sysop who installed is allowed to read the
+service status the Control Center needs.
+
+**Unattended install:** `ANetBBS-vX.Y.Z-win64-setup.exe /VERYSILENT
+/ANSWERS=C:\path\answers.json`, where the JSON file holds any of
+`bbs_name`, `bbs_description`, `domain`, `sysop_name`, `sysop_user`,
+`sysop_password`, `telnet_port`, `ssh_port`, `web_port`, `programs`
+(for example `["web","terminal","binkp"]`) and `reach` (`lan` or
+`internet`). Delete the file afterwards: it holds the password. Without
+`/ANSWERS` and a password, the first start creates the sysop account
+`admin` with a random password in `data\admin_password.txt`, as on
+Linux.
+
+**Upgrading:** run the newer setup over the old one. It keeps `.env`,
+the database and all board data, skips the questions and restarts the
+service. Or use **Check for updates** in the Control Center (see
+below).
+
+### The service
+
+The BBS runs as the Windows service **ANetBBS**, under its own built-in account `NT SERVICE\ANetBBS`
+rather than as SYSTEM. Inside it, a supervisor runs each part of the
+BBS as its own process and restarts it if it crashes, like the Linux
+build's systemd units:
+
+| Service | Linux unit | Default |
+|---|---|---|
+| Web server and admin | `anetbbs-web` | always on |
+| Telnet / SSH terminal server | `anetbbs` | on |
+| MRC bridge | `anetbbs-mrc-bridge` | off |
+| Finger | `anetbbs-finger` | off |
+| BinkP mailer | `anetbbs-binkp` | off |
+| Internet mail (SMTP) | `anetbbs-mail` | off |
+
+A service that keeps crashing on start is given up on after 10 tries
+and shown as failed in the Control Center, with its log. The web
+admin's **Service Control** page works on Windows too and starts,
+stops and restarts these the same way.
+
+From an administrator command prompt in `C:\ANetBBS`:
+
+```
+python\python.exe -m anetbbs.winsvc status
+python\python.exe -m anetbbs.winsvc restart terminal
+python\python.exe -m anetbbs.winsvc enable binkp
+python\python.exe -m anetbbs.winsvc logs terminal
+python\python.exe -m anetbbs.winsvc firewall internet
+```
+
+The Windows **Services** tool works too: `sc stop ANetBBS`,
+`sc start ANetBBS`.
+
+### The Control Center
+
+The ANetBBS icon in the notification area (beside the clock) shows
+whether the BBS is on the air: colored while it runs, grey when it is
+stopped. Right-click it for **Start BBS**, **Restart BBS**,
+**Restart services**, **Shut Down BBS** and **Open web admin**;
+double-click it to open the Control Center window. It warns you if the
+BBS stops or a service keeps failing.
+
+The Control Center window has:
+
+- **Live**: whether the BBS is on the air, the four Start / Restart /
+  Restart Services / Shut Down buttons, today's calls by hour, every
+  caller on a node with a live view of their screen and their time
+  left, which listeners are up, and the recent callers.
+- **Services**: each service's state, start / stop / restart, whether
+  it starts with the BBS, its log, the firewall reach setting, and
+  updates.
+- **Users, Doors, Messages, Files, Networks, Backups, Settings**: these
+  open the matching page of the web admin in your browser, signed in
+  as a sysop account.
+
+It has light and dark modes and four color themes. Setup can start the
+tray icon when you sign in to Windows; the shortcut is in the Start
+menu as **ANetBBS Control Center**.
+
+The window is served only to this PC (127.0.0.1) by the tray app
+itself, which is why it still opens and can start the BBS while the
+BBS is stopped. It needs no web login: it uses the service's own
+control key, which only administrators, the service and the installing
+sysop can read.
+
+### Updates
+
+**Services → Check for updates** asks the update server (the
+`REGISTRY_URL` in `.env`, `https://bbs.a-net.fyi` by default) for a
+newer stable release. Before anything runs, the installer must:
+
+- match the SHA-256 checksum published with it;
+- carry a valid release signature from a key listed in
+  `deploy\release-signers`, and not one in
+  `deploy\release-revoked-keys` (checked with Windows' own OpenSSH
+  `ssh-keygen`, part of Windows 10 1809 and newer).
+
+Only then does it start the installer; Windows asks you to confirm.
+The BBS restarts by itself, and the tray icon comes back when the
+update is done. Pre-releases and older versions are never offered.
+
+### Firewall
+
+Setup adds an inbound Windows Firewall rule, named **ANetBBS ...**, for
+every port the services you run listen on, using the ports in `.env`:
+
+| Rule | Port (default) | Opened when |
+|---|---|---|
+| Web | TCP 5000 (`WEB_PORT`) | always |
+| MSP | TCP 18 (`MSP_PORT`) | `MSP_ENABLED=true` |
+| SYSTAT | UDP 11 (`SYSTAT_PORT`) | `SYSTAT_ENABLED=true` |
+| Telnet, SSH | TCP 2233, 2234 | the terminal server runs and that protocol is on |
+| Rlogin, PETSCII 40/80, Enhanced | TCP 513, 6400, 6401, 6402 | the terminal server runs and that protocol is on |
+| FTP, FTP passive | TCP 21, 40000-40050 (`FTP_PASV_PORTS`) | `FTP_ENABLED=true` |
+| BinkP | TCP 24554 (`BINKP_LISTEN_PORT`) | the BinkP service runs |
+| Finger | TCP 79 (`FINGER_LISTEN_PORT`) | the finger service runs |
+| Mail | TCP 25 (`SMTP_LISTEN_PORT`) | the mail service runs |
+
+The rules only let in connections to the bundled Python, and only from
+your local subnet unless you chose the whole internet. Upgrades keep
+that choice.
+
+The BBS runs without administrator rights, so it can't change the
+firewall itself. When you turn a service or protocol on, or change a
+port, the Control Center notices that the rules no longer match and
+offers **Update firewall** (Windows asks you to confirm), and the tray
+icon tells you too. Change who may connect with **Services → Who can
+reach the BBS**, or from an administrator prompt:
+`python\python.exe -m anetbbs.winsvc firewall` (bring the rules up to
+date), `firewall lan` or `firewall internet`. For callers from the
+internet you still need to forward the ports on your router.
+
+### Door games on Windows
+
+| Door type | On Windows |
+|---|---|
+| Native Win32/Win64 DOOR32 doors (`door_native`) | Yes: the door gets the caller's connection as a real Windows socket handle in `DOOR32.SYS`, like Synchronet and Mystic on Windows. Works for telnet, SSH and rlogin callers. |
+| DOS doors (`door_dos`) | Yes, through [DOSBox-X](https://dosbox-x.com/) with the usual FOSSIL / nullmodem bridge. Install DOSBox-X yourself; it runs hidden, with no window on the desktop. |
+| dosemu2 doors (`door_dosemu`) | Linux only |
+| Mystic MPL and Synchronet JavaScript doors | Not on Windows yet |
+| Built-in games, web doors | Yes |
+
+The game form in the web admin shows the Windows help for each type
+and marks the Linux-only ones.
+
+### Uninstalling
+
+**Settings → Apps → ANetBBS → Uninstall** stops and removes the service
+and its firewall rules and deletes the program files. It **keeps**
+`.env`, `data\` and `logs\` in `C:\ANetBBS`, so reinstalling picks up
+where you left off; delete the folder yourself to remove the board for
+good.
+
+### Building the installer yourself
+
+On a 64-bit Windows machine with [Inno Setup 6](https://jrsoftware.org/isinfo.php):
+
+```
+powershell -ExecutionPolicy Bypass -File tools\windows\build-windows.ps1 -Tarball ANetBBS-vX.Y.Z.tar.gz
+```
+
+This downloads Python from python.org's NuGet feed, installs the
+requirements, and writes `build\windows\ANetBBS-vX.Y.Z-win64-setup.exe`
+and its `.sha256`. Build releases from the release tarball:
+`-SourceDir` copies whatever else is in the folder. Two kinds of
+signing are separate and both optional:
+
+- **Release signature** (what the updater checks): on the machine with
+  the release key, `bash tools/windows/sign-installer.sh
+  ANetBBS-vX.Y.Z-win64-setup.exe` writes the `.sig`. Publish the
+  `.exe`, `.exe.sha256` and `.exe.sig` beside the release tarball on
+  the update server. The server's `DOWNLOADS_EXTENSIONS` must include
+  `exe`, as the default now does.
+- **Authenticode** (what SmartScreen checks): set `ANETBBS_SIGN_PFX`
+  and `ANETBBS_SIGN_PFX_PASSWORD`, or `ANETBBS_SIGN_THUMBPRINT`, before
+  building; needs a code-signing certificate.
 
 ## Option 1 — WSL2 + Ubuntu
 
@@ -125,12 +330,9 @@ Windows:
 
 ## Which option to pick
 
-WSL2 if you want the full sysop experience (systemd units, `anetbbs-
-cfg`/`anetbbs-monitor` on the console, `ufw`, the complete
-`install.sh` wizard) — closest to how `bbs.a-net.fyi` itself actually
-runs. Docker Desktop if you'd rather not manage a Linux environment at
-all and are fine with container-level service management instead of
-systemd. Both are free, both are well-supported upstream (WSL2 by
-Microsoft, Docker Desktop by Docker Inc.), and both point at the exact
-same ANetBBS codebase with no fork or Windows-specific branch to keep
-in sync.
+The Windows installer for most boards: it's native, needs no Linux
+knowledge and is managed from the Control Center. WSL2 if you want
+the full Linux sysop experience (systemd units, `anetbbs-cfg`/
+`anetbbs-monitor` on the console, `ufw`, the `install.sh` wizard), or
+need dosemu2 doors. Docker Desktop if you already run containers. All
+three run the same ANetBBS code.

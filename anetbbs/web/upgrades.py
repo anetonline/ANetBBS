@@ -260,6 +260,33 @@ def _latest_payload(req) -> Optional[dict]:
         # the tarball. No separate tracking needed since releases and
         # image builds share one version number.
         'docker_tag': top['version'],
+        # The Windows installer of the same release, when published next
+        # to the tarball (the Windows Control Center's updater reads this).
+        'windows': _windows_installer(req, top),
+    }
+
+
+def _windows_installer(req, top) -> Optional[dict]:
+    """ANetBBS-<version>-win64-setup.exe beside the release tarball, with
+    its sha256 and optional OpenSSH signature, or None."""
+    name = f"ANetBBS-{top['version']}-win64-setup.exe"
+    path = os.path.join(os.path.dirname(top['path']), name)
+    if not os.path.isfile(path):
+        return None
+    sha = _sha256_of(path)
+    if not _valid_sha256(sha):
+        logger.warning('upgrades: not advertising %s: no valid sha256', name)
+        return None
+    base = req.host_url.rstrip('/')
+    sig_url = None
+    if os.path.isfile(path + '.sig'):
+        sig_url = base + url_for('downloads.serve', filename=name + '.sig')
+    return {
+        'name': name,
+        'url': base + url_for('downloads.serve', filename=name),
+        'sha256': sha,
+        'sig_url': sig_url,
+        'size': os.path.getsize(path),
     }
 
 

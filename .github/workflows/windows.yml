@@ -1,0 +1,83 @@
+# .github/workflows/windows.yml
+#
+# The native Windows build: runs the Windows-specific tests on a real
+# Windows runner (door sockets, Job Objects, CRLF handling, the service
+# supervisor and the Control Center) and builds the installer, so a change
+# that only breaks on Windows is caught here and not by a sysop.
+#
+# The installer is uploaded as a workflow artifact for testing. It is
+# unsigned: signing needs the project's certificate, which only the
+# release machine has (see tools/windows/build-windows.ps1).
+
+name: windows
+
+on:
+  push:
+    branches: [main, windows-port]
+  pull_request:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      FLASK_ENV: testing
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install requirements
+        run: |
+          python -m pip install --upgrade pip
+          pip install --prefer-binary -r requirements.txt pytest
+
+      - name: Windows tests
+        run: >
+          python -m pytest -q -p no:cacheprovider
+          tests/test_windows_portability.py
+          tests/test_game_form_windows_help.py
+          tests/test_winsvc_supervisor.py
+          tests/test_winsvc_control_center.py
+          tests/test_winsvc_updater.py
+          tests/test_control_listener_flags.py
+
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    needs: tests
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ }
+          if (-not $iscc) { choco install innosetup --no-progress -y }
+
+      - name: Build the installer
+        shell: pwsh
+        run: ./tools/windows/build-windows.ps1 -SourceDir . -OutDir build/windows
+
+      - name: Check the staged build imports
+        shell: pwsh
+        run: |
+          & build/windows/stage/python/python.exe -c "import anetbbs.winsvc.tray, anetbbs.winsvc.scm, anetbbs.web_app; print('ok')"
+          if ($LASTEXITCODE) { exit 1 }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: anetbbs-windows-installer
+          path: |
+            build/windows/*.exe
+            build/windows/*.sha256
+          retention-days: 14

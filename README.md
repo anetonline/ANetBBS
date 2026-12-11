@@ -17,7 +17,7 @@ All four paths land on the same BBS; pick whichever fits your box.
 | Linux, and `sudo` is fine            | [Quick install (Linux)](#quick-install-linux) below — the full `install.sh` wizard |
 | Linux, but no root/sudo access       | [`docs/01b-no-root-install.md`](docs/01b-no-root-install.md) — everything (web, telnet, SSH) using only your own account |
 | Docker (any OS)                      | [Quick install (Docker)](#quick-install-docker) below |
-| Windows                              | [`docs/INSTALL-WINDOWS.md`](docs/INSTALL-WINDOWS.md) — WSL2 or Docker Desktop, both confirmed working |
+| Windows                              | [`docs/INSTALL-WINDOWS.md`](docs/INSTALL-WINDOWS.md) — native Windows installer, or WSL2 / Docker Desktop |
 
 ## Quick install (Linux)
 
@@ -299,7 +299,7 @@ what each command actually does, and troubleshooting).
 - [`docs/00-overview.md`](docs/00-overview.md) — architecture + table of contents
 - [`docs/INSTALL.md`](docs/INSTALL.md) — full install
 - [`docs/INSTALL-PI.md`](docs/INSTALL-PI.md) — Raspberry Pi install guide (hardware, DDNS, SSD, troubleshooting)
-- [`docs/INSTALL-WINDOWS.md`](docs/INSTALL-WINDOWS.md) — Windows install guide (WSL2, Docker Desktop)
+- [`docs/INSTALL-WINDOWS.md`](docs/INSTALL-WINDOWS.md) — Windows install guide (native installer, WSL2, Docker Desktop)
 - [`docs/PORTS.md`](docs/PORTS.md) — every port the BBS uses
 - [`docs/SECURITY.md`](docs/SECURITY.md) — security defaults + production hardening
 - [`docs/CHANGELOG.md`](docs/CHANGELOG.md) — version history

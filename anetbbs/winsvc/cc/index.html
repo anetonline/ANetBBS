@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ANetBBS Control Center</title>
+<link rel="icon" href="logo.png">
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body data-mode="dark" data-theme="Phosphor">
+<div class="win">
+  <header class="bar">
+    <img src="logo.png" alt="" class="mark">
+    <strong id="bbs-name">ANetBBS</strong>
+    <span class="sub">Control Center</span>
+    <span class="spacer"></span>
+    <span id="version" class="sub"></span>
+    <label class="pick">Theme
+      <select id="theme">
+        <option>Phosphor</option><option>Amber</option><option>Ice</option><option>Magenta</option>
+      </select>
+    </label>
+    <button id="mode" class="ghost" type="button" title="Switch light / dark">Light mode</button>
+  </header>
+  <div class="body">
+    <nav class="rail" id="rail" aria-label="Sections">
+      <button data-page="live" class="on"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H4zM8 20h8M12 16v4"/></svg>Live</button>
+      <button data-page="users"><svg viewBox="0 0 24 24"><path d="M16 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1M9 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM22 19v-1a4 4 0 0 0-3-3.9M16 4.1a3 3 0 0 1 0 5.8"/></svg>Users</button>
+      <button data-page="doors"><svg viewBox="0 0 24 24"><path d="M6 3h12v18H6zM14 12h.01"/></svg>Doors</button>
+      <button data-page="messages"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 4z"/></svg>Messages</button>
+      <button data-page="files"><svg viewBox="0 0 24 24"><path d="M4 4h6l2 2h8v14H4z"/></svg>Files</button>
+      <button data-page="networks"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c2.5 2.7 2.5 15.3 0 18M12 3c-2.5 2.7-2.5 15.3 0 18"/></svg>Networks</button>
+      <button data-page="services"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h3"/></svg>Services</button>
+      <button data-page="backups"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></svg>Backups</button>
+      <button data-page="settings"><svg viewBox="0 0 24 24"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM4 12h2M18 12h2M12 4v2M12 18v2M6.3 6.3l1.4 1.4M16.3 16.3l1.4 1.4M6.3 17.7l1.4-1.4M16.3 7.7l1.4-1.4"/></svg>Settings</button>
+    </nav>
+    <main id="main">
+
+      <section data-view="live">
+        <div class="row">
+          <section class="hero card">
+            <div class="status"><span id="dot" class="dot"></span><span id="status-text">Checking…</span></div>
+            <h1 id="headline">Looking for your BBS…</h1>
+            <p id="lede" class="lede"></p>
+            <svg class="trace" viewBox="0 0 900 64" preserveAspectRatio="none" aria-hidden="true"><path d="M0 38H260l24-30 40 52 34-44 22 22H520l18-24 30 40 26-30 16 14H900"/></svg>
+            <div class="actions">
+              <button id="btn-start" class="act start" type="button">Start BBS</button>
+              <button id="btn-restart" class="act primary" type="button">Restart BBS</button>
+              <button id="btn-services" class="act" type="button">Restart Services</button>
+              <button id="btn-stop" class="act danger" type="button">Shut Down BBS</button>
+            </div>
+            <div class="stats" id="stats"></div>
+            <div id="fw-alert" class="alert" hidden>
+              <span id="fw-alert-text"></span>
+              <button id="fw-fix" class="act" type="button">Update firewall</button>
+            </div>
+          </section>
+          <section class="card clock">
+            <div class="head"><h2>Call clock</h2><span class="muted">last 24 h</span></div>
+            <svg id="clock" viewBox="0 0 240 240" role="img" aria-label="Calls per hour over the last 24 hours"></svg>
+            <span id="clock-note" class="muted"></span>
+          </section>
+        </div>
+
+        <div class="head"><h2 class="big">Switchboard</h2><span class="muted">Every caller on a terminal node right now</span></div>
+        <div id="nodes" class="nodes"></div>
+
+        <div class="row">
+          <section class="card grow">
+            <div class="head"><h2>Patch bay</h2><span class="muted" id="reach"></span></div>
+            <div id="patch" class="patch"></div>
+          </section>
+          <section class="card grow wire">
+            <div class="head"><h2>Recent callers</h2><a href="#" data-web="admin" data-suffix="/lastcallers">All callers</a></div>
+            <div id="callers"></div>
+          </section>
+        </div>
+      </section>
+
+      <section data-view="services" hidden>
+        <div class="head"><h2 class="big">Services</h2><span class="muted">What runs inside the ANetBBS Windows service</span></div>
+        <section class="card">
+          <table class="t">
+            <thead><tr><th>Service</th><th>State</th><th>Up for</th><th>Start with the BBS</th><th></th></tr></thead>
+            <tbody id="svc-rows"></tbody>
+          </table>
+        </section>
+        <section class="card">
+          <div class="head"><h2>Log</h2>
+            <select id="log-name"></select>
+            <button id="log-refresh" class="ghost" type="button">Refresh</button>
+          </div>
+          <pre id="log" class="log"></pre>
+        </section>
+        <section class="card">
+          <div class="head"><h2>Updates</h2><span class="muted" id="upd-current"></span></div>
+          <p class="muted" id="upd-text">Checks the update server for a newer ANetBBS. An update is only installed if its checksum and release signature check out.</p>
+          <div class="actions">
+            <button id="upd-check" class="act" type="button">Check for updates</button>
+            <button id="upd-install" class="act primary" type="button" hidden>Install update</button>
+          </div>
+        </section>
+        <section class="card">
+          <div class="head"><h2>Who can reach the BBS</h2></div>
+          <p class="muted">Changes the Windows Firewall rules for the BBS's ports. Windows asks you to confirm.</p>
+          <p id="fw-status"></p>
+          <div class="actions">
+            <button class="act" type="button" data-reach="lan">Local network only</button>
+            <button class="act" type="button" data-reach="internet">The whole internet</button>
+          </div>
+        </section>
+      </section>
+
+      <section data-view="link" hidden>
+        <section class="card linkcard">
+          <h2 id="link-title" class="big"></h2>
+          <p id="link-text" class="lede"></p>
+          <div class="actions"><button id="link-open" class="act primary" type="button">Open in the web admin</button></div>
+          <p class="muted" id="link-note"></p>
+        </section>
+      </section>
+    </main>
+  </div>
+  <div id="toast" class="toast" role="status" hidden></div>
+</div>
+</body>
+</html>

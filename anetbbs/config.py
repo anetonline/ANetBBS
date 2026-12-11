@@ -405,7 +405,7 @@ class Config:
     # sidecars. Comma-separated extensions; case-insensitive.
     DOWNLOADS_EXTENSIONS = os.environ.get(
         'DOWNLOADS_EXTENSIONS',
-        'tar.gz,tgz,zip,7z,bz2,xz,rar,iso,img,asc,sig,sha256,md5,txt,nfo,diz')
+        'tar.gz,tgz,zip,7z,bz2,xz,rar,iso,img,asc,sig,sha256,md5,txt,nfo,diz,exe')
 
     # File Bulletins — sysop drops .txt/.asc/.ans files into this directory
     # and they auto-appear (once enabled per-file at Admin -> Bulletins ->

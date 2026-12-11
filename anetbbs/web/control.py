@@ -31,6 +31,8 @@ on bare metal) instead:
   - ``docker-compose``: the multi-container path -- delegates to
     ``control_docker.py``, which talks to the Docker Engine API over
     the socket mounted into the web container.
+  - ``windows``: the Windows service's own supervisor
+    (anetbbs/winsvc), reached over its local control port.
 """
 import os
 import socket
@@ -125,8 +127,8 @@ KNOWN_UNITS = [
         'icon': 'bi-globe2',
         'ports': [
             {'name': 'HTTP',   'key': 'WEB_PORT',    'default': 5000, 'proto': 'tcp'},
-            {'name': 'MSP',    'key': 'MSP_PORT',    'default': 18,   'proto': 'tcp'},
-            {'name': 'SYSTAT', 'key': 'SYSTAT_PORT', 'default': 11,   'proto': 'udp'},
+            {'name': 'MSP',    'key': 'MSP_PORT',    'default': 18,   'proto': 'tcp', 'flag': 'MSP_ENABLED'},
+            {'name': 'SYSTAT', 'key': 'SYSTAT_PORT', 'default': 11,   'proto': 'udp', 'flag': 'SYSTAT_ENABLED'},
         ],
     },
     {
@@ -137,12 +139,12 @@ KNOWN_UNITS = [
                  '*_ENABLED flag in the .env file.'),
         'icon': 'bi-terminal',
         'ports': [
-            {'name': 'Telnet',       'key': 'TELNET_PORT',    'default': 2233, 'proto': 'tcp'},
-            {'name': 'SSH',          'key': 'SSH_PORT',       'default': 2234, 'proto': 'tcp'},
-            {'name': 'rlogin',       'key': 'RLOGIN_PORT',    'default': 513,  'proto': 'tcp'},
-            {'name': 'PETSCII (40)', 'key': 'PETSCII40_PORT', 'default': 6400, 'proto': 'tcp'},
-            {'name': 'PETSCII (80)', 'key': 'PETSCII80_PORT', 'default': 6401, 'proto': 'tcp'},
-            {'name': 'FTP',          'key': 'FTP_PORT',       'default': 21,   'proto': 'tcp'},
+            {'name': 'Telnet',       'key': 'TELNET_PORT',    'default': 2233, 'proto': 'tcp', 'flag': 'TELNET_ENABLED'},
+            {'name': 'SSH',          'key': 'SSH_PORT',       'default': 2234, 'proto': 'tcp', 'flag': 'SSH_ENABLED'},
+            {'name': 'rlogin',       'key': 'RLOGIN_PORT',    'default': 513,  'proto': 'tcp', 'flag': 'RLOGIN_ENABLED'},
+            {'name': 'PETSCII (40)', 'key': 'PETSCII40_PORT', 'default': 6400, 'proto': 'tcp', 'flag': 'PETSCII40_ENABLED'},
+            {'name': 'PETSCII (80)', 'key': 'PETSCII80_PORT', 'default': 6401, 'proto': 'tcp', 'flag': 'PETSCII80_ENABLED'},
+            {'name': 'FTP',          'key': 'FTP_PORT',       'default': 21,   'proto': 'tcp', 'flag': 'FTP_ENABLED'},
         ],
     },
     {
@@ -160,7 +162,7 @@ KNOWN_UNITS = [
         'desc': 'Classic finger daemon — peers can query user presence.',
         'icon': 'bi-info-circle',
         'ports': [
-            {'name': 'Finger', 'key': None, 'default': 79, 'proto': 'tcp'},
+            {'name': 'Finger', 'key': 'FINGER_LISTEN_PORT', 'default': 79, 'proto': 'tcp'},
         ],
     },
     {
@@ -295,7 +297,47 @@ def _unit_state_supervisor(unit):
     return state
 
 
+_WINDOWS_STATE = {
+    # supervisor state -> (ActiveState, SubState), systemd's vocabulary
+    'RUNNING': ('active', 'running'),
+    'STARTING': ('activating', 'start'),
+    'BACKOFF': ('activating', 'auto-restart'),
+    'FATAL': ('failed', 'failed'),
+    'STOPPED': ('inactive', 'dead'),
+}
+
+
+def _unit_state_windows(unit):
+    """Same return shape as _unit_state_systemd(), from the Windows
+    service's supervisor (anetbbs/winsvc/supervisor.py)."""
+    from ..winsvc.client import call, SupervisorUnavailable
+    from ..winsvc.programs import UNIT_TO_PROGRAM
+    state = {'ActiveState': 'unknown', 'SubState': '',
+             'ActiveEnterTimestamp': '', 'MainPID': '0',
+             'LoadState': 'loaded'}
+    program = UNIT_TO_PROGRAM.get(unit)
+    if not program:
+        state['LoadState'] = 'not-found'
+        return state
+    try:
+        resp = call('status')
+    except SupervisorUnavailable:
+        return state
+    for info in resp.get('programs', []):
+        if info.get('name') == program:
+            state['ActiveState'], state['SubState'] = _WINDOWS_STATE.get(
+                info.get('state'), ('unknown', ''))
+            state['MainPID'] = str(info.get('pid') or 0)
+            if info.get('started_at') and info.get('state') == 'RUNNING':
+                state['ActiveEnterTimestamp'] = time.strftime(
+                    '%a %Y-%m-%d %H:%M:%S', time.localtime(info['started_at']))
+            break
+    return state
+
+
 def _unit_state(unit):
+    if _RUNTIME == 'windows':
+        return _unit_state_windows(unit)
     if _RUNTIME == 'docker-compose':
         from .control_docker import unit_state as _docker_unit_state
         return _docker_unit_state(unit)
@@ -372,6 +414,10 @@ def _enrich_unit(cfg, spec):
 
     ports = []
     for p in spec['ports']:
+        # A protocol switched off in .env isn't expected to listen, so it
+        # mustn't make a healthy service look partly down.
+        if p.get('flag') and not cfg.get(p['flag'], False):
+            continue
         port = _resolve_port(cfg, p)
         if p['proto'] == 'tcp':
             up = _probe_tcp(port)
@@ -491,7 +537,9 @@ def connections_json():
 
 def _change_state(unit, action):
     """Dispatch a start/stop/restart/reload to whichever backend this
-    runtime uses. Returns (ok, out, err) in all three cases."""
+    runtime uses. Returns (ok, out, err) in every case."""
+    if _RUNTIME == 'windows':
+        return _change_state_windows(unit, action)
     if _RUNTIME == 'docker-compose':
         from .control_docker import change_state as _docker_change_state
         return _docker_change_state(unit, action)
@@ -503,6 +551,20 @@ def _change_state(unit, action):
         verb = 'restart' if action == 'reload' else action
         return _supervisorctl(verb, program)
     return _systemctl_change(action, unit)
+
+
+def _change_state_windows(unit, action):
+    from ..winsvc.client import call, SupervisorUnavailable
+    from ..winsvc.programs import UNIT_TO_PROGRAM
+    program = UNIT_TO_PROGRAM.get(unit)
+    if not program:
+        return False, '', f'no Windows service program for unit {unit}'
+    verb = 'restart' if action == 'reload' else action
+    try:
+        resp = call(verb, program)
+    except SupervisorUnavailable as exc:
+        return False, '', str(exc)
+    return bool(resp.get('ok')), '', resp.get('error', '')
 
 
 @control_bp.route('/service/<unit>/<action>', methods=['POST'])
@@ -568,7 +630,24 @@ def _read_journal_supervisor(unit, lines=200):
     return out or '(empty)'
 
 
+def _read_journal_windows(unit, lines=200):
+    from ..winsvc.client import call, SupervisorUnavailable
+    from ..winsvc.programs import UNIT_TO_PROGRAM
+    program = UNIT_TO_PROGRAM.get(unit)
+    if not program:
+        return f'No Windows service program for unit {unit}'
+    try:
+        resp = call('tail', program, lines=int(lines))
+    except SupervisorUnavailable as exc:
+        return f'Could not read the log: {exc}'
+    if not resp.get('ok'):
+        return resp.get('error') or '(no output)'
+    return resp.get('text') or '(empty)'
+
+
 def _read_journal(unit, lines=200):
+    if _RUNTIME == 'windows':
+        return _read_journal_windows(unit, lines=lines)
     if _RUNTIME == 'docker-compose':
         from .control_docker import read_logs as _docker_read_logs
         return _docker_read_logs(unit, lines=lines)
@@ -822,3 +901,87 @@ def who_kick(session_id):
         return jsonify({'ok': ok, 'message': msg})
     flash(msg, 'success' if ok else 'danger')
     return redirect(url_for('control.index'))
+
+
+# ---------------------------------------------------------------------------
+# Windows Control Center feed (read-only)
+# ---------------------------------------------------------------------------
+# The Windows tray app (anetbbs/winsvc/tray.py) shows a live view of the
+# board. It runs as the signed-in sysop, not through a web login, so it
+# authenticates with the service's control token instead: the same 256-bit
+# secret that already lets it start and stop the service, readable only by
+# administrators, the service and the sysop who installed it. Only requests
+# from this PC are accepted, and this route changes nothing.
+
+def _local_token_ok():
+    import hmac
+    token = os.environ.get('ANETBBS_SUPERVISOR_TOKEN', '')
+    if _RUNTIME != 'windows' or len(token) < 32:
+        return False
+    if request.environ.get('REMOTE_ADDR') not in ('127.0.0.1', '::1'):
+        return False
+    auth = request.headers.get('Authorization', '')
+    return auth.startswith('Bearer ') and hmac.compare_digest(auth[7:].strip(), token)
+
+
+def _calls_by_hour(now):
+    """Calls in the last 24 hours, bucketed by local hour of day (0-23)."""
+    from datetime import timezone
+    from ..models import CallerLog
+    from ..features.lastcallers import exclude_hidden_accounts
+    hours = [0] * 24
+    rows = (exclude_hidden_accounts(CallerLog.query)
+            .filter(CallerLog.started_at >= now - timedelta(days=1))
+            .with_entities(CallerLog.started_at).all())
+    for (started,) in rows:
+        if started:
+            hours[started.replace(tzinfo=timezone.utc).astimezone().hour] += 1
+    return hours
+
+
+def _time_bank(user_id):
+    """Today's time use for the node's caller: used / daily limit (minutes)."""
+    from ..models import UserTimeBudget, User as _User
+    user = _User.query.get(user_id) if user_id else None
+    if user is None or user.is_admin:
+        return {'unlimited': True}
+    budget = UserTimeBudget.query.filter_by(user_id=user_id).first()
+    if not budget or not (budget.daily_limit_min or 0):
+        return {'unlimited': True}
+    return {'unlimited': False, 'used': budget.used_today_min or 0,
+            'limit': budget.daily_limit_min, 'bank': budget.bank_minutes or 0}
+
+
+@control_bp.route('/local/live.json')
+def local_live_json():
+    if not _local_token_ok():
+        abort(404)
+    from ..models import db, NodeActivity
+    from ..version import VERSION
+    from .pulse import _activity_snapshot, _service_snapshot
+    now = datetime.utcnow()
+    activity = _activity_snapshot(now)
+    screens = {}
+    try:
+        cutoff = now - timedelta(minutes=5)
+        for row in NodeActivity.query.filter(NodeActivity.last_seen >= cutoff).all():
+            screens[row.slot] = {'html': row.last_screen or '', 'peer': row.peer or '',
+                                 'bank': _time_bank(row.user_id)}
+    except Exception:
+        db.session.rollback()
+    for node in activity['nodes']:
+        node.update(screens.get(node['slot'], {'html': '', 'peer': '', 'bank': {'unlimited': True}}))
+    try:
+        hours = _calls_by_hour(now)
+    except Exception:
+        db.session.rollback()
+        hours = [0] * 24
+    resp = jsonify({
+        'version': VERSION,
+        'bbs_name': current_app.config.get('BBS_NAME', 'ANetBBS'),
+        'services': _service_snapshot(),
+        'calls_by_hour': hours,
+        **activity,
+    })
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
