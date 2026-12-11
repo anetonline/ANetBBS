@@ -22,14 +22,38 @@ There are three ways to run ANetBBS on Windows:
   Center doesn't need administrator rights.
 - Nothing else: the installer brings its own Python.
 
+### Expect a Windows warning: this is normal
+
+The installer isn't signed with a paid Windows code-signing
+certificate (Synchronet's Windows builds aren't either), so Windows
+doesn't know who published it. Expect two prompts when you run it:
+
+1. **"Windows protected your PC"**, a blue SmartScreen box with only a
+   **Don't run** button. Click **More info**: the box then shows
+   *Publisher: Unknown publisher* and a **Run anyway** button. Click
+   **Run anyway**. It appears for every new version you download with
+   a web browser.
+2. **"Do you want to allow this app to make changes to your
+   device?"**, the yellow administrator prompt, showing *Publisher:
+   Unknown*. Click **Yes**.
+
+Neither is a virus warning. Microsoft Defender scans the installer and
+lets it through; SmartScreen only says the file is new and unsigned.
+
+If you want to be sure your copy is the real one, compare it with the
+`.sha256` file published beside it on the release page. In PowerShell:
+
+```powershell
+Get-FileHash .\ANetBBS-vX.Y.Z-win64-setup.exe
+```
+
+The `Hash` it prints must match the `.sha256` file exactly. If it
+doesn't, delete the download and don't run it.
+
 ### Installing
 
 1. Download `ANetBBS-vX.Y.Z-win64-setup.exe` from the release page and
-   run it. Until the installer carries a Windows code-signing
-   certificate, Windows SmartScreen warns about an unknown publisher:
-   choose **More info → Run anyway**. You can check the download
-   against the `.sha256` file published beside it:
-   `Get-FileHash .\ANetBBS-vX.Y.Z-win64-setup.exe`.
+   run it, answering the two prompts above.
 2. The setup asks for:
    - your board's name and description;
    - the sysop account (name and a password of at least 8 characters);
@@ -149,7 +173,10 @@ newer stable release. Before anything runs, the installer must:
   `deploy\release-revoked-keys` (checked with Windows' own OpenSSH
   `ssh-keygen`, part of Windows 10 1809 and newer).
 
-Only then does it start the installer; Windows asks you to confirm.
+Only then does it start the installer. Windows shows its yellow
+administrator prompt (*Publisher: Unknown*, as above); click **Yes**.
+The blue SmartScreen box doesn't appear for updates, because they are
+downloaded by the Control Center and not by a web browser.
 The BBS restarts by itself, and the tray icon comes back when the
 update is done. Pre-releases and older versions are never offered.
 
