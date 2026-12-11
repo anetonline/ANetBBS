@@ -31,6 +31,8 @@ function applyPrefs() {
   document.body.dataset.theme = theme;
   $('theme').value = theme;
   $('mode').textContent = mode === 'dark' ? 'Light mode' : 'Dark mode';
+  // The call clock reads its colors once when drawn: redraw it now.
+  if (state) renderClock(state.live);
 }
 $('theme').addEventListener('change', (e) => { localStorage.setItem('theme', e.target.value); applyPrefs(); });
 $('mode').addEventListener('click', () => {

@@ -16,11 +16,11 @@ body[data-mode="light"] {
 }
 body[data-mode="dark"][data-theme="Phosphor"] { --accent:#00d4ff; --accentRGB:0,212,255; }
 body[data-mode="dark"][data-theme="Amber"] { --accent:#ffb020; --accentRGB:255,176,32; }
-body[data-mode="dark"][data-theme="Ice"] { --accent:#89b4fa; --accentRGB:137,180,250; }
+body[data-mode="dark"][data-theme="Ice"] { --accent:#dce9ff; --accentRGB:220,233,255; --heroBase:#101826; --heroLine:#2a3a55; }
 body[data-mode="dark"][data-theme="Magenta"] { --accent:#ff6ad5; --accentRGB:255,106,213; }
 body[data-mode="light"][data-theme="Phosphor"] { --accent:#0076a3; --accentRGB:0,118,163; }
 body[data-mode="light"][data-theme="Amber"] { --accent:#9a5700; --accentRGB:154,87,0; }
-body[data-mode="light"][data-theme="Ice"] { --accent:#2f5fc4; --accentRGB:47,95,196; }
+body[data-mode="light"][data-theme="Ice"] { --accent:#3b4f78; --accentRGB:59,79,120; --heroBase:#f1f6fd; --heroLine:#c9d8ee; }
 body[data-mode="light"][data-theme="Magenta"] { --accent:#a8237f; --accentRGB:168,35,127; }
 
 * { box-sizing: border-box; }
