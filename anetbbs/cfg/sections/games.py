@@ -6,6 +6,7 @@ than a grouped picker like the web admin's dropdown -- check the
 Echomail section for area ids. Same "known gap" pattern as other
 sections' web-admin-only fields.
 """
+import os
 from datetime import datetime
 
 from sqlalchemy.exc import IntegrityError
@@ -57,6 +58,10 @@ GAME_FIELDS = [
     {"key": "web_game_module", "label": "Web Game Module Name", "kind": "text_nullable"},
     {"key": "web_game_url", "label": "Web Game URL", "kind": "text_nullable"},
 ]
+if os.name == 'nt':
+    # "Use DOSBox/dosemu2" is a Linux-era setting no launcher reads; on
+    # Windows DOS doors always run in DOSBox-X, so don't offer it there.
+    GAME_FIELDS = [f for f in GAME_FIELDS if f["key"] != "use_dosbox"]
 
 GAME_HELP = [
     "InterBBS Score-Sharing Area ID: raw EchoArea id (see Echomail section); blank = off.",

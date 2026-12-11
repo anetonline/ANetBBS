@@ -110,7 +110,7 @@ class GameForm(FlaskForm):
         ('builtin_web', 'Built-in Web Game'),
         ('door_dos_browser', 'In-Browser DOS Game (js-dos)'),
         ('door_dos', 'DOS Door Game (DOSBox)'),
-        ('door_dosemu', 'DOS Door Game (dosemu2)'),
+        ('door_dosemu', 'DOS Door Game (dosemu2, Linux only)'),
         ('door_mystic', 'Mystic BBS Python Game'),
         ('door_mystic_mps', 'Mystic BBS Pascal Script (.mps)'),
         ('door_native', 'Native/Script Door Game'),
@@ -482,6 +482,16 @@ def _sort_order_collision_warning(game):
     return None
 
 
+def _label_windows_game_types(form):
+    """On a Windows host, mark the door types that can't launch there."""
+    if _os.name != 'nt':
+        return
+    from anetbbs.games.door_runner import WINDOWS_NOT_YET_DOOR_TYPES
+    form.game_type.choices = [
+        (value, f'{label} (not on Windows yet)' if value in WINDOWS_NOT_YET_DOOR_TYPES else label)
+        for value, label in form.game_type.choices]
+
+
 @games_admin_bp.route('/add', methods=['GET', 'POST'])
 @login_required
 @_admin_required
@@ -489,6 +499,7 @@ def add_game():
     form = GameForm()
     form.category.choices = _category_choices()
     form.msgbase_area_id.choices = _msgbase_area_choices()
+    _label_windows_game_types(form)
     if form.validate_on_submit():
         game = Game()
         _populate_game(game, form)
@@ -522,6 +533,7 @@ def edit_game(game_id):
     form = GameForm(obj=game)
     form.category.choices = _category_choices()
     form.msgbase_area_id.choices = _msgbase_area_choices()
+    _label_windows_game_types(form)
     if form.validate_on_submit():
         _populate_game(game, form)
         try:

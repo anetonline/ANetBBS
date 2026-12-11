@@ -80,6 +80,51 @@ class GameFormWindowsHelpTests(unittest.TestCase):
             self.assertNotIn('real socket handle', html, url)
             self.assertNotIn('DOSBOX_X_PATH', html, url)
 
+    def test_windows_host_marks_dosemu2_linux_only_and_hides_its_linux_bits(self):
+        html = self._get(f'/admin/games/{self.game_id}/edit', 'nt')
+        self.assertIn('DOS Door Game (dosemu2, Linux only)', html)
+        self.assertIn('dosemu2 runs only on Linux', html)
+        self.assertNotIn('sudo apt install dosemu2', html)
+        self.assertNotIn('Use DOSBox/dosemu2', html)
+        for label in ('Mystic BBS Python Game (not on Windows yet)',
+                      'Mystic BBS Pascal Script (.mps) (not on Windows yet)',
+                      'Synchronet JS Game (not on Windows yet)'):
+            self.assertIn(label, html)
+        self.assertIn("isn't available on Windows yet", html)
+        # Types that do run on Windows are not marked.
+        self.assertNotIn('Native/Script Door Game (not on Windows yet)', html)
+        self.assertNotIn('DOS Door Game (DOSBox) (not on Windows yet)', html)
+
+    def test_linux_host_keeps_dosemu2_details(self):
+        html = self._get(f'/admin/games/{self.game_id}/edit', 'posix')
+        self.assertIn('DOS Door Game (dosemu2, Linux only)', html)
+        self.assertIn('sudo apt install dosemu2', html)
+        self.assertIn('Use DOSBox/dosemu2', html)
+        self.assertNotIn('not on Windows yet', html)
+        self.assertNotIn('dosemu2 runs only on Linux', html)
+        self.assertNotIn("isn't available on Windows yet", html)
+
+
+class ConsoleGameFieldsTests(unittest.TestCase):
+    """anetbbs-cfg's game form doesn't offer the dead "Use DOSBox/dosemu2"
+    setting on Windows."""
+
+    def _fields(self, os_name):
+        import importlib
+        import anetbbs.cfg.sections.games as games
+        with mock.patch.object(os, 'name', os_name):
+            importlib.reload(games)
+        keys = [f['key'] for f in games.GAME_FIELDS]
+        importlib.reload(games)
+        return keys
+
+    def test_windows_console_form_has_no_use_dosbox(self):
+        self.assertNotIn('use_dosbox', self._fields('nt'))
+        self.assertIn('needs_fossil_driver', self._fields('nt'))
+
+    def test_linux_console_form_keeps_use_dosbox(self):
+        self.assertIn('use_dosbox', self._fields('posix'))
+
 
 if __name__ == '__main__':
     unittest.main()

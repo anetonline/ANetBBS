@@ -32,6 +32,11 @@ if not IS_WINDOWS:
 # reads DOOR32.SYS and talks over the socket it names, and a DOS door
 # run in DOSBox-X (its COM1 dials the same TCP bridge as on Linux).
 WINDOWS_DOOR_TYPES = ('door_native', 'door_dos')
+# Door types this launcher refuses on Windows. dosemu2 exists only on
+# Linux; Mystic Python/.mps and Synchronet JS doors have no Windows
+# launcher yet. The game form labels these so a sysop knows up front.
+WINDOWS_LINUX_ONLY_DOOR_TYPES = ('door_dosemu',)
+WINDOWS_NOT_YET_DOOR_TYPES = ('door_mystic', 'door_mystic_mps', 'door_synchronet')
 
 logger = logging.getLogger(__name__)
 
