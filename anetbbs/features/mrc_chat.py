@@ -2876,7 +2876,7 @@ class MRCChat(BaseChatSystem):
 
         fd, path = tempfile.mkstemp(suffix='.txt', prefix='mrc_chatlog_')
         try:
-            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            with open(fd, 'w', encoding='utf-8') as f:
                 f.write(content)
             was_split = self._split_screen
             if was_split:

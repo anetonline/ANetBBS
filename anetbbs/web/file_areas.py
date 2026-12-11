@@ -13,7 +13,6 @@ Routes:
     /file-areas/<id>/<filename>     stream-download a file
     /file-areas/<id>/upload         POST file (where permission allows)
 """
-import fcntl
 import io
 import json
 import os
@@ -31,6 +30,7 @@ from flask_login import login_required, current_user
 
 from ..models import db, FileArea, TicFile, SharedFileLink, UserActivity, FileUpload, User
 from ..features.archive_meta import extract_archive_description
+from ..features.file_lock import lock_exclusive, unlock
 from ..features.access_control import evaluate_access
 from ..features.rate_limit import rate_limit, _user_or_ip
 from ..features.i18n import translate
@@ -153,7 +153,7 @@ def _read_json_sidecar(path):
 
 def _update_json_sidecar(path, mutate):
     """Read-modify-write a JSON sidecar cache file under an exclusive
-    OS file lock (fcntl.flock).
+    OS file lock (features.file_lock: flock on Linux, msvcrt on Windows).
 
     Real gap found in a security/performance audit: every *_cache
     helper below used to be a bare load-then-save pair, called with
@@ -209,7 +209,7 @@ def _update_json_sidecar(path, mutate):
     except OSError:
         return {}
     try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        lock_exclusive(lock_fd)
         try:
             data = {}
             if os.path.isfile(path):
@@ -226,7 +226,7 @@ def _update_json_sidecar(path, mutate):
                 json.dump(new_data, fh)
             return new_data
         finally:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            unlock(lock_fd)
     except OSError:
         return {}
     finally:

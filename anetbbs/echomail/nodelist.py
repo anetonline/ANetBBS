@@ -292,7 +292,7 @@ def _extract_nodelist_from_archive(archive_path):
                 f'uncompressed (cap {MAX_MEMBER_UNCOMPRESSED}) -- refusing '
                 'to extract')
         fd, out_path = tempfile.mkstemp(prefix='nodelist_', suffix='.txt')
-        with os.fdopen(fd, 'wb') as out_fh:
+        with open(fd, 'wb') as out_fh:
             out_fh.write(zf.read(chosen.filename))
     return out_path, chosen.filename
 

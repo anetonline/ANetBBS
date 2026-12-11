@@ -99,6 +99,11 @@ class BBSServer:
                 writer.close()
                 try:
                     await writer.wait_closed()
+                except ConnectionError as e:
+                    # The caller already hung up. Windows reports this as
+                    # WinError 10053 (ConnectionAbortedError) on every
+                    # normal disconnect, so it is not an error.
+                    logger.debug(f"Connection for {addr} already closed by peer: {e}")
                 except Exception as e:
                     logger.error(f"Error closing connection for {addr}: {e}")
 

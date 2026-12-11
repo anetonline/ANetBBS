@@ -62,7 +62,7 @@ def admin_upload():
         suffix = os.path.splitext(upload.filename)[1] or '.txt'
         fd, tmp = tempfile.mkstemp(prefix='nodelist_', suffix=suffix)
         try:
-            with os.fdopen(fd, 'wb') as fh:
+            with open(fd, 'wb') as fh:
                 upload.save(fh)
             nl = import_from_path(tmp, domain=domain)
             flash(

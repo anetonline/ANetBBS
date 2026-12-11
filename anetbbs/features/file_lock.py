@@ -14,19 +14,19 @@ def _wait():
 if os.name == 'nt':
     import msvcrt
 
-    def lock_exclusive(fd):
+    def try_lock_exclusive(fd):
+        """Take the lock without waiting. Returns False if another holder has it."""
         # Windows byte-range locks require a real byte and a stable offset.
         if os.fstat(fd).st_size == 0:
             os.write(fd, b'\0')
         os.lseek(fd, 0, os.SEEK_SET)
-        while True:
-            try:
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-                return
-            except OSError as error:
-                if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
-                    raise
-                _wait()
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError as error:
+            if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            return False
 
     def unlock(fd):
         os.lseek(fd, 0, os.SEEK_SET)
@@ -34,13 +34,19 @@ if os.name == 'nt':
 else:
     import fcntl
 
-    def lock_exclusive(fd):
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return
-            except BlockingIOError:
-                _wait()
+    def try_lock_exclusive(fd):
+        """Take the lock without waiting. Returns False if another holder has it."""
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
 
     def unlock(fd):
         fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def lock_exclusive(fd):
+    """Wait until the lock is taken, yielding between attempts (see _wait)."""
+    while not try_lock_exclusive(fd):
+        _wait()

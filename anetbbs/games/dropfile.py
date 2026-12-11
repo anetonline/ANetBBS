@@ -149,7 +149,7 @@ def generate_door_sys(user, node_number, minutes_remaining=60, bbs_name='ANetBBS
 
     if output_path:
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        with open(output_path, 'w') as f:
+        with open(output_path, 'w', encoding='utf-8', newline='') as f:
             f.write(content)
 
     return content
@@ -249,7 +249,7 @@ def generate_door_sys_gap(user, node_number, minutes_remaining=60, bbs_name='ANe
 
     if output_path:
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        with open(output_path, 'w') as f:
+        with open(output_path, 'w', encoding='utf-8', newline='') as f:
             f.write(content)
 
     return content
@@ -298,7 +298,7 @@ def generate_dorinfo(user, node_number, minutes_remaining=60, bbs_name='ANetBBS'
 
     if output_path:
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        with open(output_path, 'w') as f:
+        with open(output_path, 'w', encoding='utf-8', newline='') as f:
             f.write(content)
 
     return content
@@ -365,7 +365,7 @@ def generate_door32(user, node_number, minutes_remaining=60, bbs_name='ANetBBS',
 
     if output_path:
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        with open(output_path, 'w') as f:
+        with open(output_path, 'w', encoding='utf-8', newline='') as f:
             f.write(content)
 
     return content
@@ -458,7 +458,7 @@ def generate_chain_txt(user, node_number, minutes_remaining=60, bbs_name='ANetBB
 
     if output_path:
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        with open(output_path, 'w') as f:
+        with open(output_path, 'w', encoding='utf-8', newline='') as f:
             f.write(content)
 
     return content
@@ -537,7 +537,7 @@ def generate_sfdoors_dat(user, node_number, minutes_remaining=60, bbs_name='ANet
 
     if output_path:
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        with open(output_path, 'w') as f:
+        with open(output_path, 'w', encoding='utf-8', newline='') as f:
             f.write(content)
 
     return content
@@ -671,7 +671,7 @@ def generate_bbsdev_drp(user, node_number, minutes_remaining=60, bbs_name='ANetB
 
 def write_drop_file(user, game, node_number, minutes_remaining=60,
                     bbs_name='ANetBBS', token_ctx=None, sysop_name=None,
-                    window_size=None):
+                    window_size=None, comm_handle=None):
     """
     Write the appropriate drop file for a game.
 
@@ -692,6 +692,10 @@ def write_drop_file(user, game, node_number, minutes_remaining=60,
                    see generate_chain_txt()'s docstring for the real
                    live bug this fixes). Falls back to (80, 24) when
                    not supplied.
+        comm_handle: Windows only: the socket handle a DOOR32 door
+                   talks over (see win_door.py). When given, DOOR32.SYS
+                   says comm type 2 with this handle, as Synchronet
+                   writes it, instead of the Linux stdio convention.
 
     Returns:
         Path to the written drop file, or None if drop_file_type is 'none'
@@ -730,7 +734,7 @@ def write_drop_file(user, game, node_number, minutes_remaining=60,
 
     # If they gave us a DIRECTORY (common — "put the drop file inside this
     # folder"), append the standard filename for the type.
-    if output_path.endswith('/') or os.path.isdir(output_path):
+    if output_path.endswith(('/', os.sep)) or os.path.isdir(output_path):
         filename_for_type = {
             'door.sys': 'DOOR.SYS',
             'door.sys.gap': 'DOOR.SYS',
@@ -771,6 +775,8 @@ def write_drop_file(user, game, node_number, minutes_remaining=60,
         ch = (-1 if game_type in ('door_native', 'door_mystic',
                                    'door_mystic_mps', 'door_synchronet')
               else None)
+        if comm_handle is not None:
+            ch = comm_handle
         generate_door32(user, node_number, minutes_remaining, bbs_name, output_path,
                         comm_handle=ch)
     elif drop_type == 'chain.txt':

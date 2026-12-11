@@ -4,7 +4,6 @@ Only the scanner callback touches the file area's storage. Readers use
 atomic JSON snapshots under DATA_DIR, including while a NAS is offline.
 """
 import datetime
-import fcntl
 import hashlib
 import json
 import logging
@@ -15,6 +14,8 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+
+from .file_lock import try_lock_exclusive
 
 log = logging.getLogger(__name__)
 
@@ -69,7 +70,7 @@ class FileListingCache:
     def _write(path, value):
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
         try:
-            with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            with open(fd, 'w', encoding='utf-8') as fh:
                 json.dump(value, fh)
             os.replace(tmp, path)
         finally:
@@ -135,9 +136,7 @@ class FileListingCache:
             os.makedirs(self.root, exist_ok=True)
             path = self._path(key)
             fd = os.open(path + '.lock', os.O_CREAT | os.O_RDWR, 0o600)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+            if not try_lock_exclusive(fd):
                 return  # Another web worker is already scanning this area.
             generation = self._read(path + '.generation')
             data = self._snapshot(path + '.json')

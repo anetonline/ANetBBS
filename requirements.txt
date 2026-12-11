@@ -210,3 +210,9 @@ beautifulsoup4>=4.12.0
 # able to silently resolve a pre-fix wheel just because no floor was
 # ever stated.
 soupsieve>=2.8.4
+
+# Windows only: Python's own curses module isn't built on Windows. This
+# package supplies it, so the text-mode tools (anetbbs-cfg,
+# anetbbs-monitor) run there. The marker means pip skips it everywhere
+# else; Linux, Docker and Raspberry Pi installs are unchanged.
+windows-curses>=2.4.2; sys_platform == "win32"

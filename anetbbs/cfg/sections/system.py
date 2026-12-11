@@ -217,7 +217,7 @@ def write_env(lines, path=None):
     except FileNotFoundError:
         pass
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
+    with open(fd, "w", encoding="utf-8") as f:
         f.write(render_lines(lines))
     os.replace(tmp, path)
 

@@ -1840,6 +1840,14 @@ def _anetdraw_binary_name():
     return 'anetdraw-x64'
 
 
+def _console_script_path(name):
+    """Path of one of this package's own console scripts (setup.py
+    entry_points) in the running venv. pip names them `name` on Linux
+    but `name.exe` on Windows."""
+    exe = name + '.exe' if os.name == 'nt' else name
+    return os.path.join(os.path.dirname(sys.executable), exe)
+
+
 def _create_default_data():
     """Create default boards and admin user if they don't exist"""
     from .models import (Board, User, Game, GameCategory, SecurityQuestion,
@@ -1918,7 +1926,7 @@ def _create_default_data():
                 raise PermissionError('test app may not write into the source tree')
             os.makedirs(data_dir, exist_ok=True)
             fd = os.open(pw_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, 'w') as f:
+            with open(fd, 'w') as f:
                 f.write(gen_pw + '\n')
             os.chmod(pw_file, 0o600)      # pre-existing file kept its old mode
         except Exception as exc:
@@ -2643,7 +2651,7 @@ def _create_default_data():
             'icon': 'bi-gear',
             'game_type': 'door_native',
             'executable_path':
-                os.path.join(os.path.dirname(sys.executable), 'anetbbs-cfg'),
+                _console_script_path('anetbbs-cfg'),
             'working_directory': base_dir,
             'min_access_level': 255,
             'max_nodes': 1,
@@ -2651,7 +2659,7 @@ def _create_default_data():
             'sort_order': 900,
             '_active_default': False,
             'must_exist':
-                os.path.join(os.path.dirname(sys.executable), 'anetbbs-cfg'),
+                _console_script_path('anetbbs-cfg'),
         },
         {
             # Trade Wars 2002 — Synchronet's JS port by Deuce, bundled

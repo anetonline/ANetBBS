@@ -171,7 +171,7 @@ def _spawn_headless_maint(app):
 
     fd, run_path = tempfile.mkstemp(suffix='_tw2_maint.js', prefix='anetbbs_')
     try:
-        with os.fdopen(fd, 'w') as f:
+        with open(fd, 'w') as f:
             f.write(combined)
 
         # Make sure the tw2 DB env var is set the same way door_runner

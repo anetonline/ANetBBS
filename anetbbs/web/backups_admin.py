@@ -177,7 +177,7 @@ def _last_restore() -> Optional[dict]:
     path = os.path.join(_backup_root(), '.last-restore')
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(fd) as f:
+        with open(fd) as f:
             line = f.read(2048).strip().splitlines()[0]
     except (OSError, IndexError, ValueError):
         return None

@@ -22,6 +22,7 @@ import re
 import socket
 import threading
 from datetime import datetime, timedelta
+from ..features.listen_socket import set_server_reuse
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +85,7 @@ def _serve_loop(app):
 
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        set_server_reuse(sock)
         sock.bind((bind_host, port))
         sock.settimeout(1.0)
     except OSError as exc:

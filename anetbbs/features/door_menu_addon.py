@@ -44,7 +44,7 @@ def set_enabled(config, value):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.lightbar-')
     try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+        with open(fd, 'w', encoding='utf-8') as fh:
             json.dump({'enabled': bool(value)}, fh)
         os.replace(tmp, path)
     finally:

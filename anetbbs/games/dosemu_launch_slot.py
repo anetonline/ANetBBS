@@ -14,11 +14,12 @@ and the web process share it and a crashed holder can't wedge it (an
 expiry implausibly far in the future, e.g. after a clock jump, is ignored).
 """
 import asyncio
-import fcntl
 import logging
 import os
 import re
 import time
+
+from ..features.file_lock import lock_exclusive
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +46,7 @@ def _claim(game, hold):
                        getattr(game, 'slug', '?'))
         return True
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        lock_exclusive(fd)
         try:
             until = float(os.pread(fd, 64, 0).decode() or 0)
         except ValueError:

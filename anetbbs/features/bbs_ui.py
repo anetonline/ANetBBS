@@ -4796,7 +4796,7 @@ class BBSMenuUI:
         fd, path = tempfile.mkstemp(
             suffix='.txt', prefix=safe_title.replace(' ', '_') + '_')
         try:
-            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            with open(fd, 'w', encoding='utf-8') as f:
                 f.write(content)
             await self.session.write(
                 f"\r\n  Starting {protocols[0]} download: {safe_title}.txt\r\n")

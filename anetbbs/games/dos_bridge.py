@@ -19,10 +19,12 @@ Usage from launch_door_game's parent process:
     bridge.bind_emit(emit_fn)               # ferry bytes to a callback
     # On door exit, bridge.stop()
 """
+import os
 import socket
 import select
 import threading
 import logging
+from ..features.listen_socket import set_server_reuse
 
 logger = logging.getLogger(__name__)
 
@@ -49,10 +51,28 @@ class DosBridge:
 
     def start(self) -> int:
         """Allocate a port + listen. DOSBox will dial in shortly."""
+        if os.name == 'nt':
+            # Windows lets a socket listen on 127.0.0.1:N while another
+            # program listens on 0.0.0.0:N, and local connections then go to
+            # the more specific one: scanning 5000 upward took the web
+            # server's own port this way. Let Windows pick a port that is
+            # really free instead.
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                set_server_reuse(s)
+                s.bind((self.host, 0))
+                s.listen(1)
+            except OSError:
+                s.close()
+                raise
+            self.listener = s
+            self.port = s.getsockname()[1]
+            logger.info('DosBridge listening on %s:%d', self.host, self.port)
+            return self.port
         for p in range(self.BASE_PORT, self.MAX_PORT + 1):
             try:
                 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                set_server_reuse(s)
                 s.bind((self.host, p))
                 s.listen(1)
                 self.listener = s
@@ -60,6 +80,7 @@ class DosBridge:
                 logger.info('DosBridge listening on %s:%d', self.host, p)
                 return p
             except OSError:
+                s.close()
                 continue
         raise RuntimeError(
             'No free TCP port in range %d-%d for DOSBox bridge'

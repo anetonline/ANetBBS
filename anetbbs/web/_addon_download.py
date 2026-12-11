@@ -34,7 +34,7 @@ def download_zip_to_tempfile(url, max_bytes=100 * 1024 * 1024,
     fd, tmp_path = tempfile.mkstemp(suffix='.zip')
     try:
         total = 0
-        with os.fdopen(fd, 'wb') as f:
+        with open(fd, 'wb') as f:
             for chunk in resp.iter_content(chunk_size=262144):
                 total += len(chunk)
                 if total > max_bytes:

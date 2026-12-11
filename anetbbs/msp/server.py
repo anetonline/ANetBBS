@@ -20,6 +20,7 @@ import time
 from datetime import datetime
 
 from .protocol import decode, MAX_MESSAGE, MSP_DEFAULT_PORT, NUM_FIELDS
+from ..features.listen_socket import set_server_reuse
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +86,7 @@ def _serve_loop(app):
 
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        set_server_reuse(sock)
         sock.bind((bind_host, port))
         sock.listen(backlog)
         sock.settimeout(1.0)

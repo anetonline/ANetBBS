@@ -4,14 +4,15 @@ PTY Process Manager for ANetBBS Game Center door games.
 
 Handles launching door games (DOS via DOSBox, native binaries, etc.) in a
 pseudo-terminal and bridging I/O to the WebSocket/xterm.js layer.
+
+On Windows there is no pseudo-terminal: native DOOR32 doors are given a
+socket instead (see win_door.py), and launch_door_game() hands over to
+_launch_door_windows() at the point where Linux would fork.
 """
 import os
 import re
-import pty
-import fcntl
 import signal
 import struct
-import termios
 import logging
 import threading
 from datetime import datetime
@@ -20,6 +21,17 @@ from ..models import db, GameSession
 from .dropfile import write_drop_file
 from .node_manager import allocate_node, release_node
 from .node_paths import build_token_context, expand_tokens
+from .win_door import IS_WINDOWS
+
+if not IS_WINDOWS:
+    import pty
+    import fcntl
+    import termios
+
+# Door types Windows can run today: a native Win32/Win64 program that
+# reads DOOR32.SYS and talks over the socket it names, and a DOS door
+# run in DOSBox-X (its COM1 dials the same TCP bridge as on Linux).
+WINDOWS_DOOR_TYPES = ('door_native', 'door_dos')
 
 logger = logging.getLogger(__name__)
 
@@ -867,6 +879,24 @@ def _build_command(game, node_number, bbs_name='ANetBBS', user=None,
     raise ValueError(f'Unsupported door game_type: {game.game_type!r}')
 
 
+def _windows_dosbox_x():
+    """Where DOSBox-X usually lives on Windows, since it is rarely on PATH."""
+    candidates = [os.environ.get('DOSBOX_X_PATH')]
+    try:
+        from .node_paths import temp_root
+        data_dir = os.path.dirname(temp_root().rstrip('\\/'))
+        candidates.append(os.path.join(data_dir, 'tools', 'dosbox-x', 'dosbox-x.exe'))
+    except Exception:  # pylint: disable=broad-except
+        pass
+    for base in (os.environ.get('ProgramFiles'), os.environ.get('ProgramFiles(x86)')):
+        if base:
+            candidates.append(os.path.join(base, 'DOSBox-X', 'dosbox-x.exe'))
+    for c in candidates:
+        if c and os.path.isfile(c):
+            return c
+    return None
+
+
 def _build_dos_command(game, node_number, cwd, token_ctx=None,
                        bridge_port=None, temp_files_out=None):
     """Build a DOSBox invocation using TCP nullmodem (works with VANILLA DOSBox).
@@ -896,6 +926,8 @@ def _build_dos_command(game, node_number, cwd, token_ctx=None,
     dosbox_staging = which('dosbox-staging')
     dosbox_x = which('dosbox-x')
     vanilla = os.environ.get('DOSBOX_PATH') or which('dosbox')
+    if IS_WINDOWS and not dosbox_x:
+        dosbox_x = _windows_dosbox_x()
 
     # Snap detector — snap-packaged binaries route through `snap-confine`
     # which demands `cap_dac_override` from the calling process. Our systemd
@@ -954,6 +986,12 @@ def _build_dos_command(game, node_number, cwd, token_ctx=None,
             break
         if cand:
             _tried.append(cand)
+    if not dosbox and IS_WINDOWS:
+        raise FileNotFoundError(
+            'DOSBox-X was not found. Install it from https://dosbox-x.com/ '
+            '(the installer puts it in Program Files), or unpack the portable '
+            'version so that dosbox-x.exe is in the tools\\dosbox-x folder of '
+            'the ANetBBS data directory, or set DOSBOX_X_PATH to its full path.')
     if not dosbox:
         msg_lines = ['No usable DOSBox found.']
         if _tried:
@@ -1444,6 +1482,86 @@ def _build_mystic_python_command(game, cwd, temp_files_out=None):
     return [python, tmp.name], cwd
 
 
+def _apply_door_env(env, game, user, node, minutes_remaining, bbs_name,
+                    drop_path):
+    """Set the BBS_* (and Synchronet SBBS*) variables a door reads.
+
+    env is the mapping to change: os.environ in the forked child on
+    Linux, or a copy of it handed to the door process on Windows.
+    Mystic Python compat helpers and the sbbs.js stub read these too.
+    """
+    # user can be a SQLAlchemy model OR a plain dict (telnet/SSH/rlogin
+    # sessions use a dict). getattr() returns the default for dicts
+    # (silently empty), so check both forms.
+    def _ufield(field, default=''):
+        if isinstance(user, dict):
+            return user.get(field, default)
+        return getattr(user, field, default)
+    env['BBS_USERNAME'] = str(_ufield('username') or '')
+    env['BBS_USER_ID'] = str(_ufield('id', 0) or 0)
+    env['BBS_REAL_NAME'] = str(_ufield('display_name') or
+                               _ufield('username') or '')
+    env['BBS_EMAIL'] = str(_ufield('email') or '')
+    env['BBS_SECURITY'] = '255' if _ufield('is_admin', False) else '50'
+    env['BBS_TIME_LEFT'] = str(minutes_remaining)
+    env['BBS_LOGIN_COUNT'] = str(_ufield('login_count', 0) or 0)
+    env['BBS_NODE_NUMBER'] = str(node)
+    env['BBS_NAME'] = bbs_name
+    # Doors that persist player data/scores/lock files relative to
+    # their own install dir (the default cwd for a game with no
+    # explicit working_directory, see _build_command() above) hit
+    # EROFS over SSH/telnet/rlogin: that systemd unit only
+    # whitelists DATA_DIR/LOGS_DIR for writes, unlike the web UI.
+    # Give every door a location it can rely on instead.
+    try:
+        from .node_paths import door_data_dir as _door_data_dir
+        env['BBS_DOOR_DATA_DIR'] = _door_data_dir(
+            getattr(game, 'slug', '') or f'game{getattr(game, "id", 0)}')
+    except Exception:
+        pass
+    # Sysop name for Synchronet @SYSOP@ expansion. Pull from app
+    # config when we have a Flask context; otherwise fall back to
+    # whatever the spawning process inherited.
+    try:
+        from flask import current_app as _ca
+        _sysop = (_ca.config.get('SYSOP_NAME', '')
+                  if _ca else '') or env.get('SYSOP_NAME', '')
+    except Exception:
+        _sysop = env.get('SYSOP_NAME', '')
+    if _sysop:
+        env['BBS_SYSOP_NAME'] = _sysop
+    env['TERM'] = env.get('TERM', 'ansi')
+    env['COLUMNS'] = '80'
+    env['LINES'] = '25'
+    # BBSDEV.DRP's own spec requires this: "the BBS MUST set
+    # the environment variable BBSDEV_DRP... The door MUST
+    # read it directly from its environment" -- unlike every
+    # other drop file format here, a bare file in the working
+    # directory isn't the primary/required discovery path.
+    if (getattr(game, 'drop_file_type', '') or '').lower() == 'bbsdev.drp' and drop_path:
+        env['BBSDEV_DRP'] = drop_path
+
+    # Synchronet-specific env vars — needed by both jsexec (real
+    # runtime) and stock JS doors that read them. Inferred from
+    # the per-game synchronet_exec_dir or the global SBBSEXEC env
+    # the sysop set; falls back to the conventional /sbbs layout.
+    sbbs_exec_dir = (
+        getattr(game, 'synchronet_exec_dir', None)
+        or env.get('SBBSEXEC')
+        or '/sbbs/exec'
+    )
+    sbbs_root = os.path.dirname(sbbs_exec_dir.rstrip('/')) or '/sbbs'
+    sbbs_ctrl = env.get('SBBSCTRL') or os.path.join(sbbs_root, 'ctrl')
+    sbbs_data = env.get('SBBSDATA') or os.path.join(sbbs_root, 'data')
+    sbbs_node = env.get('SBBSNODE') or os.path.join(
+        sbbs_root, f'node{node}')
+    env.setdefault('SBBSEXEC', sbbs_exec_dir)
+    env.setdefault('SBBSCTRL', sbbs_ctrl)
+    env.setdefault('SBBSDATA', sbbs_data)
+    env.setdefault('SBBSNODE', sbbs_node)
+    env.setdefault('SBBS_NODE_NUM', str(node))
+
+
 def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
                      minutes_remaining=None, window_size=None):
     """
@@ -1532,11 +1650,39 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
     )
 
     # Write drop file (drop_file_path itself gets %-token expanded).
+    # Windows: make the caller's socket pair now, so DOOR32.SYS can name
+    # the door's end (comm type 2 + socket handle, as Synchronet writes it).
+    win_pair = None
+    if IS_WINDOWS:
+        if game.game_type not in WINDOWS_DOOR_TYPES:
+            logger.error('Game %s: door type %s cannot run on Windows yet',
+                         game.slug, game.game_type)
+            gs.status = 'crashed'
+            gs.ended_at = datetime.utcnow()
+            db.session.commit()
+            release_node(game.id, node)
+            return None
+        try:
+            if game.game_type == 'door_native':
+                from .win_door import make_passthru_pair
+                win_pair = make_passthru_pair()
+                # %h on a command line is the door's socket, as Synchronet's %H.
+                token_ctx['%h'] = str(win_pair[1].fileno())
+        except OSError as exc:
+            logger.error('Game %s: could not make the door socket: %s',
+                         game.slug, exc)
+            gs.status = 'crashed'
+            gs.ended_at = datetime.utcnow()
+            db.session.commit()
+            release_node(game.id, node)
+            return None
+
     drop_path = None
     try:
-        drop_path = write_drop_file(user, game, node, minutes_remaining,
-                                     bbs_name, token_ctx=token_ctx,
-                                     sysop_name=sysop, window_size=window_size)
+        drop_path = write_drop_file(
+            user, game, node, minutes_remaining, bbs_name,
+            token_ctx=token_ctx, sysop_name=sysop, window_size=window_size,
+            comm_handle=win_pair[1].fileno() if win_pair else None)
     except Exception as exc:  # pylint: disable=broad-except
         logger.warning('Drop file error for game %s: %s', game.slug, exc)
 
@@ -1591,6 +1737,9 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
                     ' '.join(str(c) for c in cmd))
     except Exception as exc:  # pylint: disable=broad-except
         logger.error('Failed to build command for game %s: %s', game.slug, exc)
+        if win_pair:
+            for _s in win_pair:
+                _s.close()
         for _tf in _door_temp_files:
             try: os.unlink(_tf)
             except OSError: pass
@@ -1620,6 +1769,12 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         except Exception as _dsys_exc:
             logger.warning('door_dosemu: DOOR.SYS write to game dir failed: %s',
                            _dsys_exc)
+
+    if IS_WINDOWS:
+        return _launch_door_windows(
+            game, user, gs, node, cmd, cwd, drop_path, minutes_remaining,
+            bbs_name, win_pair, _door_temp_files, socketio_emit_fn,
+            dos_bridge=dos_bridge)
 
     com1_rx_r = com1_rx_w = -1  # kept for code-path compatibility
 
@@ -1684,78 +1839,9 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         os.close(slave_fd)
         os.chdir(cwd)
         # Pass user/session info to the child via env vars so doors can read them.
-        # Mystic Python compat helpers + sbbs.js stub both look at these.
         try:
-            # user can be a SQLAlchemy model OR a plain dict (telnet/SSH/rlogin
-            # sessions use a dict). getattr() returns the default for dicts
-            # (silently empty), so check both forms.
-            def _ufield(field, default=''):
-                if isinstance(user, dict):
-                    return user.get(field, default)
-                return getattr(user, field, default)
-            os.environ['BBS_USERNAME'] = str(_ufield('username') or '')
-            os.environ['BBS_USER_ID'] = str(_ufield('id', 0) or 0)
-            os.environ['BBS_REAL_NAME'] = str(_ufield('display_name') or
-                                              _ufield('username') or '')
-            os.environ['BBS_EMAIL'] = str(_ufield('email') or '')
-            os.environ['BBS_SECURITY'] = '255' if _ufield('is_admin', False) else '50'
-            os.environ['BBS_TIME_LEFT'] = str(minutes_remaining)
-            os.environ['BBS_LOGIN_COUNT'] = str(_ufield('login_count', 0) or 0)
-            os.environ['BBS_NODE_NUMBER'] = str(node)
-            os.environ['BBS_NAME'] = bbs_name
-            # Doors that persist player data/scores/lock files relative to
-            # their own install dir (the default cwd for a game with no
-            # explicit working_directory, see _build_command() above) hit
-            # EROFS over SSH/telnet/rlogin: that systemd unit only
-            # whitelists DATA_DIR/LOGS_DIR for writes, unlike the web UI.
-            # Give every door a location it can rely on instead.
-            try:
-                from .node_paths import door_data_dir as _door_data_dir
-                os.environ['BBS_DOOR_DATA_DIR'] = _door_data_dir(
-                    getattr(game, 'slug', '') or f'game{getattr(game, "id", 0)}')
-            except Exception:
-                pass
-            # Sysop name for Synchronet @SYSOP@ expansion. Pull from app
-            # config when we have a Flask context; otherwise fall back to
-            # whatever the spawning process inherited.
-            try:
-                from flask import current_app as _ca
-                _sysop = (_ca.config.get('SYSOP_NAME', '')
-                          if _ca else '') or os.environ.get('SYSOP_NAME', '')
-            except Exception:
-                _sysop = os.environ.get('SYSOP_NAME', '')
-            if _sysop:
-                os.environ['BBS_SYSOP_NAME'] = _sysop
-            os.environ['TERM'] = os.environ.get('TERM', 'ansi')
-            os.environ['COLUMNS'] = '80'
-            os.environ['LINES'] = '25'
-            # BBSDEV.DRP's own spec requires this: "the BBS MUST set
-            # the environment variable BBSDEV_DRP... The door MUST
-            # read it directly from its environment" -- unlike every
-            # other drop file format here, a bare file in the working
-            # directory isn't the primary/required discovery path.
-            if (getattr(game, 'drop_file_type', '') or '').lower() == 'bbsdev.drp' and drop_path:
-                os.environ['BBSDEV_DRP'] = drop_path
-
-            # Synchronet-specific env vars — needed by both jsexec (real
-            # runtime) and stock JS doors that read them. Inferred from
-            # the per-game synchronet_exec_dir or the global SBBSEXEC env
-            # the sysop set; falls back to the conventional /sbbs layout.
-            sbbs_exec_dir = (
-                getattr(game, 'synchronet_exec_dir', None)
-                or os.environ.get('SBBSEXEC')
-                or '/sbbs/exec'
-            )
-            sbbs_root = os.path.dirname(sbbs_exec_dir.rstrip('/')) or '/sbbs'
-            sbbs_ctrl = os.environ.get('SBBSCTRL') or os.path.join(sbbs_root, 'ctrl')
-            sbbs_data = os.environ.get('SBBSDATA') or os.path.join(sbbs_root, 'data')
-            sbbs_node = os.environ.get('SBBSNODE') or os.path.join(
-                sbbs_root, f'node{node}')
-            os.environ.setdefault('SBBSEXEC', sbbs_exec_dir)
-            os.environ.setdefault('SBBSCTRL', sbbs_ctrl)
-            os.environ.setdefault('SBBSDATA', sbbs_data)
-            os.environ.setdefault('SBBSNODE', sbbs_node)
-            os.environ.setdefault('SBBS_NODE_NUM', str(node))
+            _apply_door_env(os.environ, game, user, node, minutes_remaining,
+                            bbs_name, drop_path)
         except Exception:
             pass
         # For DOS doors: suppress SDL audio probes (no speakers needed for BBS
@@ -2057,6 +2143,113 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
     return gs.id
 
 
+def _launch_door_windows(game, user, gs, node, cmd, cwd, drop_path,
+                         minutes_remaining, bbs_name, win_pair, temp_files,
+                         emit_fn, dos_bridge=None):
+    """Start a door on Windows (see win_door.py).
+
+    A native DOOR32 door gets win_pair's door socket. A DOS door runs in
+    DOSBox-X, whose COM1 dials dos_bridge, exactly as on Linux.
+    Called by launch_door_game() once the node, GameSession, drop file and
+    command are ready. Returns gs.id, or None if the door could not start.
+    """
+    from .win_door import (WinDoorSession, spawn_door, socket_reader,
+                           process_watcher)
+    bbs_sock, door_sock = win_pair if win_pair else (None, None)
+    env = dict(os.environ)
+    try:
+        _apply_door_env(env, game, user, node, minutes_remaining, bbs_name,
+                        drop_path)
+    except Exception:  # pylint: disable=broad-except
+        logger.exception('Door environment setup failed for %s', game.slug)
+    log_path = None
+    if dos_bridge is not None:
+        # No sound card on a BBS; and keep DOSBox's own output in a log, as
+        # the Linux path does.
+        env.setdefault('SDL_AUDIODRIVER', 'dummy')
+        try:
+            _log_dir = os.path.join(_install_root_for_logs(), 'logs')
+            os.makedirs(_log_dir, exist_ok=True)
+            _slug = re.sub(r'[^A-Za-z0-9_-]', '', game.slug or '') or 'door'
+            log_path = os.path.join(_log_dir, f'dosbox_{_slug}_node{node}.log')
+        except OSError:
+            log_path = None
+    try:
+        proc, job = spawn_door(cmd, cwd, env, door_sock, log_path=log_path)
+    except OSError as exc:
+        logger.error('Failed to start game %s: %s', game.slug, exc)
+        for _s in (bbs_sock, door_sock):
+            if _s is not None:
+                _s.close()
+        if dos_bridge is not None:
+            try:
+                dos_bridge.stop()
+            except Exception:  # pylint: disable=broad-except
+                pass
+        for _tf in temp_files:
+            try:
+                os.unlink(_tf)
+            except OSError:
+                pass
+        gs.status = 'crashed'
+        gs.ended_at = datetime.utcnow()
+        db.session.commit()
+        release_node(game.id, node)
+        return None
+    # The door has its own copy of the socket now; ours would only keep
+    # the connection open after the door quits.
+    if door_sock is not None:
+        door_sock.close()
+
+    gs.pid = proc.pid
+    try:
+        db.session.commit()
+    except Exception:  # pylint: disable=broad-except
+        logger.exception('Failed to persist pid=%d for session %d', proc.pid, gs.id)
+        try:
+            db.session.rollback()
+        except Exception:  # pylint: disable=broad-except
+            pass
+
+    door_session = WinDoorSession(gs.id, proc, job, bbs_sock)
+    door_session.dos_bridge = dos_bridge
+    door_session.temp_files = temp_files
+    with _sessions_lock:
+        _sessions[gs.id] = door_session
+
+    try:
+        from flask import current_app
+        reader_app = current_app._get_current_object()
+    except Exception:  # pylint: disable=broad-except
+        reader_app = None
+
+    def _on_end():
+        _cleanup_session_safe(gs.id, reader_app)
+
+    if dos_bridge is not None:
+        try:
+            idle_timeout = int(os.environ.get('DOOR_IDLE_TIMEOUT', '60'))
+        except ValueError:
+            idle_timeout = 60
+        # The bridge closing (DOSBox hung up, or the idle timeout) ends the
+        # session; closing the session ends DOSBox through its job.
+        dos_bridge.bind_emit(emit_fn, on_close=_on_end, idle_timeout=idle_timeout)
+        threading.Thread(target=process_watcher, daemon=True,
+                         args=(gs.id, proc, None, _on_end),
+                         name=f'door-watcher-{gs.id}').start()
+    else:
+        reader_done = threading.Event()
+        threading.Thread(target=socket_reader, daemon=True,
+                         args=(gs.id, bbs_sock, emit_fn, _on_end, reader_done),
+                         name=f'door-socket-{gs.id}').start()
+        threading.Thread(target=process_watcher, daemon=True,
+                         args=(gs.id, proc, bbs_sock, _on_end, reader_done),
+                         name=f'door-watcher-{gs.id}').start()
+    logger.info('Door %s started on Windows: node %d, pid %d', game.slug,
+                node, proc.pid)
+    return gs.id
+
+
 def _pty_reader(session_id, read_fd, emit_fn, app=None,
                 ansi_probed_ref=None, com1_inject_fd=None):
     """Background thread: read from read_fd and call emit_fn(bytes).
@@ -2258,7 +2451,9 @@ def terminate_session(session_id):
             return
         if gs is None or gs.status != 'active':
             return  # already gone, or never existed -- nothing to do
-        if gs.pid:
+        if gs.pid and IS_WINDOWS:
+            _terminate_windows_pid(session_id, gs.pid, gs.started_at)
+        elif gs.pid:
             try:
                 os.killpg(gs.pid, signal.SIGTERM)
                 logger.info(
@@ -2323,6 +2518,39 @@ def terminate_session(session_id):
         db.init_app(_app)
         with transient_app_context(_app):
             _do_terminate()
+
+
+def _terminate_windows_pid(session_id, pid, started_at=None):
+    """Cross-process abort on Windows: end the door and its children.
+
+    The owning process's watcher thread then finishes the cleanup. If the
+    door is already gone there is no owner left, so clean up here (the
+    same rule as the Linux branch's ProcessLookupError case).
+
+    Windows hands out process IDs again quickly, so a process holding this
+    pid that started before the session did is some other program, and
+    the door is gone.
+    """
+    import calendar
+    import psutil
+    try:
+        proc = psutil.Process(pid)
+        created = proc.create_time()
+        if started_at is not None and (
+                created > calendar.timegm(started_at.timetuple()) + 60
+                or created < calendar.timegm(started_at.timetuple()) - 60):
+            raise psutil.NoSuchProcess(pid)
+        children = proc.children(recursive=True)
+    except psutil.NoSuchProcess:
+        _cleanup_session(session_id)
+        return
+    for p in children + [proc]:
+        try:
+            p.kill()
+        except psutil.NoSuchProcess:
+            pass
+    logger.info('terminate_session: ended door pid %d for session %d',
+                pid, session_id)
 
 
 def _abort_label():

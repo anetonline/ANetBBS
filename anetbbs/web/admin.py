@@ -1483,7 +1483,7 @@ def _write_env_keys(env_path, updates):
     except FileNotFoundError:
         pass
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, 'w') as f:
+    with open(fd, 'w') as f:
         f.writelines(new_lines)
     os.replace(tmp, env_path)
 

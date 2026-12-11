@@ -16,30 +16,37 @@ import inspect
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+# The env-var block now lives in _apply_door_env(), which the forked
+# child calls with os.environ (and the Windows launcher with a copy), so
+# it can be checked by running it instead of reading its source.
+
 
 class DoorRunnerBbsUserIdEnvTests(unittest.TestCase):
+    def _env(self, user):
+        from anetbbs.games.door_runner import _apply_door_env
+        env = {}
+        game = SimpleNamespace(slug='g', id=1, drop_file_type='door32.sys',
+                               synchronet_exec_dir=None)
+        _apply_door_env(env, game, user, 1, 30, 'BBS', None)
+        return env
+
     def test_bbs_user_id_env_var_is_set_from_ufield(self):
-        from anetbbs.games.door_runner import launch_door_game
-        source = inspect.getsource(launch_door_game)
-        self.assertIn("os.environ['BBS_USER_ID']", source)
-        idx = source.index("os.environ['BBS_USER_ID']")
-        line = source[idx:source.index('\n', idx)]
-        self.assertIn("_ufield('id'", line)
+        self.assertEqual(self._env({'id': 42, 'username': 'a'})['BBS_USER_ID'], '42')
+        model = SimpleNamespace(id=43, username='b', display_name='', email='',
+                                is_admin=False, login_count=0)
+        self.assertEqual(self._env(model)['BBS_USER_ID'], '43')
 
     def test_bbs_user_id_is_set_alongside_bbs_username(self):
-        """Must be set in the same env-populating block as the other
-        BBS_* vars, not some unrelated/later code path that might not
-        run for every game type."""
+        """Set by the same helper as the other BBS_* vars, and the forked
+        child really calls that helper."""
+        env = self._env({'id': 42, 'username': 'Cyberwolf'})
+        self.assertEqual(env['BBS_USERNAME'], 'Cyberwolf')
         from anetbbs.games.door_runner import launch_door_game
-        source = inspect.getsource(launch_door_game)
-        username_idx = source.index("os.environ['BBS_USERNAME']")
-        user_id_idx = source.index("os.environ['BBS_USER_ID']")
-        # Generous window -- just confirms they're neighbors, not that
-        # one is immediately after the other character-for-character.
-        self.assertLess(abs(user_id_idx - username_idx), 200)
+        self.assertIn('_apply_door_env(os.environ,', inspect.getsource(launch_door_game))
 
 
 if __name__ == '__main__':
