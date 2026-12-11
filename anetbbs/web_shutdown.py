@@ -13,9 +13,8 @@ import time
 logger = logging.getLogger(__name__)
 WEB_DRAIN_SECONDS = 15
 _EXIT_RESERVE_SECONDS = .1
-# Before a shutdown signal nothing is time-critical, so the watchdog and
-# monitor wake rarely instead of 100 times a second for the life of the
-# process. After the signal they poll every 10 ms as before.
+# Before a shutdown signal nothing is time-critical, so the green monitor
+# wakes rarely. After the signal it polls every 10 ms as before.
 _IDLE_POLL_SECONDS = .25
 _DRAIN_POLL_SECONDS = .01
 
@@ -40,13 +39,14 @@ def _start_deadline_watchdog(shutdown):
     native_threading, native_time = original('threading'), original('time')
 
     def watch():
+        shutdown._shutdown_requested.wait()
         while True:
-            deadline = shutdown.deadline
             # Reserve the final 100 ms of the total budget for the bounded
             # warning and actual process exit, rather than adding it afterwards.
-            if deadline is not None and time.monotonic() >= deadline - _EXIT_RESERVE_SECONDS:
-                _force_exit(shutdown, native_threading)
-            native_time.sleep(_IDLE_POLL_SECONDS if deadline is None else _DRAIN_POLL_SECONDS)
+            remaining = shutdown.deadline - _EXIT_RESERVE_SECONDS - native_time.monotonic()
+            if remaining <= 0:
+                return _force_exit(shutdown, native_threading)
+            native_time.sleep(remaining)
 
     native_threading.Thread(target=watch, daemon=True).start()
 
@@ -100,18 +100,25 @@ class _Response:
 class WebShutdown:
     """Drain finite HTTP responses, separately from Engine.IO transports."""
     def __init__(self, application, socketio_path='/socket.io/'):
+        from eventlet.patcher import original
+
         self.application = application
         self.socketio_path = '/' + socketio_path.strip('/') + '/'
         self._lock = threading.Lock()
         self._active = 0
         self.stopping = False
         self.deadline = None
+        self._shutdown_requested = original('threading').Event()
 
     def request_shutdown(self, *_signal_args):
-        # A Python signal handler only changes a flag, never enters a lock.
-        if self.deadline is None:
-            self.deadline = time.monotonic() + WEB_DRAIN_SECONDS
+        # Native Event.set briefly enters its condition lock. A repeated
+        # signal must not re-enter it while the first handler is setting it.
+        if self.stopping:
+            return
         self.stopping = True
+        self.deadline = time.monotonic() + WEB_DRAIN_SECONDS
+        # Publish the deadline before the native waiter can wake.
+        self._shutdown_requested.set()
 
     @property
     def active(self):
