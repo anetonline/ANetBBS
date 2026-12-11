@@ -240,6 +240,47 @@ class PassthruPairTests(unittest.TestCase):
             door.close()
 
 
+class CrlfTextWriteTests(unittest.TestCase):
+    """Files whose content already ends lines with \\r\\n must be opened
+    with newline='': in text mode Windows turns each \\n into \\r\\n, so
+    the file gets \\r\\r\\n (doors misread drop files, ANSI art breaks)."""
+
+    ROOT = Path(__file__).resolve().parent.parent / 'anetbbs'
+    # (module, function name or None for the whole module)
+    TARGETS = [
+        ('games/dropfile.py', None),
+        ('web/ansi_editor.py', 'save_to_disk'),
+        ('features/mrc_chat.py', '_download_chat_log'),
+    ]
+
+    @staticmethod
+    def _text_writes(node):
+        import ast
+        for n in ast.walk(node):
+            if not (isinstance(n, ast.Call) and getattr(n.func, 'id', None) == 'open'):
+                continue
+            mode = n.args[1].value if len(n.args) > 1 and isinstance(n.args[1], ast.Constant) else None
+            for k in n.keywords:
+                if k.arg == 'mode' and isinstance(k.value, ast.Constant):
+                    mode = k.value.value
+            if isinstance(mode, str) and any(c in mode for c in 'wa') and 'b' not in mode:
+                yield n
+
+    def test_crlf_writers_disable_newline_translation(self):
+        import ast
+        for rel, func in self.TARGETS:
+            tree = ast.parse((self.ROOT / rel).read_text(encoding='utf-8'))
+            scopes = [tree] if func is None else [
+                n for n in ast.walk(tree)
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == func]
+            self.assertTrue(scopes, f'{rel}: {func} not found')
+            calls = [c for sc in scopes for c in self._text_writes(sc)]
+            self.assertTrue(calls, f'{rel}: no text-mode write found')
+            for c in calls:
+                self.assertIn('newline', [k.arg for k in c.keywords],
+                              f'{rel}:{c.lineno} text write without newline=')
+
+
 class ListenPortTests(unittest.TestCase):
     """A server bind must refuse a port another program is listening on.
     On Windows SO_REUSEADDR allowed it, and a DOS door's bridge took the

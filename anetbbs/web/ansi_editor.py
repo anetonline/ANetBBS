@@ -1129,7 +1129,7 @@ def save_to_disk(art_id):
         flash('Invalid filename.', 'danger')
         return redirect(url_for('ansi_editor.edit', art_id=art.id))
     try:
-        with open(dest, 'w', encoding='cp437', errors='replace') as f:
+        with open(dest, 'w', encoding='cp437', errors='replace', newline='') as f:
             f.write(art.ansi_text or '')
     except OSError as exc:
         flash(f'Could not write file: {exc}', 'danger')

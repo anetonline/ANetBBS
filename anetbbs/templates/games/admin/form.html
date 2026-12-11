@@ -155,7 +155,7 @@
         <div class="row g-3 mb-2">
             <div class="col-md-6">
                 {{ form.executable_path.label(class="form-label") }}
-                {{ form.executable_path(class="form-control", placeholder="/games/LORD/LORD.EXE") }}
+                {{ form.executable_path(class="form-control", placeholder=('C:\\Doors\\LORD\\LORD.EXE' if host_is_windows else '/games/LORD/LORD.EXE')) }}
             </div>
             <div class="col-md-6">
                 {{ form.working_directory.label(class="form-label") }}
@@ -179,6 +179,15 @@
                     {{ form.use_dosbox.label(class="form-check-label") }}
                 </div>
             </div>
+            {% if host_is_windows %}
+            <div class="col-12">
+                <small class="text-muted">On Windows, DOS doors run in DOSBox-X. Put the portable
+                DOSBox-X build in <code>tools\dosbox-x\</code> inside the BBS data folder, install it
+                under Program Files, or set <code>DOSBOX_X_PATH</code> to <code>dosbox-x.exe</code>.
+                The BBS loads the bundled BNU FOSSIL driver on COM1 for you, so set the
+                door to COM1 (FOSSIL); the caller reaches it over a null-modem link.</small>
+            </div>
+            {% endif %}
         </div>
     </div>
 
@@ -263,6 +272,15 @@
             <div class="col-md-3">
                 {{ form.drop_file_type.label(class="form-label") }}
                 {{ form.drop_file_type(class="form-control") }}
+                {% if host_is_windows %}
+                <small class="text-muted">On Windows the door gets the caller's connection as a
+                real socket handle, the same way Synchronet passes it: <code>DOOR32.SYS</code>
+                (Comm Type 2 plus the handle) works for any Win32/Win64 DOOR32 door,
+                OpenDoors-based or not, over telnet, SSH and the web Game Center alike.
+                <code>%h</code> on the command line gives the same handle.
+                <code>CHAIN.TXT</code> and <code>BBSDEV.DRP</code> are the only drop file types
+                here that also report the caller's real screen size.</small>
+                {% else %}
                 <small class="text-muted">A third-party door using stock/unmodified OpenDoors
                 (confirmed with <a href="https://bbsdev.net/" target="_blank" rel="noopener">Cepheus Trader</a>)
                 may not accept <code>DOOR32.SYS</code> here &mdash; DOOR32.SYS has no real
@@ -275,6 +293,7 @@
                 (including <code>DOOR32.SYS</code>) have no screen-width/height field in their
                 own spec at all. Prefer one of those two for this game type if the door doesn't
                 come up, or if it needs to know the caller's actual screen size.</small>
+                {% endif %}
             </div>
             <div class="col-md-3">
                 {{ form.drop_file_path.label(class="form-label") }}

@@ -3,6 +3,7 @@
 Admin Games blueprint — manage the ANetBBS Game Center.
 """
 import logging
+import os as _os
 from datetime import datetime
 
 from flask import (Blueprint, render_template, redirect, url_for,
@@ -504,13 +505,13 @@ def add_game():
             db.session.rollback()
             flash(f'Could not add game -- the slug "{form.slug.data}" is already in use. '
                  f'Pick a different slug and try again.', 'danger')
-            return render_template('games/admin/form.html', form=form, game=None, msgbase_area_groups=_msgbase_area_groups())
+            return render_template('games/admin/form.html', form=form, game=None, msgbase_area_groups=_msgbase_area_groups(), host_is_windows=(_os.name == 'nt'))
         flash(f'Game "{game.name}" added successfully.', 'success')
         warning = _sort_order_collision_warning(game)
         if warning:
             flash(warning, 'warning')
         return redirect(url_for('games_admin.list_games'))
-    return render_template('games/admin/form.html', form=form, game=None, msgbase_area_groups=_msgbase_area_groups())
+    return render_template('games/admin/form.html', form=form, game=None, msgbase_area_groups=_msgbase_area_groups(), host_is_windows=(_os.name == 'nt'))
 
 
 @games_admin_bp.route('/<int:game_id>/edit', methods=['GET', 'POST'])
@@ -529,13 +530,13 @@ def edit_game(game_id):
             db.session.rollback()
             flash(f'Could not update game -- the slug "{form.slug.data}" is already in use '
                  f'by a different game. Pick a different slug and try again.', 'danger')
-            return render_template('games/admin/form.html', form=form, game=game, msgbase_area_groups=_msgbase_area_groups())
+            return render_template('games/admin/form.html', form=form, game=game, msgbase_area_groups=_msgbase_area_groups(), host_is_windows=(_os.name == 'nt'))
         flash(f'Game "{game.name}" updated.', 'success')
         warning = _sort_order_collision_warning(game)
         if warning:
             flash(warning, 'warning')
         return redirect(url_for('games_admin.list_games'))
-    return render_template('games/admin/form.html', form=form, game=game, msgbase_area_groups=_msgbase_area_groups())
+    return render_template('games/admin/form.html', form=form, game=game, msgbase_area_groups=_msgbase_area_groups(), host_is_windows=(_os.name == 'nt'))
 
 
 @games_admin_bp.route('/<int:game_id>/delete', methods=['POST'])
@@ -627,7 +628,6 @@ def clear_stale_sessions():
 # Sysop use-cases: a botched test, exploring init bugs, wiping after
 # unsupervised playtesting before a public launch.
 
-import os as _os
 
 
 def _tw2_db_dir():
