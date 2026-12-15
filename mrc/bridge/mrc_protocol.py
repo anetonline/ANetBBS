@@ -217,19 +217,18 @@ class MRCProtocol:
 
     @classmethod
     def create_logoff(cls, user: str, bbs: str, room: str) -> str:
-        # Per the official MRC protocol spec (bbswiki.bottomlessabyss.net
-        # MRCDoc:MRC_Protocol): LOGOFF's documented template is
-        # "user~bbs~room~SERVER~msgext~room~LOGOFF~" -- BOTH fromRoom
-        # and toRoom populated with the room name. Two earlier revisions
-        # of this function tried emptying toRoom-only (matching uMRC's
-        # own LOGOFF call) and then both fields (matching Synchronet's
-        # JS connector) while chasing a live "must /identify every
-        # time" report -- neither actually matches the real spec, which
-        # is authoritative over any one client's own implementation
-        # choices. This restores the originally-correct, spec-matching
-        # format.
+        # uMRC's exact packet (umrc-client/main.c, the /quit command):
+        # "user~bbs~room~SERVER~~~LOGOFF~" -- fromRoom is the room,
+        # toRoom is empty. The spec's template fills toRoom too, and a
+        # live capture once showed the hub asking that handle to IDENTIFY
+        # right after a spec-format LOGOFF. uMRC's format had never been
+        # checked against the real hub. Sending is still opt-in
+        # (mrc_send_logoff_on_leave) until a live leave-and-rejoin
+        # confirms MRC Trust survives it. Trust is keyed on handle + BBS
+        # name + BBS IP, so a BBS name change also asks for IDENTIFY;
+        # rule that out when testing.
         room = cls.norm_room(room)
-        return cls.create_packet(user, bbs, room, 'SERVER', '', room, 'LOGOFF')
+        return cls.create_packet(user, bbs, room, 'SERVER', '', '', 'LOGOFF')
 
     # Found missing in a follow-up audit: validate_handle() had no
     # length cap at all, and any anonymous client (unregistered/casual

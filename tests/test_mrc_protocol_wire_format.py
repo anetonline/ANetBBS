@@ -19,6 +19,8 @@ over any one client's own choices:
         "user~bbs~room~SERVER~msgext~~IDENTIFY password~"
   - LOGOFF is documented with BOTH fromRoom and toRoom populated:
         "user~bbs~room~SERVER~msgext~room~LOGOFF~"
+    but the bridge sends uMRC's form instead, with toRoom empty (see
+    LogoffFieldsTests and MRCProtocol.create_logoff()).
   - USERIP is documented with fromRoom empty (unlike the generic
     command path):
         "user~bbs~~SERVER~msgext~~USERIP:ipaddress~"
@@ -64,13 +66,16 @@ class ServerCommandToRoomTests(unittest.TestCase):
 
 
 class LogoffFieldsTests(unittest.TestCase):
-    def test_logoff_toroom_is_populated(self):
+    # LOGOFF follows uMRC's /quit packet, "user~bbs~room~SERVER~~~LOGOFF~":
+    # toRoom empty, unlike the spec's template (see create_logoff()).
+    def test_logoff_matches_umrc(self):
+        pkt = MRCProtocol.create_logoff('StingRay', 'TestBBS', 'lobby')
+        self.assertEqual(pkt, 'StingRay~TestBBS~lobby~SERVER~~~LOGOFF~\n')
+
+    def test_logoff_toroom_is_empty(self):
         pkt = MRCProtocol.create_logoff('StingRay', 'TestBBS', 'lobby')
         parsed = MRCProtocol.parse_packet(pkt)
-        self.assertEqual(parsed['to_room'], 'lobby',
-                         'LOGOFF must send toRoom populated per the '
-                         'documented spec template '
-                         '("user~bbs~room~SERVER~msgext~room~LOGOFF~")')
+        self.assertEqual(parsed['to_room'], '')
 
     def test_logoff_from_room_is_populated(self):
         pkt = MRCProtocol.create_logoff('StingRay', 'TestBBS', 'lobby')

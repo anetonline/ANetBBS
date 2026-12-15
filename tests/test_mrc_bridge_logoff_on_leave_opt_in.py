@@ -7,8 +7,8 @@ open, unresolved question pending real-hub re-verification (a prior
 live test already used the spec-correct wire format and still broke
 re-joining; see MRCProtocol.create_logoff's own docstring). This only
 proves the flag itself works correctly: off by default (matching the
-sibling test file), and when explicitly enabled, sends the real,
-spec-correct LOGOFF packet.
+sibling test file), and when explicitly enabled, sends LOGOFF in
+uMRC's format.
 """
 import asyncio
 import sys
@@ -93,7 +93,7 @@ class LogoffOptInTests(unittest.TestCase):
         packets = _sent_packets(app.mrc.send_packet)
         self.assertFalse(any(p["message"].upper() == "LOGOFF" for p in packets))
 
-    def test_enabled_sends_spec_correct_logoff_packet(self):
+    def test_enabled_sends_umrc_format_logoff_packet(self):
         app = _make_bridge(self._tmp.name, send_logoff_on_leave=True)
         self._join(app)
         _run(app._handle_leave_room(self.ws_id, {}))
@@ -102,11 +102,10 @@ class LogoffOptInTests(unittest.TestCase):
         self.assertIsNotNone(logoff, "LOGOFF must be sent when the flag is on")
         self.assertEqual(logoff["from_user"], "StingRay")
         self.assertEqual(logoff["to_user"], "SERVER")
-        # Per MRCProtocol.create_logoff's own docstring, matching the
-        # documented spec template exactly: BOTH fromRoom and toRoom
-        # populated with the room name.
+        # uMRC's /quit packet (see MRCProtocol.create_logoff): the room
+        # in fromRoom, toRoom empty.
         self.assertEqual(logoff["from_room"], "lobby")
-        self.assertEqual(logoff["to_room"], "lobby")
+        self.assertEqual(logoff["to_room"], "")
 
     def test_enabled_still_sends_notme_departure_message(self):
         app = _make_bridge(self._tmp.name, send_logoff_on_leave=True)
