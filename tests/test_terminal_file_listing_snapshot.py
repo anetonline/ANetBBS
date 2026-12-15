@@ -106,3 +106,39 @@ def test_terminal_browser_redraws_do_not_rescan_storage(lab):  # noqa: F811
                                          [], storage_path=str(lab.storage)))
     assert shown == [['a.zip', 'b.zip']] * 4
     assert scans.call_count == 0
+
+
+def test_terminal_list_credits_the_real_source(lab):  # noqa: F811
+    """A caller's own terminal upload showed 'FidoNet' as its source: the
+    disk listing guessed FidoNet for any file with a description. It now
+    shows the uploader, or a file echo's origin, as the database path does."""
+    import asyncio
+    from anetbbs.features.bbs_ui import BBSMenuUI
+    from anetbbs.models import db, FileUpload, TicFile, User
+    from tests.test_file_upload_moderation import TerminalSession
+    for name in ('mine.zip', 'echo.zip', 'copied.zip'):
+        (lab.storage / name).write_bytes(name.encode())
+    with lab.app.app_context():
+        author = db.session.get(User, lab.author_id).username
+        db.session.add(FileUpload(uploader_id=lab.author_id, filename='mine.zip',
+                                  original_filename='mine.zip', description='my upload',
+                                  file_path=str(lab.storage / 'mine.zip'),
+                                  file_area_id=lab.area_id))
+        db.session.add(TicFile(filename='echo.zip', origin='21:1/100', status='filed',
+                               file_area_id=lab.area_id, description='from the echo'))
+        db.session.commit()
+    _listing(lab, lab.author_id)
+    wait_cache(lab.cache_and_key()[0])
+    ui = object.__new__(BBSMenuUI)
+    ui.session = TerminalSession(lab.author_id)
+    seen = {}
+
+    async def lightbar(rows, *args, **kwargs):
+        seen.update({r['name']: r['who'] for r in rows})
+        return ('quit',)
+
+    ui._rss_lightbar = lightbar
+    with patch('anetbbs.features.bbs_ui._app', return_value=lab.app):
+        asyncio.run(ui._file_area_browse(lab.area_id, 'Area', 'area', False, '', 'http://web',
+                                         [], storage_path=str(lab.storage)))
+    assert seen == {'mine.zip': author, 'echo.zip': '21:1/100', 'copied.zip': 'sysop'}

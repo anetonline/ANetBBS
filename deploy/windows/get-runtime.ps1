@@ -11,19 +11,26 @@
 #               the release's SHASUMS256.txt
 #   DOSBox-X    newest release from GitHub (DOS doors, optional); SHA-256 from
 #               GitHub's asset digest
+#   SEXYZ       Synchronet's ZMODEM/YMODEM/XMODEM program (terminal file
+#               transfers, optional) from synchro.net. Synchronet publishes no
+#               checksum, so the SHA-256 of the exact version is pinned below.
+#               It is a 32-bit program and needs Microsoft's x86 Visual C++
+#               runtime; if Windows lacks it, Microsoft's redistributable is
+#               downloaded, its Microsoft signature checked, and installed.
 #
 # Each runtime goes into <dir>.new first and replaces <dir> only once it is
 # complete, so a failed download leaves an existing install as it was.
 #
 # Exit codes: 0 all done; 1 Python or its libraries failed (setup stops);
-# 2 Python is ready but Node.js or DOSBox-X failed (the BBS still runs).
+# 2 Python is ready but Node.js, DOSBox-X or SEXYZ failed (the BBS still runs).
 #
-#   powershell -NoProfile -ExecutionPolicy Bypass -File get-runtime.ps1 -InstallDir C:\ANetBBS -Requirements requirements.txt [-Node] [-DosBox]
+#   powershell -NoProfile -ExecutionPolicy Bypass -File get-runtime.ps1 -InstallDir C:\ANetBBS -Requirements requirements.txt [-Node] [-DosBox] [-Sexyz]
 param(
     [Parameter(Mandatory = $true)][string]$InstallDir,
     [Parameter(Mandatory = $true)][string]$Requirements,
     [switch]$Node,
     [switch]$DosBox,
+    [switch]$Sexyz,
     # The Python series ANetBBS is tested on for Windows. Raise it only after
     # the Windows tests pass on the new series.
     [string]$PythonSeries = '3.14',
@@ -168,6 +175,36 @@ try {
         Swap-In 'dosbox-x'
         Say "DOSBox-X $($rel.tag_name) ready"
     } catch { $warnings += "DOSBox-X: $($_.Exception.Message)"; Say "WARNING: DOSBox-X not installed: $($_.Exception.Message)" } }
+    # ── SEXYZ ──────────────────────────────────────────────────────────────
+    if ($Sexyz) { try {
+        # Raise these together when Synchronet releases a new archive.
+        $sexyzVersion = '3.5'
+        $sexyzUrl = 'https://synchro.net/Synchronet/sexyz35.zip'
+        $sexyzSha256 = '1b354683b7344cfa679ac83260be0e9207113b3725f264e5e80317e2d94b6f44'
+        Say "Downloading SEXYZ $sexyzVersion"
+        $zip = Join-Path $work 'sexyz.zip'
+        Get-File $sexyzUrl $zip
+        Assert-Hash $zip SHA256 $sexyzSha256 "SEXYZ $sexyzVersion"
+        $new = Clear-New 'sexyz'
+        Expand-Archive $zip $new -Force
+        if (-not (Test-Path (Join-Path $new 'sexyz.exe'))) { throw 'sexyz.exe not found in the download' }
+
+        $vcrt = Join-Path $env:SystemRoot 'SysWOW64\vcruntime140.dll'
+        if (-not (Test-Path $vcrt)) {
+            Say 'Downloading the Microsoft Visual C++ runtime (x86) that SEXYZ needs'
+            $redist = Join-Path $work 'vc_redist.x86.exe'
+            Get-File 'https://aka.ms/vs/17/release/vc_redist.x86.exe' $redist
+            $sig = Get-AuthenticodeSignature $redist
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+                throw "the Visual C++ runtime download is not signed by Microsoft ($($sig.Status)). Not installing it."
+            }
+            $p = Start-Process $redist -ArgumentList '/install', '/quiet', '/norestart' -Wait -PassThru
+            # 1638: a newer version is already installed; 3010: needs a restart.
+            if ($p.ExitCode -notin 0, 1638, 3010) { throw "the Visual C++ runtime installer failed (exit $($p.ExitCode))" }
+        }
+        Swap-In 'sexyz'
+        Say "SEXYZ $sexyzVersion ready"
+    } catch { $warnings += "SEXYZ: $($_.Exception.Message)"; Say "WARNING: SEXYZ not installed: $($_.Exception.Message)" } }
     if ($warnings) {
         Say ("Not downloaded: " + ($warnings -join '; ') + ". The BBS runs without them; run Setup again later to retry.")
         exit 2
@@ -177,7 +214,7 @@ try {
 }
 catch {
     Say "ERROR: $($_.Exception.Message)"
-    foreach ($d in 'python', 'node', 'dosbox-x') {
+    foreach ($d in 'python', 'node', 'dosbox-x', 'sexyz') {
         $n = Join-Path $InstallDir "$d.new"
         if (Test-Path $n) { Remove-Item -Recurse -Force $n -ErrorAction SilentlyContinue }
     }

@@ -68,13 +68,16 @@ if ($CheckRuntime) {
     Step 'Checking the runtime download (get-runtime.ps1)'
     robocopy $stage $check /E /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $check 'deploy\windows\get-runtime.ps1') -InstallDir $check -Requirements (Join-Path $check 'requirements.txt') -Node -DosBox
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $check 'deploy\windows\get-runtime.ps1') -InstallDir $check -Requirements (Join-Path $check 'requirements.txt') -Node -DosBox -Sexyz
     if ($LASTEXITCODE -ne 0) { throw "get-runtime.ps1 failed ($LASTEXITCODE)" }
     & (Join-Path $check 'python\python.exe') -c "import anetbbs.winsvc.tray, anetbbs.winsvc.scm, anetbbs.web_app, mrc; print('imports ok')"
     if ($LASTEXITCODE) { throw 'import check failed' }
     & (Join-Path $check 'node\node.exe') --version
     if ($LASTEXITCODE) { throw 'node check failed' }
     if (-not (Test-Path (Join-Path $check 'dosbox-x\dosbox-x.exe'))) { throw 'dosbox-x.exe missing' }
+    # 'v' prints the version and exits; it fails if the VC++ runtime is missing.
+    & (Join-Path $check 'sexyz\sexyz.exe') v
+    if ($LASTEXITCODE) { throw 'sexyz check failed' }
 }
 
 # 3. Signing (optional).

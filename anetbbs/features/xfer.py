@@ -2,10 +2,18 @@
 """
 Terminal file transfer via ZMODEM, XMODEM, and YMODEM.
 
-Requires lrzsz on the server: apt install lrzsz
+Linux: lrzsz (apt install lrzsz)
   sz / rz  — ZMODEM send / receive
   sb / rb  — YMODEM (batch) send / receive
   sx / rx  — XMODEM send / receive
+
+Windows: lrzsz has no Windows build, so Synchronet's SEXYZ does all three
+(sexyz.exe, which Setup downloads into the install folder's sexyz folder). On
+Windows SEXYZ only talks to a TCP socket handle, never stdio, so it gets
+one end of a 127.0.0.1 socket pair, the way Synchronet runs it
+(sexyz <socket> -raw sz <file>) and the way native DOOR32 doors get their
+socket here (games/win_door.py). The relay below is the same for both:
+telnet escaping stays on our side, so SEXYZ runs with -raw.
 
 ZMODEM sends use --binary to prevent newline translation of binary data.
 --escape is intentionally omitted on both send AND receive: on sz it causes
@@ -26,6 +34,7 @@ import asyncio
 import logging
 import os
 import shutil
+import socket
 import tempfile
 
 logger = logging.getLogger(__name__)
@@ -56,17 +65,157 @@ _PROTOCOLS = {
 }
 
 
-# Why no protocol is offered, for callers. lrzsz has no native Windows
-# build, so there the web site and FTP are the ways to move files.
-MISSING_HINT = ('terminal transfers are not available on Windows; use the web site or FTP'
-                if os.name == 'nt' else 'sysop must install lrzsz: apt install lrzsz')
+IS_WINDOWS = os.name == 'nt'
+
+# SEXYZ commands per protocol: (send, receive, extra options for send).
+# -k: YMODEM-1K, which is what lrzsz's sb sends by default.
+_SEXYZ = {
+    'zmodem': ('sz', 'rz', []),
+    'ymodem': ('sy', 'ry', ['-k']),
+    'xmodem': ('sx', 'rx', []),
+}
+
+# Why no protocol is offered, for callers.
+MISSING_HINT = ('sexyz.exe is missing: run ANetBBS Setup again with file transfers '
+                'ticked, or use the web site or FTP'
+                if IS_WINDOWS else 'sysop must install lrzsz: apt install lrzsz')
+
+
+def _sexyz_path():
+    """sexyz.exe: SEXYZ_PATH, else the copy Setup downloaded, else PATH."""
+    configured = os.environ.get('SEXYZ_PATH')
+    if configured and os.path.isfile(configured):
+        return configured
+    from ..games.door_runner import _install_root_for_logs
+    bundled = os.path.join(_install_root_for_logs(), 'sexyz', 'sexyz.exe')
+    if os.path.isfile(bundled):
+        return bundled
+    return shutil.which('sexyz')
 
 
 def available_protocols():
     """Return ordered list of protocol keys whose binaries are installed."""
+    if IS_WINDOWS:
+        return list(_SEXYZ) if _sexyz_path() else []
     return [k for k in ('zmodem', 'ymodem', 'xmodem')
             if shutil.which(_PROTOCOLS[k]['send_bin'])
             and shutil.which(_PROTOCOLS[k]['recv_bin'])]
+
+
+def _tool_path(protocol, sending):
+    if IS_WINDOWS:
+        return _sexyz_path()
+    cfg = _PROTOCOLS.get(protocol) or _PROTOCOLS['zmodem']
+    return shutil.which(cfg['send_bin'] if sending else cfg['recv_bin'])
+
+
+class _SocketTransfer:
+    """SEXYZ on its socket, shaped like an asyncio subprocess for the relay:
+    stdout is what it sends, stdin what it receives."""
+
+    def __init__(self, popen, job, reader, writer, held):
+        self._popen = popen
+        self._job = job
+        self._held = held
+        self.stdout = reader
+        self.stdin = writer
+        self.returncode = None
+
+    async def wait(self):
+        rc = await asyncio.get_running_loop().run_in_executor(None, self._popen.wait)
+        self.returncode = rc
+        if self._job is not None:
+            self._job.close()
+            self._job = None
+        # SEXYZ exits without closing its socket, and Windows resets a
+        # socket torn down with unread input, which can throw away the
+        # last bytes SEXYZ wrote before the relay reads them (the caller
+        # then waits for a reply that never comes; every exit showed up
+        # here as WinError 64). Our copy of its end kept the connection
+        # open; end it with a FIN after everything SEXYZ sent, so the
+        # relay reads to a clean end of stream.
+        self._end_held(shutdown_only=True)
+        return rc
+
+    def _end_held(self, shutdown_only=False):
+        if self._held is None:
+            return
+        try:
+            self._held.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+        if not shutdown_only:
+            self._held.close()
+            self._held = None
+
+    def release(self):
+        """After the relay has finished: drop our copy of SEXYZ's end."""
+        self._end_held()
+
+    def kill(self):
+        try:
+            self._popen.kill()
+        except OSError:
+            pass
+        if self._job is not None:
+            self._job.terminate()
+        self._end_held()
+
+
+# A ZMODEM ZFIN hex header (ZDLE 'B' then type 08): the sender's "no more
+# files", and the receiver's reply to it.
+_ZFIN_MARK = b'\x18B08'
+_ZFIN_REPLY = b'**\x18B0800000000022d\r\n'
+
+
+class _Spotter:
+    """Notices a byte pattern in a stream, even split across reads."""
+
+    def __init__(self, pattern):
+        self._pattern = pattern
+        self._tail = b''
+        self.seen = False
+
+    def feed(self, chunk):
+        if not self.seen:
+            data = self._tail + chunk
+            self.seen = self._pattern in data
+            self._tail = data[-(len(self._pattern) - 1):]
+
+
+async def _launch(protocol, sending, args, cwd=None):
+    """Start the transfer program. *args* are the file to send, or what
+    a receive needs (a directory, or a file name for XMODEM)."""
+    if IS_WINDOWS:
+        from ..games import win_door
+        send_cmd, recv_cmd, send_opts = _SEXYZ.get(protocol) or _SEXYZ['zmodem']
+        bbs_side, door_side = win_door.make_passthru_pair()
+        # Our own copy of SEXYZ's end (not inherited: Python sockets are
+        # created non-inheritable), so its exit cannot reset the
+        # connection; _SocketTransfer.wait() ends it cleanly instead.
+        held = door_side.dup()
+        try:
+            cmd = ([_sexyz_path(), str(door_side.fileno()), '-raw']
+                   + (send_opts + [send_cmd] if sending else [recv_cmd]) + list(args))
+            popen, job = win_door.spawn_door(cmd, cwd, dict(os.environ), door_side)
+        except Exception:
+            bbs_side.close()
+            held.close()
+            raise
+        finally:
+            door_side.close()
+        bbs_side.setblocking(False)
+        reader, writer = await asyncio.open_connection(sock=bbs_side)
+        return _SocketTransfer(popen, job, reader, writer, held)
+    cfg = _PROTOCOLS.get(protocol) or _PROTOCOLS['zmodem']
+    flags = cfg['send_flags'] if sending else cfg['recv_flags']
+    return await asyncio.create_subprocess_exec(
+        _tool_path(protocol, sending), *flags, *args,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        cwd=cwd,
+    )
 
 
 # --- Telnet framing on the transfer stream -------------------------------
@@ -196,23 +345,16 @@ async def send_file(session, filepath: str, protocol: str = 'zmodem') -> bool:
     unmodified.  Returns True on clean exit, False on error/timeout.
     """
     cfg = _PROTOCOLS.get(protocol) or _PROTOCOLS['zmodem']
-    cmd_path = shutil.which(cfg['send_bin'])
-    if not cmd_path:
+    tool = 'sexyz' if IS_WINDOWS else cfg['send_bin']
+    if not _tool_path(protocol, True):
         await session.write(
-            f"\r\n[{cfg['name']}] '{cfg['send_bin']}' not found - {MISSING_HINT}.\r\n")
+            f"\r\n[{cfg['name']}] '{tool}' not found - {MISSING_HINT}.\r\n")
         return False
 
-    cmd = [cmd_path] + cfg['send_flags'] + [filepath]
-
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
+        proc = await _launch(protocol, True, [filepath])
     except OSError as exc:
-        await session.write(f"\r\nFailed to launch {cfg['send_bin']}: {exc}\r\n")
+        await session.write(f"\r\nFailed to launch {tool}: {exc}\r\n")
         return False
 
     # Telnet only: ask the client for 8-bit-clean mode before the
@@ -300,6 +442,11 @@ async def send_file(session, filepath: str, protocol: str = 'zmodem') -> bool:
 
     try:
         await asyncio.wait_for(proc.wait(), timeout=300)
+        # The program has exited; pass on what it wrote last before the
+        # pumps are cancelled. Without this the final bytes could be lost:
+        # a Windows YMODEM upload ended with sexyz's ACK of the end-of-batch
+        # block never reaching the caller, whose sender then waited for it.
+        await asyncio.wait({t_out}, timeout=5)
     except asyncio.TimeoutError:
         proc.kill()
         await session.write("\r\n[Transfer timed out - cancelled.]\r\n")
@@ -312,6 +459,8 @@ async def send_file(session, filepath: str, protocol: str = 'zmodem') -> bool:
         except Exception:
             pass
         await asyncio.gather(t_out, t_in, return_exceptions=True)
+        if hasattr(proc, 'release'):
+            proc.release()
         # Deliberately NOT renegotiating BINARY back off here. The
         # transfer's own reader (with the unescaper that consumes the
         # client's telnet-negotiation replies) has already been
@@ -329,35 +478,43 @@ async def send_file(session, filepath: str, protocol: str = 'zmodem') -> bool:
     return proc.returncode == 0
 
 
-async def recv_file(session, protocol: str = 'zmodem') -> list:
+async def recv_file(session, protocol: str = 'zmodem', filename: str = '') -> list:
     """Receive file(s) from the terminal user.
 
-    Runs rz/rb/rx in a temp directory.  Returns a list of
-    (original_filename, temp_filepath) tuples.  The *caller* must move
+    Runs rz/rb/rx (sexyz on Windows) in a temp directory.  Returns a list
+    of (original_filename, temp_filepath) tuples.  The *caller* must move
     the file to its final location and clean up the temp directory.
+
+    XMODEM carries no file name, and rx needs one to write to: *filename*
+    (default upload.bin). Without it rx stopped with a usage error, so an
+    XMODEM upload never worked.
 
     Returns an empty list on failure.
     """
     cfg = _PROTOCOLS.get(protocol) or _PROTOCOLS['zmodem']
-    cmd_path = shutil.which(cfg['recv_bin'])
-    if not cmd_path:
+    tool = 'sexyz' if IS_WINDOWS else cfg['recv_bin']
+    if not _tool_path(protocol, False):
         await session.write(
-            f"\r\n[{cfg['name']}] '{cfg['recv_bin']}' not found - {MISSING_HINT}.\r\n")
+            f"\r\n[{cfg['name']}] '{tool}' not found - {MISSING_HINT}.\r\n")
         return []
 
     tmpdir = tempfile.mkdtemp(prefix='anetbbs_upload_')
-    cmd = [cmd_path] + cfg['recv_flags']
+    if protocol == 'xmodem':
+        target = os.path.basename((filename or '').replace('\\', '/')) or 'upload.bin'
+        if target in ('.', '..'):
+            target = 'upload.bin'
+        args = [os.path.join(tmpdir, target) if IS_WINDOWS else target]
+    else:
+        # lrzsz receives into its working directory; sexyz takes the path,
+        # with a trailing separator: sexyz 3.5 appends the incoming name
+        # to it as-is, so 'dir' + 'file.zip' became 'dirfile.zip' beside
+        # the directory (seen on Windows; the transfer still reported OK).
+        args = [os.path.join(tmpdir, '')] if IS_WINDOWS else []
 
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-            cwd=tmpdir,
-        )
+        proc = await _launch(protocol, False, args, cwd=tmpdir)
     except OSError as exc:
-        await session.write(f"\r\nFailed to launch {cfg['recv_bin']}: {exc}\r\n")
+        await session.write(f"\r\nFailed to launch {tool}: {exc}\r\n")
         shutil.rmtree(tmpdir, ignore_errors=True)
         return []
 
@@ -368,6 +525,7 @@ async def recv_file(session, protocol: str = 'zmodem') -> list:
         await _negotiate_binary(session, True)
 
     transfer_done = asyncio.Event()
+    caller_zfin, our_zfin = _Spotter(_ZFIN_MARK), _Spotter(_ZFIN_MARK)
 
     async def _proc_to_session():
         try:
@@ -375,6 +533,7 @@ async def recv_file(session, protocol: str = 'zmodem') -> list:
                 chunk = await proc.stdout.read(4096)
                 if not chunk:
                     break
+                our_zfin.feed(chunk)
                 session.writer.write(_telnet_escape(chunk) if is_telnet else chunk)
                 await session._drain_protected()
         except Exception as exc:
@@ -402,6 +561,7 @@ async def recv_file(session, protocol: str = 'zmodem') -> list:
                         break
                     clean = unesc.feed(chunk) if unesc is not None else chunk
                     if clean:
+                        caller_zfin.feed(clean)
                         try:
                             proc.stdin.write(clean)
                             from ..core.session import WRITE_DRAIN_TIMEOUT_SECONDS
@@ -431,6 +591,27 @@ async def recv_file(session, protocol: str = 'zmodem') -> list:
 
     try:
         await asyncio.wait_for(proc.wait(), timeout=300)
+        # The program has exited; pass on what it wrote last before the
+        # pumps are cancelled.
+        await asyncio.wait({t_out}, timeout=5)
+        # SEXYZ 3.5 can finish a receive without its last reply reaching
+        # the caller, whose program then waits for it although the file
+        # is already saved: lrzsz's sb waited over three minutes, a SEXYZ
+        # caller a minute or more. Send the reply it meant to send.
+        if IS_WINDOWS and proc.returncode == 0:
+            final = b''
+            if protocol == 'ymodem':
+                # Never sent: the ACK for the end-of-batch block (its
+                # receive_files() means to: "Error sending ACK for YMODEM
+                # termination block").
+                final = bytes([0x06])
+            elif protocol == 'zmodem' and caller_zfin.seen and not our_zfin.seen:
+                # Sometimes lost (about one upload in five in a loop): the
+                # ZFIN its zmodem_recv_init() sends to answer the caller's.
+                final = _ZFIN_REPLY
+            if final:
+                session.writer.write(final)
+                await session._drain_protected()
     except asyncio.TimeoutError:
         proc.kill()
         await session.write("\r\n[Transfer timed out - cancelled.]\r\n")
@@ -444,6 +625,8 @@ async def recv_file(session, protocol: str = 'zmodem') -> list:
         except Exception:
             pass
         await asyncio.gather(t_out, t_in, return_exceptions=True)
+        if hasattr(proc, 'release'):
+            proc.release()
         # Deliberately NOT renegotiating BINARY back off here. The
         # transfer's own reader (with the unescaper that consumes the
         # client's telnet-negotiation replies) has already been

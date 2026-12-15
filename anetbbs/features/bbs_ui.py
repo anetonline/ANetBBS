@@ -2733,6 +2733,25 @@ class BBSMenuUI:
                     area_obj = FileArea.query.get(area_id)
                     if area_obj:
                         disk_files = prescanned
+                        # Who it came from, as the database fallback below
+                        # shows it: the uploader, or a file echo's origin.
+                        # This listing used to guess 'FidoNet' for any file
+                        # with a description, so a caller's own terminal
+                        # upload was credited to FidoNet.
+                        names = [df['name'] for df in disk_files]
+                        source = {}
+                        if names:
+                            for t in (TicFile.query
+                                      .filter(TicFile.file_area_id == area_id,
+                                              TicFile.status == 'filed',
+                                              TicFile.filename.in_(names))):
+                                source[t.filename] = t.origin or t.from_address or 'FidoNet'
+                            for f, uname in (db.session.query(FileUpload, User.username)
+                                             .outerjoin(User, User.id == FileUpload.uploader_id)
+                                             .filter(FileUpload.file_area_id == area_id,
+                                                     FileUpload.filename.in_(names))
+                                             .order_by(FileUpload.id)):
+                                source[f.filename] = uname or '?'
                         for df in disk_files:
                             full_desc = (df.get('description') or '').strip()
                             f_list.append({
@@ -2740,7 +2759,7 @@ class BBSMenuUI:
                                 'tic_id':    None,
                                 'name': df['name'],
                                 'size': df['size'],
-                                'who':  'FidoNet' if full_desc else 'sysop',
+                                'who':  source.get(df['name'], 'sysop'),
                                 'desc': full_desc.split('\n')[0][:60],
                                 'desc_full': full_desc,
                                 'path': os.path.join(area_obj.storage_path, df['name']),
@@ -3376,13 +3395,22 @@ class BBSMenuUI:
         if not protocol or protocol not in protos:
             await self.session.write('\r\nUnknown protocol.\r\n')
             return
+        xmodem_name = ''
+        if protocol == 'xmodem':
+            # XMODEM sends no file name; ask for the one to save as.
+            xmodem_name = secure_filename((await self.session.read_line(
+                'File name to save as: ') or '').strip())
+            if not xmodem_name:
+                await self.session.write('\r\nA file name is needed for XMODEM.\r\n')
+                return
         description = (await self.session.read_line(
             'Description (optional, blank to skip): ') or '').strip()
         await self.session.write(
             f"\r\nReady for {protocol.upper()} receive.\r\n"
             f"Begin your terminal's send now.\r\n\r\n")
         await asyncio.sleep(1)
-        received = await recv_file(self.session, protocol)
+        received = (await recv_file(self.session, protocol, filename=xmodem_name)
+                    if xmodem_name else await recv_file(self.session, protocol))
         if not received:
             await self.session.write('\r\n[Upload failed or no file received.]\r\n')
             await self.session.read_line('Press Enter...')

@@ -23,8 +23,12 @@ There are three ways to run ANetBBS on Windows:
 - An internet connection while installing. The installer itself is
   small (about 8 MB): Setup downloads the newest Python 3.14 and the
   libraries ANetBBS uses, and, if you tick them, Node.js (for the
-  Synchronet JavaScript games: LORD, TW2, BotWars) and DOSBox-X (for DOS
-  doors). Each download is checked against its publisher's checksum.
+  Synchronet JavaScript games: LORD, TW2, BotWars), DOSBox-X (for DOS
+  doors) and Synchronet's SEXYZ (ZMODEM, YMODEM and XMODEM transfers
+  for terminal callers). Each download is checked against its
+  publisher's checksum; SEXYZ, whose publisher lists none, against the
+  checksum of the exact version Setup expects. SEXYZ needs Microsoft's
+  Visual C++ runtime (x86); Setup installs it if Windows lacks it.
   Nothing else needs installing first.
 
 ### Expect a Windows warning: this is normal
@@ -67,12 +71,13 @@ doesn't, delete the download and don't run it.
      and the internet mail server are off unless you tick them);
    - who may reach the BBS: **your local network only** (the default),
      or **the whole internet**;
-   - whether to download Node.js and DOSBox-X (both ticked by default).
+   - whether to download Node.js, DOSBox-X and SEXYZ (all ticked by
+     default).
 3. Setup downloads Python and the extras (a few minutes), installs to
    `C:\ANetBBS`, creates the database, the sysop account and the
    Windows Firewall rules, then starts the **ANetBBS** service. If a
    download fails, Setup stops before changing anything; if only
-   Node.js or DOSBox-X fails, the BBS is installed without it.
+   Node.js, DOSBox-X or SEXYZ fails, the BBS is installed without it.
 
 Everything lives in the install folder, as with Synchronet's
 `C:\sbbs`:
@@ -84,7 +89,7 @@ Everything lives in the install folder, as with Synchronet's
 | `logs\` | One log per service, plus `service.log` for the service itself |
 | `data\backups\` | The backups Setup takes before each upgrade |
 | `python\` | The Python Setup downloaded. Don't change it |
-| `node\`, `dosbox-x\` | Node.js and DOSBox-X, if Setup downloaded them |
+| `node\`, `dosbox-x\`, `sexyz\` | Node.js, DOSBox-X and SEXYZ, if Setup downloaded them |
 
 Setup locks `.env`, `data\` and `logs\` so only administrators and the
 service can read them; the sysop who installed is allowed to read the
@@ -251,10 +256,12 @@ and marks the Linux-only ones.
 
 Almost everything works the same; these parts work differently:
 
-- **Terminal file transfers** (ZMODEM, YMODEM, XMODEM) need lrzsz,
-  which has no Windows build, so callers on the terminal are offered
-  the web download link instead. Uploads and downloads work on the web
-  site and over FTP.
+- **Terminal file transfers** (ZMODEM, YMODEM, XMODEM) use
+  Synchronet's SEXYZ instead of lrzsz, which has no Windows build.
+  Callers see the same menus. Without SEXYZ (the Setup box unticked,
+  or its download failed) callers are offered the web download link;
+  run Setup again to add it. `SEXYZ_PATH` in `.env` points at another
+  copy of `sexyz.exe`.
 - **The configuration tool** (`anetbbs-cfg`) runs on the server
   itself: open a command prompt there and run it, or use the web
   admin. It isn't offered from the BBS's sysop menu over SSH.
@@ -277,8 +284,8 @@ Almost everything works the same; these parts work differently:
 ### Uninstalling
 
 **Settings → Apps → ANetBBS → Uninstall** stops and removes the service
-and its firewall rules and deletes the program files, Python, Node.js
-and DOSBox-X. It **keeps** `.env`, `data\`, `logs\` and any other
+and its firewall rules and deletes the program files, Python, Node.js,
+DOSBox-X and SEXYZ. It **keeps** `.env`, `data\`, `logs\` and any other
 settings or game data the BBS wrote in `C:\ANetBBS` (such as
 `mrc\bridge\config.json` and door games' saved players), so
 reinstalling picks up where you left off; delete the folder yourself
@@ -294,7 +301,7 @@ powershell -ExecutionPolicy Bypass -File tools\windows\build-windows.ps1 -Tarbal
 
 This writes `build\windows\ANetBBS-vX.Y.Z-win64-setup.exe` and its
 `.sha256`. The installer holds only the release's own files; Python,
-the libraries, Node.js and DOSBox-X are downloaded when it runs.
+the libraries, Node.js, DOSBox-X and SEXYZ are downloaded when it runs.
 `-CheckRuntime` also runs those downloads into a scratch folder and
 checks that ANetBBS imports, as the Windows CI does. Build releases
 from the release tarball: `-SourceDir` copies whatever else is in the

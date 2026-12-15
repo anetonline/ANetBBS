@@ -48,7 +48,7 @@ RestartApplications=no
 [Files]
 ; Program files. .env and data\ are never in the stage (build-windows.ps1
 ; leaves them out), so an upgrade can't overwrite a sysop's settings, data
-; or database. Python, its libraries, Node.js and DOSBox-X are not in the
+; or database. Python, its libraries, Node.js, DOSBox-X and SEXYZ are not in the
 ; installer: PrepareToInstall downloads the newest of each (get-runtime.ps1).
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; The same two files, for PrepareToInstall to run before anything is copied.
@@ -65,6 +65,7 @@ Name: "{userstartup}\ANetBBS Control Center"; Filename: "{app}\python\pythonw.ex
 [Tasks]
 Name: "nodejs"; Description: "Download Node.js (runs the Synchronet JS games: LORD, TW2, BotWars)"; GroupDescription: "Downloads:"
 Name: "dosboxx"; Description: "Download DOSBox-X (runs DOS door games)"; GroupDescription: "Downloads:"
+Name: "sexyz"; Description: "Download SEXYZ (ZMODEM, YMODEM and XMODEM file transfers for terminal callers)"; GroupDescription: "Downloads:"
 Name: "trayatlogin"; Description: "Open the ANetBBS Control Center in the tray when I sign in"; GroupDescription: "Control Center:"
 
 [Run]
@@ -83,9 +84,11 @@ Filename: "{app}\python\python.exe"; Parameters: "-m anetbbs.winsvc remove"; Wor
 Type: filesandordirs; Name: "{app}\python"
 Type: filesandordirs; Name: "{app}\node"
 Type: filesandordirs; Name: "{app}\dosbox-x"
+Type: filesandordirs; Name: "{app}\sexyz"
 Type: filesandordirs; Name: "{app}\python.new"
 Type: filesandordirs; Name: "{app}\node.new"
 Type: filesandordirs; Name: "{app}\dosbox-x.new"
+Type: filesandordirs; Name: "{app}\sexyz.new"
 Type: filesandordirs; Name: "{app}\anetbbs\__pycache__"
 Type: filesandordirs; Name: "{app}\anetbbs.egg-info"
 
@@ -106,7 +109,8 @@ begin
     'Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and (' +
     '$_.ExecutablePath.StartsWith($a + ''python\'', ''OrdinalIgnoreCase'') -or ' +
     '$_.ExecutablePath.StartsWith($a + ''node\'', ''OrdinalIgnoreCase'') -or ' +
-    '$_.ExecutablePath.StartsWith($a + ''dosbox-x\'', ''OrdinalIgnoreCase'')) } | ' +
+    '$_.ExecutablePath.StartsWith($a + ''dosbox-x\'', ''OrdinalIgnoreCase'') -or ' +
+    '$_.ExecutablePath.StartsWith($a + ''sexyz\'', ''OrdinalIgnoreCase'')) } | ' +
     'ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"',
     '', SW_HIDE, ewWaitUntilTerminated, Code);
   Sleep(1000);
@@ -319,6 +323,7 @@ begin
     ' -StatusFile "' + ExpandConstant('{tmp}\status.txt') + '" -LogFile "' + LogFile + '"';
   if WizardIsTaskSelected('nodejs') then Params := Params + ' -Node';
   if WizardIsTaskSelected('dosboxx') then Params := Params + ' -DosBox';
+  if WizardIsTaskSelected('sexyz') then Params := Params + ' -Sexyz';
 
   Page := CreateOutputMarqueeProgressPage('Downloading',
     'Setup is downloading the newest Python, the libraries ANetBBS uses' +
