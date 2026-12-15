@@ -24,7 +24,7 @@ class SeededFileAreaFolderTests(unittest.TestCase):
 
     def setUp(self):
         import anetbbs.config as cfg_mod
-        self._tmp = tempfile.TemporaryDirectory()
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
         self.data = os.path.join(self._tmp.name, 'data')
         os.makedirs(self.data)
@@ -34,6 +34,9 @@ class SeededFileAreaFolderTests(unittest.TestCase):
         self.app = create_app('testing')
         self.app.config['TESTING'] = True
         self.app.config['DATA_DIR'] = self.data
+        # Runs before the temp folder goes: Windows can't delete an open
+        # database file.
+        self.addCleanup(self._close_db)
         # create_app() already seeded with the test runtime's own data
         # folder; start these areas over under this test's DATA_DIR.
         from anetbbs.models import db, FileArea
@@ -42,6 +45,12 @@ class SeededFileAreaFolderTests(unittest.TestCase):
             FileArea.query.filter(FileArea.tag.like('ANN.FILES.%')).delete(
                 synchronize_session=False)
             db.session.commit()
+
+    def _close_db(self):
+        from anetbbs.models import db
+        with self.app.app_context():
+            db.session.remove()
+            db.engine.dispose()
 
     def _seed(self):
         from anetbbs.models import db
