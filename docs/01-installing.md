@@ -11,12 +11,14 @@ This page covers the full-featured `install.sh` path on Linux with
 > - **Prefer Docker?** See [`22-containers.md`](22-containers.md) —
 >   pre-built images published on every release, no build needed.
 > - **On Windows?** See
->   **[INSTALL-WINDOWS.md](INSTALL-WINDOWS.md)** — WSL2 or Docker
->   Desktop, both confirmed working end-to-end.
+>   **[INSTALL-WINDOWS.md](INSTALL-WINDOWS.md)** — the native Windows
+>   installer (requirements below), or WSL2 / Docker Desktop.
 >
 > The rest of this page assumes Linux with `sudo`.
 
 ## Requirements
+
+### Linux (`install.sh`)
 
 - Linux (Ubuntu 22.04+ or Debian 12+ recommended)
 - Python 3.10+ (3.12 preferred — the installer looks for `python3.12`
@@ -25,6 +27,25 @@ This page covers the full-featured `install.sh` path on Linux with
 - Open TCP ports for any protocols you want exposed
   (default: 5000 web, 2233 telnet, 2234 SSH, 513 rlogin,
   21 + 40000-40050 FTP if enabled)
+
+### Windows (native installer)
+
+- 64-bit Windows 10 version 1809 or newer, Windows 11, or Windows
+  Server 2019 or newer (Windows 10 22H2 / Windows 11 recommended)
+- Any 64-bit (x64) processor; 2+ cores recommended
+- 2 GB memory minimum, 4 GB recommended (about 650 MB in use with
+  every service running, about 360 MB with only web + terminal)
+- ~500 MB disk free (a full install is about 380 MB), plus space for
+  `data\`
+- An administrator account and an internet connection while
+  installing; Setup downloads Python 3.14 and, if ticked, Node.js,
+  DOSBox-X and SEXYZ
+- Windows' OpenSSH Client for **Check for updates** (Windows 10/11
+  normally have it; on Windows Server add it with
+  `Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0`)
+- The same open TCP ports as on Linux for the protocols you enable
+
+Full details: [INSTALL-WINDOWS.md](INSTALL-WINDOWS.md#requirements).
 
 ## Fresh install
 
