@@ -496,6 +496,7 @@ class MRCChat(BaseChatSystem):
         self._latency_ms       = None
         self._last_input_time  = time.time()
         self._is_away          = False
+        self._quit_requested   = False
         self._scroll_offset    = 0   # 0 = latest; >0 = lines scrolled up
 
         # Terminal geometry — overwritten by _enter_split_screen
@@ -677,11 +678,17 @@ class MRCChat(BaseChatSystem):
             self._last_input_time = time.time()
             self._is_away = False
 
+            # cols/rows/seclevel: the bridge sends the hub TERMSIZE and
+            # BBSMETA for this caller, as uMRC's client does.
+            cols, rows = self._window_size()
             await self._send_json({
                 'type': 'join_room',
                 'handle': self._handle,
                 'room': self._room,
                 'ip': self._caller_ip(),
+                'cols': cols,
+                'rows': rows,
+                'seclevel': self._security_level(),
             })
 
             await self._enter_split_screen()
@@ -2310,6 +2317,8 @@ class MRCChat(BaseChatSystem):
 
             if line.startswith('/'):
                 if not await self._handle_slash(line):
+                    # A typed /quit: the bridge sends the hub LOGOFF.
+                    self._quit_requested = True
                     break
             elif self._pin_target:
                 # /set pin <user> -- route the plain typed line as a DM
@@ -2769,7 +2778,12 @@ class MRCChat(BaseChatSystem):
         self._ticker_task = None
         if self._connected:
             try:
-                await self._send_json({'type': 'leave_room'})
+                # logoff only for a typed /quit; a hangup or a dropped
+                # bridge link is not a logoff (uMRC sends none either).
+                await self._send_json({
+                    'type': 'leave_room',
+                    'logoff': bool(getattr(self, '_quit_requested', False)),
+                })
             except Exception:
                 pass
             self._connected = False
@@ -2788,6 +2802,22 @@ class MRCChat(BaseChatSystem):
             except Exception:
                 pass
             self._aiohttp_session = None
+
+    def _window_size(self):
+        ws = getattr(self.session, 'window_size', None) or (80, 24)
+        try:
+            return int(ws[0]), int(ws[1])
+        except (TypeError, ValueError, IndexError):
+            return 80, 24
+
+    def _security_level(self) -> int:
+        user = getattr(self.session, 'user', None)
+        level = (user.get('access_level') if isinstance(user, dict)
+                 else getattr(user, 'access_level', 0))
+        try:
+            return max(0, int(level or 0))
+        except (TypeError, ValueError):
+            return 0
 
     def _caller_ip(self) -> str:
         """Real remote IP of the connecting telnet/SSH/rlogin caller,

@@ -117,6 +117,25 @@ def handle_for_identifier(identifier):
         return re.sub(r'\s+', '_', user.username or '')[:32] or None
 
 
+def access_level_for_identifier(identifier):
+    """The BBS security level of a browser login, for the per-user
+    BBSMETA packet. 0 when the account can't be found."""
+    try:
+        user_id = int(str(identifier).partition(':')[0])
+    except (TypeError, ValueError):
+        return 0
+    # Only feeds admin metadata (BBSMETA): any failure means 0, never a
+    # refused connection.
+    try:
+        from anetbbs.core.user_manager import _Session
+        from anetbbs.models import User
+        with _Session() as session:
+            user = session.get(User, user_id)
+            return max(0, int(getattr(user, 'access_level', 0) or 0)) if user else 0
+    except Exception:
+        return 0
+
+
 def terminal_token():
     """Shared secret for cookie-less terminal clients that don't connect
     over loopback (docker-compose). Derived from SECRET_KEY, which every

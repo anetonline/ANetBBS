@@ -129,49 +129,6 @@ class SendInfoFieldsTests(unittest.TestCase):
         self.assertIn("INFOSYS: |04Sy|01so|04pN|01ame", joined)
 
 
-class SendBbsMetaTests(unittest.TestCase):
-    """ANetBBS never sent BBSMETA at all -- the reference client sends
-    it right before INFO fields (helper_protocol.c's connect sequence).
-    Added alongside the send_info_fields field-order fix since both
-    were live-suspected contributors to the BBS directory staying blank
-    and couldn't be isolated without another live round-trip."""
-
-    def test_sends_seclevel_and_sysop(self):
-        conn = _make_conn(bbs_sysop="StingRay")
-        _run(conn.send_bbsmeta())
-        joined = "".join(conn.writer.written)
-        self.assertIn("BBSMETA: SecLevel(100) Sysop(StingRay)", joined)
-
-    def test_defaults_sysop_when_unconfigured(self):
-        conn = _make_conn()
-        _run(conn.send_bbsmeta())
-        joined = "".join(conn.writer.written)
-        self.assertIn("Sysop(SysOp)", joined)
-
-    def test_pipe_codes_in_sysop_sent_through_untouched(self):
-        # See test_pipe_color_codes_sent_through_untouched -- the sysop
-        # confirmed colored values are expected/supported here.
-        conn = _make_conn(bbs_sysop="|04Sti|01ng|04Ra|01y")
-        _run(conn.send_bbsmeta())
-        joined = "".join(conn.writer.written)
-        self.assertIn("Sysop(|04Sti|01ng|04Ra|01y)", joined)
-
-    def test_field_order_matches_reference_client(self):
-        # BBSMETA's own field order in the reference client IS
-        # internally consistent with the standard msg_ext-before-
-        # to_room layout (unlike INFO fields, above) -- no swap needed
-        # here.
-        conn = _make_conn(bbs_sysop="StingRay")
-        _run(conn.send_bbsmeta())
-        raw = conn.writer.written[0]
-        fields = raw.rstrip('\n').rstrip('~').split('~')
-        self.assertEqual(fields[0], "CLIENT")
-        self.assertEqual(fields[1], "TestBBS")
-        self.assertEqual(fields[3], "SERVER")
-        self.assertTrue(fields[4])   # timestamp
-        self.assertEqual(fields[5], "")  # to_room blank
-        self.assertEqual(fields[6], "BBSMETA: SecLevel(100) Sysop(StingRay)")
-
 
 if __name__ == '__main__':
     unittest.main()

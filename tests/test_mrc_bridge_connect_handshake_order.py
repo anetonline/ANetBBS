@@ -19,7 +19,7 @@ rejoin's own NEWROOM was racing the hub's own per-connection setup of
 BBSMETA/INFO* from us to resolve "Handle + BBS Name + BBS IP Address"
 (the documented MRC Trust key) against.
 
-Fixed by sending CAPABILITIES/BBSMETA/INFO* (and starting
+Fixed by sending the BBS announcements (and starting
 receive_loop()) BEFORE firing the "upstream_connected" notification,
 so the hub has full context on our BBS identity before any per-handle
 rejoin traffic goes out.
@@ -71,6 +71,11 @@ class _FakeHub:
 
     async def _handle(self, reader, writer):
         try:
+            # The real hub answers the handshake with HELLO; connect()
+            # waits for it before announcing the BBS.
+            await reader.readline()
+            writer.write(b"SERVER~~~CLIENT~~~HELLO~\n")
+            await writer.drain()
             while True:
                 chunk = await reader.read(4096)
                 if not chunk:
@@ -114,16 +119,16 @@ class ConnectCallOrderTests(unittest.IsolatedAsyncioTestCase):
 
         await self._spy_order(
             conn, call_order,
-            ["send_capabilities", "send_bbsmeta", "send_info_fields"])
+            ["send_info_fields", "send_imalive", "send_capabilities"])
 
         ok = await conn.connect()
         self.assertTrue(ok)
 
         self.assertEqual(
             call_order,
-            ["send_capabilities", "send_bbsmeta", "send_info_fields", "status_callback"],
+            ["send_info_fields", "send_imalive", "send_capabilities", "status_callback"],
             "the hub must have every chance to learn who this BBS is "
-            "(CAPABILITIES/BBSMETA/INFO*) before 'upstream_connected' "
+            "(INFO*/IMALIVE/CAPABILITIES, uMRC's order) before 'upstream_connected' "
             "is announced to the rest of the app (which triggers "
             "_rejoin_all_sessions' real per-handle NEWROOM traffic)")
 
@@ -203,7 +208,7 @@ class RejoinAfterHandshakeEndToEndTests(unittest.IsolatedAsyncioTestCase):
         }, status_callback=app._broadcast_bridge_status)
         app.mrc = conn
 
-        for name in ("send_capabilities", "send_bbsmeta", "send_info_fields"):
+        for name in ("send_info_fields", "send_imalive", "send_capabilities"):
             original = getattr(conn, name)
 
             def make_wrapper(nm, orig):
@@ -228,7 +233,7 @@ class RejoinAfterHandshakeEndToEndTests(unittest.IsolatedAsyncioTestCase):
                       "the rejoin's own NEWROOM must actually have been sent")
         self.assertEqual(
             call_order,
-            ["send_capabilities", "send_bbsmeta", "send_info_fields", "rejoin_newroom"])
+            ["send_info_fields", "send_imalive", "send_capabilities", "rejoin_newroom"])
 
         await conn.disconnect()
 

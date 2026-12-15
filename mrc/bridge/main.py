@@ -39,7 +39,8 @@ from aiohttp import web
 from .db import BridgeDB
 from .latency import LatencyTracker
 from .mrc_protocol import MRCProtocol
-from .bbs_auth import bind_bbs_cookie_auth, handle_for_identifier, terminal_token_ok
+from .bbs_auth import (access_level_for_identifier, bind_bbs_cookie_auth,
+                       handle_for_identifier, terminal_token_ok)
 
 # MRC_BRIDGE_LOG_LEVEL=DEBUG enables full raw packet tracing (every
 # outgoing send_packet() call and every incoming line, both directions,
@@ -63,6 +64,21 @@ logger = logging.getLogger("mrc_bridge")
 logger.setLevel(_LOG_LEVEL)
 
 _BRIDGE_DIR = Path(__file__).parent
+
+
+def _int_or_zero(value) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _term_size(cols, rows) -> str:
+    """"80x24" for TERMSIZE, or "" when either value is missing or absurd."""
+    c, r = _int_or_zero(cols), _int_or_zero(rows)
+    if 1 <= c <= 1000 and 1 <= r <= 1000:
+        return f"{c}x{r}"
+    return ""
 
 
 def _bridge_hash() -> str:
@@ -592,7 +608,7 @@ class MRCConnection:
             # notification -- which triggers _rejoin_all_sessions(),
             # sending a real IAMHERE+NEWROOM for every handle that was
             # previously in a room -- used to fire here, BEFORE our own
-            # CAPABILITIES/BBSMETA/INFO* handshake below and before
+            # INFO*/IMALIVE/CAPABILITIES announcements below and before
             # receive_loop() even started listening. Confirmed live: a
             # real reference umrc-bridge on a different install
             # survives its own restarts without ever needing a fresh
@@ -607,22 +623,35 @@ class MRCConnection:
             # fell back to demanding a fresh identify essentially every
             # time, not because Trust had actually expired.
             #
-            # self.connected is set directly (not via _set_connected())
-            # so send_packet() below writes the handshake packets
-            # immediately instead of queuing them (it gates on this
-            # flag) -- the "upstream_connected" notification itself is
-            # deferred to the very end, once the hub has had every
-            # chance to know who we are and we're actually listening
-            # for its replies.
+            # Like uMRC's bridge, wait for the hub's HELLO before
+            # announcing this BBS (INFO*, IMALIVE, CAPABILITIES). The
+            # receive loop starts first so HELLO can be seen. If no HELLO
+            # arrives within mrc_hello_timeout_seconds the announcements
+            # go out anyway. self.connected stays False until they are
+            # sent, so keepalive/rejoin packets can't race ahead of them
+            # (anything sent meanwhile is queued and flushed below).
+            self._hello = asyncio.Event()
+            if not self._io_task or self._io_task.done():
+                self._io_task = asyncio.create_task(self.receive_loop())
+            hello_wait = asyncio.ensure_future(self._hello.wait())
+            try:
+                await asyncio.wait(
+                    {hello_wait, self._io_task},
+                    timeout=float(self.config.get("mrc_hello_timeout_seconds", 10)),
+                    return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                hello_wait.cancel()
+            if self._io_task.done() or not self.writer:
+                raise ConnectionError("hub closed the connection before HELLO")
+            if not self._hello.is_set():
+                logger.warning("No HELLO from the MRC hub; announcing this BBS anyway")
+
             self.connected = True
             logger.info("Connected to MRC server")
 
-            await self.send_capabilities()
-            await self.send_bbsmeta()
             await self.send_info_fields()
-
-            if not self._io_task or self._io_task.done():
-                self._io_task = asyncio.create_task(self.receive_loop())
+            await self.send_imalive()
+            await self.send_capabilities()
 
             if self.status_callback:
                 await self.status_callback("upstream_connected")
@@ -678,85 +707,57 @@ class MRCConnection:
             await asyncio.sleep(1)
 
     async def send_capabilities(self):
-        caps    = self.config.get("capabilities", []) or []
-        cap_str = " ".join(caps).strip()
-        cmd     = f"CAPABILITIES:{cap_str}" if cap_str else "CAPABILITIES:"
-        # Spec: CLIENT~bbs~hash~SERVER~msgext~~CAPABILITIES:data~, where
-        # hash is the SHA256 of the multiplexer. uMRC's bridge sends the
-        # hash of its own executable there; this sends the bridge
+        """CLIENT~bbs~hash~SERVER~~~CAPABILITIES:list~, as uMRC's bridge
+        sends it after HELLO. The list is the configured capabilities
+        plus what uMRC's bridge always reports: SSL when the hub link is
+        TLS, GOODBYE (the hub may say GOODBYE before closing) and
+        USERROOM (handled in _on_upstream_packet)."""
+        caps = [str(c).strip() for c in (self.config.get("capabilities") or []) if str(c).strip()]
+        if self.config.get("use_ssl", True):
+            caps.append("SSL")
+        caps += ["GOODBYE", "USERROOM"]
+        seen, ordered = set(), []
+        for c in caps:
+            if c.upper() not in seen:
+                seen.add(c.upper())
+                ordered.append(c)
+        cmd = "CAPABILITIES:" + " ".join(ordered)
+        # Spec: hash is the SHA256 of the multiplexer. uMRC's bridge
+        # sends the hash of its own executable; this sends the bridge
         # script's.
-        pkt     = MRCProtocol.create_packet(
+        pkt = MRCProtocol.create_packet(
             "CLIENT", self.config["bridge_bbs"], _bridge_hash(), "SERVER",
             "", "", cmd)
         await self.send_packet(pkt)
 
-    async def send_bbsmeta(self):
-        """Announce security level + sysop, matching the reference
-        client's own connect sequence (mrc_send_bbsmeta, sent right
-        before mrc_send_info_fields -- helper_protocol.c). ANetBBS never
-        sent this at all. Added alongside the send_info_fields fixes
-        above since both were live-suspected contributors to the BBS
-        directory staying blank and couldn't be isolated without
-        another live round-trip -- SecLevel(100) matches the reference
-        client's own hardcoded constant, not sourced from config.
-        Sysop name is sent with any pipe-color codes intact -- see
-        send_info_fields for why this isn't stripped."""
-        sysop = (self.config.get("bbs_sysop", "") or "").strip() or "SysOp"
-        body = f"BBSMETA: SecLevel(100) Sysop({sysop})"
-        pkt = MRCProtocol.create_packet(
-            "CLIENT", self.config["bridge_bbs"], "", "SERVER",
-            str(time.time()), "", body)
-        logger.info("MRC outgoing BBSMETA packet: %r", pkt)
-        await self.send_packet(pkt)
+    async def send_imalive(self):
+        """CLIENT~bbs~pid~SERVER~~~IMALIVE:bbs~, sent once after HELLO
+        (uMRC's bridge does the same) and again on every hub PING."""
+        await self.send_packet(MRCProtocol.create_imalive(
+            self.config["bridge_bbs"], pid=str(os.getpid()),
+            bbsname=self.config["bridge_bbs"]))
 
     async def send_info_fields(self):
-        """Broadcast this BBS's own description/telnet/ssh/website/sysop
-        so other clients on the network can look up "BBS info" for us --
-        verified against the real reference C client
-        (anetmrc_v1.3.9/src/helper_protocol.c's mrc_send_info_fields).
-        ANetBBS never sent any of these fields at all, so this info was
-        always empty for anyone looking us up from another client, even
-        ones (like the Mystic Python client) that surface it -- reported
-        live by the sysop as "the BBS info that is not shown with
-        ANetBBS but is with the mystic mrc client." Each field is only
-        sent if configured, matching the reference client's own
-        per-field `if (...[0])` guards -- an unconfigured field is
-        simply omitted, not sent blank.
-
-        Pipe-color codes in these values are sent through untouched --
-        confirmed with the sysop (2 years running this exact hub/
-        protocol before ANetBBS existed) that coloring these fields is
-        expected and supported, same as the BBS name itself (`bbs`
-        below, from `bridge_bbs`) was never stripped either. An earlier
-        version of this method defensively stripped pipe codes here,
-        reasoning from the reference client's own plain-text MRCBBS.DAT
-        example -- that was the wrong call; the identify-handle
-        extraction fix (_extract_identified_handle) is the unrelated,
-        still-necessary one (an internal string comparison against a
-        plain-text stored handle, not anything ever displayed)."""
+        """This BBS's website/telnet/ssh/sysop/description, which other
+        clients show as "BBS info". Sent in uMRC's bridge order (WEB,
+        TEL, SSH, SYS, DSC), in the spec's form
+        CLIENT~bbs~~SERVER~ALL~msgext~INFOWEB: value~. uMRC leaves "ALL"
+        and msgext empty; the hub was seen live dropping these packets
+        when that field held anything but "ALL", so the proven form is
+        kept. Pipe-color codes are kept; the hub and other clients show
+        them. An unconfigured field is not sent."""
         bbs = self.config["bridge_bbs"]
         fields = (
-            ("INFODSC", self.config.get("bbs_description", "")),
+            ("INFOWEB", self.config.get("bbs_website", "")),
             ("INFOTEL", self.config.get("bbs_telnet", "")),
             ("INFOSSH", self.config.get("bbs_ssh", "")),
-            ("INFOWEB", self.config.get("bbs_website", "")),
             ("INFOSYS", self.config.get("bbs_sysop", "")),
+            ("INFODSC", self.config.get("bbs_description", "")),
         )
         for prefix, value in fields:
             value = (value or "").strip()
             if not value:
                 continue
-            # Field order matches the reference client's actual sent
-            # bytes exactly (helper_protocol.c's mrc_send_info_fields:
-            # `"CLIENT", bbs_name, "", "SERVER", "ALL", msgext, body`) --
-            # "ALL" in the msg_ext wire position, the epoch timestamp in
-            # the to_room wire position, backwards from every other
-            # broadcast in this protocol. NOTE: this alone did NOT fix
-            # the live symptom (entry stayed blank even after this
-            # shipped) -- kept as still-plausibly-correct since it
-            # matches the reference byte-for-byte, but the real root
-            # cause is still unconfirmed. See the logged raw packet
-            # below for direct wire-level debugging.
             pkt = MRCProtocol.create_packet(
                 "CLIENT", bbs, "", "SERVER", "ALL", str(time.time()),
                 f"{prefix}: {value}")
@@ -888,13 +889,29 @@ class MRCConnection:
                     top_msg.split(":", 1)[1].strip() if ":" in top_msg else "")
                 return
 
+        if parsed.get("from_user") == "SERVER":
+            top_msg = (parsed.get("message") or "").strip().upper()
+            if top_msg == "HELLO":
+                # The hub's reply to our handshake; connect() waits for
+                # it before announcing this BBS. Not shown to anyone.
+                hello = getattr(self, "_hello", None)
+                if hello is not None:
+                    hello.set()
+                return
+            if top_msg == "GOODBYE":
+                # The hub is closing this connection on purpose; the
+                # reconnect loop takes over when the socket closes.
+                logger.info("MRC hub said GOODBYE; it is closing the connection")
+                return
+
         if parsed.get("from_user") == "SERVER" and parsed.get("to_user") == "CLIENT":
             msg = (parsed.get("message") or "").strip()
             if msg.upper() == "PING":
+                # uMRC's bridge answers with the time in milliseconds.
                 pkt = MRCProtocol.create_imalive(
                     self.config["bridge_bbs"],
                     pid=str(os.getpid()),
-                    msg_ext=str(time.time()),
+                    msg_ext=str(int(time.time() * 1000)),
                     bbsname=self.config["bridge_bbs"],
                 )
                 await self.send_packet(pkt)
@@ -1076,7 +1093,7 @@ class BridgeApp:
         # can be verified against a real hub (leave, then immediately
         # try rejoining the same handle) without committing to the
         # behavior change until confirmed.
-        self.send_logoff_on_leave              = bool(self.config.get("mrc_send_logoff_on_leave", False))
+        self.send_logoff_on_leave              = bool(self.config.get("mrc_send_logoff_on_leave", True))
         self.request_banners_on_join           = bool(self.config.get("request_banners_on_join", True))
         self.request_motd_on_join              = bool(self.config.get("request_motd_on_join", True))
         self.userlist_refresh_on_server_events = bool(self.config.get("userlist_refresh_on_server_events", True))
@@ -1622,6 +1639,25 @@ class BridgeApp:
         )
         await self.mrc.send_packet(pkt)
 
+    async def _send_user_meta(self, eff_nick: str, room: str, sess: dict):
+        """TERMSIZE and BBSMETA for one caller, in uMRC's client form:
+        "TERMSIZE:80x24" and "BBSMETA: SecLevel(n) SysOp(name)". BBSMETA
+        needs a sysop name and a security level above 0, as in uMRC;
+        the name is reduced to letters and digits, as uMRC does."""
+        bbs = self.config["bridge_bbs"]
+        term_size = (sess.get("term_size") or "").strip()
+        if term_size:
+            await self.mrc.send_packet(MRCProtocol.create_server_command(
+                eff_nick, bbs, room, f"TERMSIZE:{term_size}"))
+            await self._sleep_delay()
+        sysop = re.sub(r"[^A-Za-z0-9]", "",
+                       _strip_pipe_codes(self.config.get("bbs_sysop", "") or ""))
+        seclevel = _int_or_zero(sess.get("seclevel"))
+        if sysop and seclevel > 0:
+            await self.mrc.send_packet(MRCProtocol.create_server_command(
+                eff_nick, bbs, room, f"BBSMETA: SecLevel({seclevel}) SysOp({sysop})"))
+            await self._sleep_delay()
+
     async def _send_userip(self, eff_nick: str, remote_ip: str):
         if not remote_ip:
             return
@@ -1692,6 +1728,7 @@ class BridgeApp:
         # first keepalive_loop tick, up to a minute later.
         await self.mrc.send_packet(MRCProtocol.create_iamhere(eff_nick, self.config["bridge_bbs"], room))
         await self._sleep_delay()
+        await self._send_user_meta(eff_nick, room, sess)
         await self._send_userip(eff_nick, sess.get("remote_ip", ""))
 
         if self.announce_join_part:
@@ -2178,10 +2215,13 @@ class BridgeApp:
             else:
                 return web.Response(status=401, text="BBS login required")
         allowed_handle = None
+        browser_seclevel = 0
         if bbs_auth is not None:
             allowed_handle = await asyncio.to_thread(handle_for_identifier, bbs_auth.identifier)
             if not allowed_handle:
                 return web.Response(status=401, text="BBS login is invalid or expired")
+            browser_seclevel = await asyncio.to_thread(
+                access_level_for_identifier, bbs_auth.identifier)
 
         # Connection-count caps -- see MRC_WS_MAX_CONNECTIONS's own
         # comment. Rejected BEFORE the WebSocket upgrade even happens
@@ -2211,6 +2251,7 @@ class BridgeApp:
             self.__dict__.setdefault('_ws_trusted_terminal', set()).add(ws_id)
         if allowed_handle:
             self.__dict__.setdefault('_ws_allowed_handle', {})[ws_id] = allowed_handle
+            self.__dict__.setdefault('_ws_seclevel', {})[ws_id] = browser_seclevel
         logger.info(f"WebSocket connected: {ws_id}")
 
         auth_watch = None
@@ -2257,6 +2298,7 @@ class BridgeApp:
             self.websockets.pop(ws_id, None)
             self._ws_remote_ip.pop(ws_id, None)
             getattr(self, '_ws_allowed_handle', {}).pop(ws_id, None)
+            getattr(self, '_ws_seclevel', {}).pop(ws_id, None)
             getattr(self, '_ws_trusted_terminal', set()).discard(ws_id)
             # Real gap found in a security/performance audit: every
             # connection that ever sent a rate-limited message type
@@ -2319,7 +2361,8 @@ class BridgeApp:
     # ------------------------------------------------------------------
 
     async def _register_session_and_join(self, session_id: str, handle: str,
-                                          room: str, remote_ip: str = "") -> dict:
+                                          room: str, remote_ip: str = "",
+                                          term_size: str = "", seclevel: int = 0) -> dict:
         """Shared core of _handle_join_room (WebSocket) and the raw-TCP
         IAMHERE handler (_mrc_tcp_join) -- everything that's identical
         between the two transports: cancelling any pending disconnect
@@ -2387,6 +2430,8 @@ class BridgeApp:
             "nick":                 handle,
             "room":                 room,
             "remote_ip":            remote_ip,
+            "term_size":            term_size,
+            "seclevel":             seclevel,
             "joined_at":            datetime.utcnow().isoformat(),
             "waiting_for_identify": bool(self.identify_required_mode),
             "in_room":              False,
@@ -2443,13 +2488,23 @@ class BridgeApp:
             return
         # A browser login can't choose the IP reported upstream; local
         # terminal clients (which relay a caller's real IP) can.
+        # Per-user TERMSIZE/BBSMETA (sent at join, as uMRC's client
+        # does). A browser has no terminal, and its security level comes
+        # from its BBS login, not from anything the page sends. Local
+        # terminal clients report both.
         if allowed is not None:
             remote_ip = self._ws_remote_ip.get(ws_id, "")
+            term_size = ""
+            seclevel = getattr(self, '_ws_seclevel', {}).get(ws_id, 0)
         else:
             remote_ip = (data.get("ip") or "").strip()[:64] or self._ws_remote_ip.get(ws_id, "")
+            term_size = _term_size(data.get("cols"), data.get("rows"))
+            seclevel = _int_or_zero(data.get("seclevel"))
 
         try:
-            sess = await self._register_session_and_join(str(ws_id), handle, room, remote_ip)
+            sess = await self._register_session_and_join(
+                str(ws_id), handle, room, remote_ip,
+                term_size=term_size, seclevel=seclevel)
         except ValueError as e:
             await self._safe_send(ws, {"type": "error", "message": str(e)})
             return
@@ -2899,10 +2954,15 @@ class BridgeApp:
         quit_override = _sanitize_no_tilde((data.get("message") or "").strip(), 100) \
                        or (sess.get("quit_msg") or "").strip()
 
-        await self._leave_room_and_cleanup(str(ws_id), sess, quit_override)
+        # "logoff": false means the caller's session ended (a terminal
+        # caller hung up) rather than the caller choosing to leave; uMRC
+        # sends LOGOFF only for the latter.
+        await self._leave_room_and_cleanup(str(ws_id), sess, quit_override,
+                                           logoff=data.get("logoff", True) is not False)
         await self._safe_send(ws, {"type": "left", "message": "Left the room"})
 
-    async def _leave_room_and_cleanup(self, session_id: str, sess: dict, quit_override: str = ""):
+    async def _leave_room_and_cleanup(self, session_id: str, sess: dict, quit_override: str = "",
+                                      logoff: bool = True):
         """Shared core of _handle_leave_room (WebSocket /quit) and the
         raw-TCP LOGOFF handler (_handle_mrc_tcp_packet -- umrc-client's
         own /quit sequence). Sends the bridge's own exit announcement,
@@ -2920,37 +2980,20 @@ class BridgeApp:
             await self.mrc.send_packet(MRCProtocol.create_message(eff_nick, self.config["bridge_bbs"], room, "NOTME", "", exit_msg))
             await self._sleep_delay()
 
-        # LOGOFF is NOT sent to the hub by default on an individual
-        # caller leaving a room -- real live evidence (a captured full
-        # packet transcript, MRC_BRIDGE_LOG_LEVEL=DEBUG): sending it
-        # once ended the hub's MRC Trust state for this handle
-        # immediately, so the very next join got "Cannot join ROOM,
-        # please IDENTIFY to use this handle" despite the bridge's own
-        # connection to the hub never having dropped in between. This
-        # bridge holds ONE persistent shared connection to the hub per
-        # BBS install across every local caller's join/leave, so
-        # there's no protocol requirement to tell the hub this handle
-        # is "logging off" the way a single-session client would --
-        # NOTME's "has left chat" already covers the visible
-        # room-presence announcement other users see. The one real
-        # cost of staying silent: the hub's own /who or CHATTERS
-        # listing, and any other locally connected session's status
-        # bar, may show this handle lingering until the next
-        # reconnect's fresh join, or the hub's own idle timeout,
-        # cleans it up -- visible live as a delayed "(Timeout)"
-        # message.
+        # LOGOFF follows uMRC: its client sends the exit message and then
+        # LOGOFF when the caller quits, and its bridge sends no LOGOFF
+        # when a connection just drops. Here the drop case never reaches
+        # this method (see _delayed_session_logoff), and a terminal
+        # caller who hangs up arrives with logoff=False.
         #
-        # That LOGOFF attempt used a wire format later found not to
-        # match the documented spec -- MRCProtocol.create_logoff() has
-        # since been corrected (see its own docstring) and has
-        # dedicated wire-format tests confirming it now matches the
-        # spec exactly, but the fix was never reconnected here to
-        # confirm it actually resolves the original regression. Gated
-        # behind mrc_send_logoff_on_leave (default off) specifically
-        # so that can be verified against a real hub -- leave, then
-        # immediately try rejoining the same handle -- without
-        # committing to the behavior change until confirmed.
-        if self.send_logoff_on_leave and eff_nick and room:
+        # In July a LOGOFF in the spec's form (toRoom filled) was followed
+        # by an IDENTIFY demand on rejoin, so LOGOFF was switched off.
+        # It now goes out in uMRC's form (toRoom empty, see
+        # create_logoff), and the IDENTIFY demands seen since were
+        # explained by MRC Trust's key (handle + BBS name + BBS IP): they
+        # followed BBS name changes. mrc_send_logoff_on_leave=false in
+        # config.json turns it off again.
+        if logoff and self.send_logoff_on_leave and eff_nick and room:
             await self.mrc.send_packet(
                 MRCProtocol.create_logoff(eff_nick, self.config["bridge_bbs"], room))
             await self._sleep_delay()
