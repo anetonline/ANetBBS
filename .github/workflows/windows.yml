@@ -5,8 +5,9 @@
 # supervisor and the Control Center) and builds the installer, so a change
 # that only breaks on Windows is caught here and not by a sysop.
 #
-# The installer is uploaded as a workflow artifact for testing. It is
-# unsigned: signing needs the project's certificate, which only the
+# The installer carries ANetBBS's own code only; setup downloads Python,
+# the libraries, Node.js and DOSBox-X. It is uploaded as a workflow artifact
+# for testing. It is unsigned: signing needs the project's certificate, which only the
 # release machine has (see tools/windows/build-windows.ps1).
 
 name: windows
@@ -50,6 +51,11 @@ jobs:
           tests/test_winsvc_control_center.py
           tests/test_winsvc_updater.py
           tests/test_control_listener_flags.py
+          tests/test_winsvc_backup.py
+          tests/test_sqlite_db_backup.py
+          tests/test_backups_admin_root.py
+          tests/test_dropfile_bbsdev_drp.py
+          tests/test_mrc_web_docker_routing.py
 
   installer:
     runs-on: windows-latest
@@ -64,15 +70,13 @@ jobs:
           $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ }
           if (-not $iscc) { choco install innosetup --no-progress -y }
 
-      - name: Build the installer
+      # -CheckRuntime also runs the install-time download (newest Python,
+      # the requirements, Node.js, DOSBox-X) into a scratch copy and checks
+      # that ANetBBS loads on it, so a new upstream release that breaks the
+      # Windows install shows up here.
+      - name: Build the installer and check the runtime download
         shell: pwsh
-        run: ./tools/windows/build-windows.ps1 -SourceDir . -OutDir build/windows
-
-      - name: Check the staged build imports
-        shell: pwsh
-        run: |
-          & build/windows/stage/python/python.exe -c "import anetbbs.winsvc.tray, anetbbs.winsvc.scm, anetbbs.web_app; print('ok')"
-          if ($LASTEXITCODE) { exit 1 }
+        run: ./tools/windows/build-windows.ps1 -SourceDir . -OutDir build/windows -CheckRuntime
 
       - uses: actions/upload-artifact@v7
         with:

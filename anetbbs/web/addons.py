@@ -43,6 +43,18 @@ from ..echomail.zip_safety import (
 addons_bp = Blueprint('addons', __name__, url_prefix='/admin/addons')
 
 
+
+def _os_text(text):
+    """Windows: the BBS is one service, restarted from the Control Center,
+    and a newly switched-on listener also needs its firewall rule."""
+    if not text or os.name != 'nt':
+        return text
+    text = text.replace('sudo systemctl restart anetbbs.service',
+                        'Restart BBS in the Control Center, then Update firewall there '
+                        'if it asks')
+    return text.replace('anetbbs.service', 'the ANetBBS service')
+
+
 def _install_root(cfg):
     """Resolve the ANetBBS install root. INSTALL_DIR config wins;
     otherwise derive from this file's location -- same fallback
@@ -345,14 +357,14 @@ def index():
             'configured': bool(url),
             'installed': installed,
             'url_config_key': entry['url_config_key'],
-            'needs_restart': entry.get('needs_restart'),
-            'usage': entry.get('usage'),
+            'needs_restart': _os_text(entry.get('needs_restart')),
+            'usage': _os_text(entry.get('usage')),
             'toggleable': entry.get('toggleable', False),
             'enabled': _toggle_get(entry['id']) if entry.get('toggleable') else False,
             'toggle_label': entry.get('toggle_label'),
-            'toggle_note': entry.get('toggle_note'),
-            'toggle_on_msg': entry.get('toggle_on_msg'),
-            'toggle_off_msg': entry.get('toggle_off_msg'),
+            'toggle_note': _os_text(entry.get('toggle_note')),
+            'toggle_on_msg': _os_text(entry.get('toggle_on_msg')),
+            'toggle_off_msg': _os_text(entry.get('toggle_off_msg')),
             'docs_slug': entry.get('docs_slug'),
             'docs_label': entry.get('docs_label'),
         })
@@ -457,6 +469,6 @@ def install_addon(addon_id):
     importlib.invalidate_caches()
     result = {'installed': installed, 'skipped': skipped}
     if entry.get('needs_restart'):
-        result['restart_hint'] = ('Installed. Some changes require a service '
-                                   f"restart: sudo systemctl restart {entry['needs_restart']}")
+        result['restart_hint'] = _os_text('Installed. Some changes require a service '
+                                          f"restart: sudo systemctl restart {entry['needs_restart']}")
     return jsonify(result)

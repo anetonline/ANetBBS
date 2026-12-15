@@ -2,7 +2,9 @@
 """
 Optional ClamAV virus scan for uploads.
 
-Set CLAMSCAN_PATH (default 'clamscan' on PATH) to enable. If the binary
+Set CLAMSCAN_PATH (default 'clamscan' on PATH) to enable. On Windows,
+when CLAMSCAN_PATH is not set, Microsoft Defender's command-line scanner
+(MpCmdRun.exe, part of Windows) is used instead. If the binary
 is missing or the scan fails for transient reasons, files pass through
 (better to allow than to silently swallow uploads on a misconfig).
 
@@ -26,6 +28,48 @@ ScanResult = namedtuple(
     ['infected', 'signature', 'message', 'scanner_available'])
 
 
+def _defender_path():
+    """MpCmdRun.exe: the current platform copy, else the one Windows ships."""
+    import glob
+    base = os.path.join(os.environ.get('ProgramData', r'C:\ProgramData'),
+                        'Microsoft', 'Windows Defender', 'Platform')
+    found = glob.glob(os.path.join(base, 'CurrentVersion', 'MpCmdRun.exe')) \
+        or sorted(glob.glob(os.path.join(base, '*', 'MpCmdRun.exe')))
+    if found:
+        return found[-1]
+    fallback = os.path.join(os.environ.get('ProgramFiles', r'C:\Program Files'),
+                            'Windows Defender', 'MpCmdRun.exe')
+    return fallback if os.path.isfile(fallback) else None
+
+
+def _scan_defender(scanner, filepath, timeout):
+    # -DisableRemediation: report only; ANetBBS rejects or quarantines the
+    # file itself, the same as with clamscan. Exit 0 = clean, 2 = threat.
+    try:
+        proc = subprocess.run(
+            [scanner, '-Scan', '-ScanType', '3', '-File', os.path.abspath(filepath),
+             '-DisableRemediation'],
+            capture_output=True, text=True, timeout=timeout, check=False,
+            encoding='utf-8', errors='replace')
+    except subprocess.TimeoutExpired:
+        logger.warning('Defender scan timed out on %s', filepath)
+        return ScanResult(False, '', 'scan timed out', True)
+    except OSError as exc:
+        logger.warning('Defender scan failed: %s', exc)
+        return ScanResult(False, '', f'scanner error: {exc}', True)
+    if proc.returncode == 0:
+        return ScanResult(False, '', 'clean', True)
+    if proc.returncode == 2:
+        sig = ''
+        for line in (proc.stdout or '').splitlines():
+            key, sep, value = line.partition(':')
+            if sep and key.strip() == 'Threat':
+                sig = value.strip()
+                break
+        return ScanResult(True, sig, f'infected: {sig}', True)
+    return ScanResult(False, '', f'Defender returned {proc.returncode}', True)
+
+
 def scan_path(filepath, timeout=None):
     """Scan a file with the system clamscan (or whatever CLAMSCAN_PATH points to).
 
@@ -47,9 +91,14 @@ def scan_path(filepath, timeout=None):
         except Exception:
             timeout = 60
 
-    scanner = os.environ.get('CLAMSCAN_PATH', 'clamscan')
     if not os.path.isfile(filepath):
         return ScanResult(False, '', 'file not found', True)
+    scanner = os.environ.get('CLAMSCAN_PATH')
+    if not scanner and os.name == 'nt':
+        defender = _defender_path()
+        if defender:
+            return _scan_defender(defender, filepath, timeout)
+    scanner = scanner or 'clamscan'
 
     try:
         proc = subprocess.run(

@@ -2862,13 +2862,13 @@ class MRCChat(BaseChatSystem):
         does after a live ticker-toggle relayout."""
         import os
         import tempfile
-        from .xfer import send_file, available_protocols
+        from .xfer import send_file, available_protocols, MISSING_HINT
 
         protocols = available_protocols()
         if not protocols:
             await self._emit(
                 '\x1b[33mNo file-transfer protocol available on this server '
-                '(sysop needs to install lrzsz).\x1b[0m')
+                f'({MISSING_HINT}).\x1b[0m')
             return
 
         lines = [_strip_pipe(_ANSI_SEQ_RE.sub('', ln)) for ln in self._scrollback]

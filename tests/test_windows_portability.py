@@ -15,6 +15,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+REPO = Path(__file__).resolve().parent.parent
+
 _PKG = Path(__file__).resolve().parents[1] / 'anetbbs'
 
 
@@ -304,6 +306,282 @@ class ListenPortTests(unittest.TestCase):
             web.close()
 
 
+class FtpAreaTreeTests(unittest.TestCase):
+    """The FTP root links each file area's folder in. On Windows the
+    service may not create symlinks (WinError 1314), so no area showed up
+    over FTP; there it uses directory junctions."""
+
+    def test_tree_links_areas_and_rebuild_keeps_files(self):
+        from types import SimpleNamespace
+        from anetbbs.ftp.server import _build_symlink_tree, _is_area_link
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            store = os.path.join(d, 'files', 'test')
+            os.makedirs(store)
+            with open(os.path.join(store, 'hello.txt'), 'w') as f:
+                f.write('hi')
+            area = SimpleNamespace(tag='ANN.FILES.TEST', storage_path=store,
+                                   is_active=True, is_sysop_only=False)
+            root = os.path.join(d, 'ftp_root', 'users')
+            self.assertEqual(_build_symlink_tree(root, [area], mode='user'), 1)
+            link = os.path.join(root, 'ANN.FILES.TEST')
+            self.assertTrue(_is_area_link(link))
+            self.assertEqual(os.listdir(link), ['hello.txt'])
+            # A rebuild drops the old link, never the area's files.
+            self.assertEqual(_build_symlink_tree(root, [area], mode='user'), 1)
+            self.assertTrue(os.path.isfile(os.path.join(store, 'hello.txt')))
+            self.assertEqual(_build_symlink_tree(root, [], mode='user'), 0)
+            self.assertFalse(os.path.exists(link))
+            self.assertTrue(os.path.isfile(os.path.join(store, 'hello.txt')))
+
+
+class ConfigToolOverSshOnWindowsTests(unittest.TestCase):
+    """anetbbs-cfg is curses; on Windows curses draws through the console
+    API, which can't reach a remote caller (a sysop saw only a blank
+    screen). Over SSH on Windows the menu explains where to run it
+    instead of starting it."""
+
+    def test_windows_explains_instead_of_launching(self):
+        import types
+        from anetbbs.features import bbs_ui
+        written = []
+
+        class _Session:
+            presence = types.SimpleNamespace(protocol='ssh')
+            async def write(self, text):
+                written.append(text)
+            async def read_line(self, prompt=''):
+                return ''
+        ui = types.SimpleNamespace(session=_Session())
+        with mock.patch.object(bbs_ui.os, 'name', 'nt'), \
+                mock.patch('anetbbs.games.door_runner.play_door_game_telnet') as play:
+            asyncio.run(bbs_ui._sysop_cfg_tool(ui))
+        play.assert_not_called()
+        self.assertIn('runs on the server itself', ''.join(written))
+
+
+class SynchronetShimEncodingTests(unittest.TestCase):
+    """The Synchronet JS shim holds non-ASCII text (arrows, box drawing).
+    Written with Windows' default code page (cp1252) it failed with
+    "'charmap' codec can't encode character", so no JS door could start."""
+
+    def test_compat_script_is_written_as_utf8(self):
+        from types import SimpleNamespace
+        from anetbbs.games.synchronet_compat import write_compat_script
+        game = SimpleNamespace(slug='t', name='T', synchronet_script_path='t.js',
+                               synchronet_exec_dir=None, msgbase_area_id=None,
+                               working_directory=None, id=1)
+        path = write_compat_script(game, {'username': 'u', 'id': 1}, 1, 'BBS')
+        try:
+            text = Path(path).read_text(encoding='utf-8')
+            self.assertIn('\u2192', text)   # the character that failed
+        finally:
+            os.unlink(path)
+
+    def test_combined_door_script_is_written_as_utf8(self):
+        src = (REPO / 'anetbbs' / 'games' / 'door_runner.py').read_text(encoding='utf-8')
+        call = re.search(r"NamedTemporaryFile\(mode='w', suffix='_synchronet_run\.js',[^)]*\)", src)
+        self.assertIsNotNone(call)
+        self.assertIn("encoding='utf-8'", call.group(0))
+        self.assertIn("open(compat_path, 'r', encoding='utf-8')", src)
+
+
+class SynchronetShimPipeStdioTests(unittest.TestCase):
+    """On Windows a JS door's stdin/stdout are pipes, not a terminal.
+    Node wrote to the pipe in the background, so a screen queued before a
+    blocking key read never reached the caller (LORD sat on a blank
+    screen), and stty-based timed reads don't exist. ANETBBS_PIPE_STDIO=1
+    selects the Windows path on any platform."""
+
+    DOOR = (
+        'console.print("hello from door\\r\\n");\n'
+        'var k = console.getkey();\n'
+        'console.print("got " + k + "\\r\\n");\n'
+        'var t0 = Date.now();\n'
+        'var k2 = console.inkey(0, 700);\n'
+        'console.print("timeout [" + k2 + "] " + (Date.now() - t0 >= 600) + "\\r\\n");\n'
+        'var k3 = console.inkey(0, 5000);\n'
+        'console.print("then [" + k3 + "]\\r\\n");\n'
+        'js.on_exit("console.print(\'hook\\\\r\\\\n\')");\n'
+        'exit(3);\n'
+        'console.print("NOT REACHED\\r\\n");\n'
+    )
+
+    HARNESS = (
+        'import os, subprocess, sys, threading, time\n'
+        'node, run = sys.argv[1], sys.argv[2]\n'
+        'p = subprocess.Popen([node, run], stdin=subprocess.PIPE, stdout=subprocess.PIPE,\n'
+        '                     stderr=subprocess.DEVNULL, bufsize=0)\n'
+        'out = bytearray()\n'
+        'def reader():\n'
+        '    while True:\n'
+        '        data = os.read(p.stdout.fileno(), 4096)\n'
+        '        if not data:\n'
+        '            return\n'
+        '        out.extend(data)\n'
+        't = threading.Thread(target=reader, daemon=True); t.start()\n'
+        'deadline = time.time() + 20\n'
+        'while b"hello from door" not in out and time.time() < deadline:\n'
+        '    time.sleep(0.05)\n'
+        '# The screen must arrive while the door waits for a key.\n'
+        'if b"hello from door" not in out:\n'
+        '    p.kill(); sys.exit("no screen before the first key")\n'
+        'p.stdin.write(b"Q"); p.stdin.flush()\n'
+        'time.sleep(2)\n'
+        'p.stdin.write(b"Z"); p.stdin.flush()\n'
+        'try:\n'
+        '    p.wait(20)   # exit() must end the door despite the blocked reader\n'
+        'except subprocess.TimeoutExpired:\n'
+        '    p.kill(); sys.exit("door did not exit")\n'
+        't.join(5)\n'
+        'sys.stdout.buffer.write(bytes(out))\n'
+    )
+
+    def test_pipe_io_prompt_timeout_and_exit(self):
+        import shutil, subprocess, sys, json
+        from types import SimpleNamespace
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node.js not installed')
+        from anetbbs.games.synchronet_compat import write_compat_script
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            door = os.path.join(d, 'door.js')
+            with open(door, 'w', encoding='utf-8') as f:
+                f.write(self.DOOR)
+            game = SimpleNamespace(slug='t', name='T', synchronet_script_path=door,
+                                   synchronet_exec_dir=d, msgbase_area_id=None,
+                                   working_directory=None, id=1)
+            compat_path = write_compat_script(game, {'username': 'u', 'id': 1}, 1, 'BBS')
+            try:
+                with open(compat_path, encoding='utf-8') as f:
+                    compat = f.read().split('// === Execute the actual game ===')[0]
+            finally:
+                os.unlink(compat_path)
+            run = os.path.join(d, 'run.js')
+            with open(run, 'w', encoding='utf-8') as f:
+                f.write(compat + '\nload(' + json.dumps(door) + ');\n')
+            # Drive it from a clean child Python: once a test has imported
+            # anetbbs.web_app, eventlet has patched threads and pipes in
+            # this process, which breaks this harness (not the door).
+            harness = os.path.join(d, 'harness.py')
+            with open(harness, 'w', encoding='utf-8') as f:
+                f.write(self.HARNESS)
+            env = dict(os.environ, ANETBBS_PIPE_STDIO='1')
+            # Output to files, not pipes: pipes hang under eventlet on Windows.
+            out_path, err_path = os.path.join(d, 'out.bin'), os.path.join(d, 'err.txt')
+            with open(out_path, 'wb') as fo, open(err_path, 'wb') as fe:
+                code = subprocess.call([sys.executable, harness, node, run], cwd=d, env=env,
+                                       stdin=subprocess.DEVNULL, stdout=fo, stderr=fe,
+                                       timeout=90)
+            with open(err_path, 'rb') as f:
+                self.assertEqual(code, 0, f.read().decode('utf-8', 'replace'))
+            with open(out_path, 'rb') as f:
+                out = f.read()
+            text = bytes(out).decode('cp437')
+            self.assertIn('got Q', text)
+            self.assertIn('timeout [] true', text)
+            self.assertIn('then [Z]', text)
+            self.assertIn('hook', text)
+            self.assertNotIn('NOT REACHED', text)
+
+    def test_opt_out_keeps_the_exit_code(self):
+        """ANETBBS_PIPE_STDIO=0 (headless TW2 maintenance): Node's own exit,
+        so the exit code reaches the caller. With the pipe layer, Windows
+        reported 1 for a clean exit(0) and the maintenance looked failed."""
+        import shutil, subprocess, json
+        from types import SimpleNamespace
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node.js not installed')
+        from anetbbs.games.synchronet_compat import write_compat_script
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            door = os.path.join(d, 'door.js')
+            with open(door, 'w', encoding='utf-8') as f:
+                f.write('// headless\n')
+            game = SimpleNamespace(slug='t', name='T', synchronet_script_path=door,
+                                   synchronet_exec_dir=d, msgbase_area_id=None,
+                                   working_directory=None, id=1)
+            compat_path = write_compat_script(game, {'username': 'u', 'id': 1}, 1, 'BBS')
+            try:
+                with open(compat_path, encoding='utf-8') as f:
+                    compat = f.read().split('// === Execute the actual game ===')[0]
+            finally:
+                os.unlink(compat_path)
+            run = os.path.join(d, 'run.js')
+            with open(run, 'w', encoding='utf-8') as f:
+                f.write(compat + '\nprocess.exit(7);\n')
+            env = dict(os.environ, ANETBBS_PIPE_STDIO='0')
+            with open(os.path.join(d, 'out.txt'), 'wb') as fo:
+                code = subprocess.call([node, run], cwd=d, env=env, stdin=subprocess.DEVNULL,
+                                       stdout=fo, stderr=subprocess.STDOUT, timeout=60)
+            self.assertEqual(code, 7)
+
+
+@unittest.skipUnless(os.name == 'nt', 'Windows door launching')
+class WindowsStdioRelayTests(unittest.TestCase):
+    """win_stdio_door.py: a stdin/stdout door behind the DOOR32 socket."""
+
+    CHILD = (
+        'import sys\n'
+        'sys.stdout.buffer.write(b"line1\\nline2\\r\\n"); sys.stdout.flush()\n'
+        'data = sys.stdin.buffer.read(1)\n'
+        'if data == b"w":\n'
+        '    import time; time.sleep(60)\n'
+        'sys.stdout.buffer.write(b"got " + data); sys.stdout.flush()\n'
+    )
+
+    def _start(self, onlcr):
+        import sys, threading
+        from anetbbs.games.door_runner import _windows_stdio_relay
+        from anetbbs.games.win_door import (make_passthru_pair, spawn_door,
+                                            socket_reader, process_watcher)
+        bbs, door = make_passthru_pair()
+        cmd = _windows_stdio_relay([sys.executable, '-c', self.CHILD], door.fileno(), onlcr)
+        env = dict(os.environ)
+        env['PYTHONPATH'] = str(REPO)
+        proc, job = spawn_door(cmd, str(REPO), env, door)
+        door.close()
+        out, ended, done = [], threading.Event(), threading.Event()
+        threading.Thread(target=socket_reader, args=(1, bbs, out.append, ended.set, done),
+                         daemon=True).start()
+        threading.Thread(target=process_watcher, args=(1, proc, bbs, ended.set, done),
+                         daemon=True).start()
+        return bbs, proc, job, out, ended
+
+    def test_output_input_and_onlcr(self):
+        bbs, proc, job, out, ended = self._start(onlcr=True)
+        time.sleep(2)
+        bbs.sendall(b'Q')
+        self.assertTrue(ended.wait(20))
+        # Bare \n becomes \r\n (as a Linux terminal does); \r\n stays as
+        # ONLCR leaves it (\r\r\n), and keystrokes reach the door raw.
+        self.assertEqual(b''.join(out), b'line1\r\nline2\r\r\ngot Q')
+        job.close()
+        bbs.close()
+
+    def test_bytes_pass_through_untouched_without_onlcr(self):
+        bbs, proc, job, out, ended = self._start(onlcr=False)
+        time.sleep(2)
+        bbs.sendall(b'Q')
+        self.assertTrue(ended.wait(20))
+        self.assertEqual(b''.join(out), b'line1\nline2\r\ngot Q')
+        job.close()
+        bbs.close()
+
+    def test_hangup_ends_the_door(self):
+        import psutil
+        from anetbbs.games.win_door import WinDoorSession
+        bbs, proc, job, out, ended = self._start(onlcr=False)
+        time.sleep(2)
+        bbs.sendall(b'w')
+        time.sleep(1)
+        kids = psutil.Process(proc.pid).children(recursive=True)
+        self.assertTrue(kids)   # the door under the relay
+        WinDoorSession(1, proc, job, bbs).close()
+        self.assertTrue(ended.wait(10))
+        gone, alive = psutil.wait_procs(kids, timeout=10)
+        self.assertEqual(alive, [])
+
+
 @unittest.skipUnless(os.name == 'nt', 'Windows door launching')
 class WindowsDoorLaunchTests(unittest.TestCase):
     """A real child process gets only the door socket, by handle number,
@@ -366,3 +644,155 @@ class WindowsDoorLaunchTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class DefenderUploadScanTests(unittest.TestCase):
+    """Windows: with no CLAMSCAN_PATH, uploads are scanned by Defender."""
+
+    def _run(self, code, out=''):
+        import subprocess
+        from unittest import mock
+        from anetbbs.features import virus_scan as vs
+        with tempfile.NamedTemporaryFile(delete=False) as f:
+            f.write(b'data')
+        self.addCleanup(os.unlink, f.name)
+        done = subprocess.CompletedProcess([], code, stdout=out, stderr='')
+        env = {k: v for k, v in os.environ.items() if k != 'CLAMSCAN_PATH'}
+        with mock.patch.object(vs.os, 'name', 'nt'), \
+                mock.patch.dict(vs.os.environ, env, clear=True), \
+                mock.patch.object(vs, '_defender_path', return_value='MpCmdRun.exe'), \
+                mock.patch.object(vs.subprocess, 'run', return_value=done) as run:
+            result = vs.scan_path(f.name, timeout=5)
+        self.assertEqual(run.call_args[0][0][:2], ['MpCmdRun.exe', '-Scan'])
+        self.assertIn('-DisableRemediation', run.call_args[0][0])
+        return result
+
+    def test_clean(self):
+        r = self._run(0, 'Scanning x found no threats.\n')
+        self.assertFalse(r.infected)
+        self.assertEqual(r.message, 'clean')
+
+    def test_threat_name_is_reported(self):
+        r = self._run(2, 'Scanning x found 1 threats.\n'
+                         'Threat                  : Virus:DOS/EICAR_Test_File\n'
+                         'Resources               : 1 total\n')
+        self.assertTrue(r.infected)
+        self.assertEqual(r.signature, 'Virus:DOS/EICAR_Test_File')
+
+    def test_error_lets_the_file_through(self):
+        r = self._run(1)
+        self.assertFalse(r.infected)
+
+
+class SysopConsoleOnWindowsTests(unittest.TestCase):
+    """Admin -> Console host commands have Windows forms."""
+
+    def setUp(self):
+        from anetbbs.web.admin import _windows_console_command
+        self.run_cmd = lambda c: _windows_console_command(c, c.lower())
+
+    def test_tail_only_reads_program_logs(self):
+        for bad in ('../.env', 'C:\\Windows\\win.ini', '/var/log/syslog'):
+            self.assertTrue(self.run_cmd('tail ' + bad).startswith('tail: one of'))
+
+    def test_uptime_and_journalctl(self):
+        self.assertTrue(self.run_cmd('uptime').startswith('up '))
+        self.assertIn('not on Windows', self.run_cmd('journalctl anetbbs-web'))
+
+    def test_other_commands_fall_through(self):
+        self.assertIsNone(self.run_cmd('whoison'))
+
+
+class ConsoleAddonServicesOnWindowsTests(unittest.TestCase):
+    """The Console add-on's Services tab reads the supervisor on Windows."""
+
+    def test_rows_come_from_the_supervisor(self):
+        from anetbbs.addons.console import data
+        status = {'ok': True, 'programs': [
+            {'name': 'web', 'description': 'Web site and admin', 'state': 'RUNNING',
+             'pid': None, 'started_at': None},
+            {'name': 'mail', 'description': 'Internet mail', 'state': 'STOPPED',
+             'pid': None, 'started_at': None}]}
+        with mock.patch.object(data.os, 'name', 'nt'), \
+                mock.patch('anetbbs.winsvc.client.call', return_value=status):
+            rows, msg = data.list_services()
+        self.assertIsNone(msg)
+        self.assertEqual([(r['unit'], r['active']) for r in rows],
+                         [('web', 'active'), ('mail', 'inactive')])
+
+    def test_log_names_are_checked(self):
+        from anetbbs.addons.console import data
+        with mock.patch.object(data.os, 'name', 'nt'):
+            self.assertEqual(data.service_journal('..'), ['Invalid program name.'])
+
+
+class FirewallAddonSwitchTests(unittest.TestCase):
+    """Admin -> Add-ons switches the Enhanced Client on in a data-directory
+    file, not .env; the firewall rule must follow that switch too."""
+
+    def test_switch_file_opens_the_enhanced_port(self):
+        from anetbbs.winsvc import setup as S
+        with tempfile.TemporaryDirectory() as d:
+            env = {'DATA_DIR': d}
+            labels = lambda: [r[0] for r in S.firewall_rules(
+                env, ['terminal'], S._switched_on(d, env))]
+            self.assertNotIn('Enhanced', labels())
+            with open(os.path.join(d, 'enhanced-client.json'), 'w') as f:
+                f.write('{"enabled": true}')
+            self.assertIn('Enhanced', labels())
+            with open(os.path.join(d, 'enhanced-client.json'), 'w') as f:
+                f.write('{"enabled": false}')
+            self.assertNotIn('Enhanced', labels())
+
+
+class BridgeConfigByteOrderMarkTests(unittest.TestCase):
+    """mrc/bridge/config.json saved by a Windows editor starts with a UTF-8
+    byte-order mark; the bridge must still read it."""
+
+    def test_bom_config_loads(self):
+        from mrc.bridge import main as bridge
+        with tempfile.NamedTemporaryFile('wb', suffix='.json', delete=False) as f:
+            f.write(b'\xef\xbb\xbf{"mrc_host": "127.0.0.1", "mrc_port": 5001}')
+        self.addCleanup(os.unlink, f.name)
+        self.assertEqual(bridge._load_config(f.name)['mrc_port'], 5001)
+
+
+class MrcFlagFollowsBridgeTests(unittest.TestCase):
+    """Turning the MRC bridge program on after install must also turn on
+    MRC_BRIDGE_ENABLED, which the terminal and web programs check."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = self._tmp.name
+        os.makedirs(os.path.join(self.dir, 'data'))
+        with open(os.path.join(self.dir, '.env'), 'w', encoding='utf-8') as f:
+            f.write('﻿# settings\nBBS_NAME=X\nMRC_BRIDGE_ENABLED=false\n')
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_set_env_value_replaces_and_appends(self):
+        from anetbbs.winsvc import setup as S
+        S.set_env_value(self.dir, 'MRC_BRIDGE_ENABLED', 'true')
+        S.set_env_value(self.dir, 'NEW_KEY', '1')
+        env = S.read_env(self.dir)
+        self.assertEqual(env['MRC_BRIDGE_ENABLED'], 'true')
+        self.assertEqual(env['NEW_KEY'], '1')
+        self.assertEqual(env['BBS_NAME'], 'X')
+
+    def test_enabling_the_bridge_sets_the_flag_and_restarts_readers(self):
+        from anetbbs.winsvc import setup as S
+        from anetbbs.winsvc.supervisor import Supervisor
+        sup = Supervisor(install_dir=self.dir, programs={
+            'terminal': ['-c', 'pass'], 'web': ['-c', 'pass'], 'mrc-bridge': ['-c', 'pass']},
+            enabled=[], write_state_file=False)
+        restarted = []
+        sup.restart_program = restarted.append
+        sup.start_program = sup.stop_program = lambda n: None
+        sup.programs['terminal'].want_running = True
+        sup.set_enabled('mrc-bridge', True)
+        self.assertEqual(S.read_env(self.dir)['MRC_BRIDGE_ENABLED'], 'true')
+        self.assertEqual(restarted, ['terminal'])
+        restarted.clear()
+        sup.set_enabled('mrc-bridge', True)          # already in step: no restart
+        self.assertEqual(restarted, [])

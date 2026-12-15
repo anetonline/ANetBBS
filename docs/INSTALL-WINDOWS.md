@@ -3,7 +3,7 @@
 There are three ways to run ANetBBS on Windows:
 
 - **The Windows installer** (recommended): a native 64-bit Windows
-  build. One setup program installs ANetBBS with its own Python,
+  build. One setup program installs ANetBBS, downloads its own Python,
   runs it as a Windows service that starts with the PC, and adds the
   ANetBBS Control Center to the notification area. No Linux, WSL or
   Docker needed.
@@ -20,7 +20,12 @@ There are three ways to run ANetBBS on Windows:
   Server 2019 or newer.
 - An administrator account to install. Day-to-day use of the Control
   Center doesn't need administrator rights.
-- Nothing else: the installer brings its own Python.
+- An internet connection while installing. The installer itself is
+  small (about 8 MB): Setup downloads the newest Python 3.14 and the
+  libraries ANetBBS uses, and, if you tick them, Node.js (for the
+  Synchronet JavaScript games: LORD, TW2, BotWars) and DOSBox-X (for DOS
+  doors). Each download is checked against its publisher's checksum.
+  Nothing else needs installing first.
 
 ### Expect a Windows warning: this is normal
 
@@ -61,10 +66,13 @@ doesn't, delete the download and don't run it.
    - which extra services to run (the MRC bridge, finger, BinkP mail
      and the internet mail server are off unless you tick them);
    - who may reach the BBS: **your local network only** (the default),
-     or **the whole internet**.
-3. Setup installs to `C:\ANetBBS`, creates the database, the sysop
-   account and the Windows Firewall rules, then starts the **ANetBBS**
-   service.
+     or **the whole internet**;
+   - whether to download Node.js and DOSBox-X (both ticked by default).
+3. Setup downloads Python and the extras (a few minutes), installs to
+   `C:\ANetBBS`, creates the database, the sysop account and the
+   Windows Firewall rules, then starts the **ANetBBS** service. If a
+   download fails, Setup stops before changing anything; if only
+   Node.js or DOSBox-X fails, the BBS is installed without it.
 
 Everything lives in the install folder, as with Synchronet's
 `C:\sbbs`:
@@ -74,7 +82,9 @@ Everything lives in the install folder, as with Synchronet's
 | `.env` | The settings (as on Linux) |
 | `data\` | The database, uploads, message bases and other board data |
 | `logs\` | One log per service, plus `service.log` for the service itself |
-| `python\` | The bundled Python. Don't change it |
+| `data\backups\` | The backups Setup takes before each upgrade |
+| `python\` | The Python Setup downloaded. Don't change it |
+| `node\`, `dosbox-x\` | Node.js and DOSBox-X, if Setup downloaded them |
 
 Setup locks `.env`, `data\` and `logs\` so only administrators and the
 service can read them; the sysop who installed is allowed to read the
@@ -93,7 +103,16 @@ Linux.
 **Upgrading:** run the newer setup over the old one. It keeps `.env`,
 the database and all board data, skips the questions and restarts the
 service. Or use **Check for updates** in the Control Center (see
-below).
+below). Before replacing anything, Setup backs up `.env` and the
+database to `data\backups\anetbbs-backup-<date and time>`, as
+`update.sh` does on Linux, and keeps the three newest. If the backup
+fails, Setup stops and leaves the BBS as it was.
+
+**Restoring a backup:** web admin → **Backups** lists them, with
+buttons to restore `.env` or the database. A database restore stops
+every service for the swap and starts them again (callers on the BBS
+are dropped); the database it replaced is kept beside it as
+`anetbbs.db.pre-restore-<time>`.
 
 ### The service
 
@@ -191,13 +210,14 @@ every port the services you run listen on, using the ports in `.env`:
 | MSP | TCP 18 (`MSP_PORT`) | `MSP_ENABLED=true` |
 | SYSTAT | UDP 11 (`SYSTAT_PORT`) | `SYSTAT_ENABLED=true` |
 | Telnet, SSH | TCP 2233, 2234 | the terminal server runs and that protocol is on |
-| Rlogin, PETSCII 40/80, Enhanced | TCP 513, 6400, 6401, 6402 | the terminal server runs and that protocol is on |
+| Rlogin, PETSCII 40/80, Enhanced | TCP 513, 6400, 6401, 6402 | the terminal server runs and that protocol is on (the Enhanced Client also when switched on in Admin → Add-ons) |
 | FTP, FTP passive | TCP 21, 40000-40050 (`FTP_PASV_PORTS`) | `FTP_ENABLED=true` |
+| MRC web chat | TCP 8080 (`MRC_BRIDGE_PORT`) | the MRC bridge runs (the web MRC page connects to it directly; it accepts only signed-in users) |
 | BinkP | TCP 24554 (`BINKP_LISTEN_PORT`) | the BinkP service runs |
 | Finger | TCP 79 (`FINGER_LISTEN_PORT`) | the finger service runs |
 | Mail | TCP 25 (`SMTP_LISTEN_PORT`) | the mail service runs |
 
-The rules only let in connections to the bundled Python, and only from
+The rules only let in connections to ANetBBS's own Python, and only from
 your local subnet unless you chose the whole internet. Upgrades keep
 that choice.
 
@@ -216,21 +236,53 @@ internet you still need to forward the ports on your router.
 | Door type | On Windows |
 |---|---|
 | Native Win32/Win64 DOOR32 doors (`door_native`) | Yes: the door gets the caller's connection as a real Windows socket handle in `DOOR32.SYS`, like Synchronet and Mystic on Windows. Works for telnet, SSH and rlogin callers. |
-| DOS doors (`door_dos`) | Yes, through [DOSBox-X](https://dosbox-x.com/) with the usual FOSSIL / nullmodem bridge. Install DOSBox-X yourself; it runs hidden, with no window on the desktop. |
+| DOS doors (`door_dos`) | Yes, through [DOSBox-X](https://dosbox-x.com/) with the usual FOSSIL / nullmodem bridge. Setup downloads DOSBox-X if you tick it; it runs hidden, with no window on the desktop. |
+| Synchronet JavaScript doors (LORD, TW2, BotWars and others) | Yes, with the Node.js Setup downloads |
+| ANetDRAW (bundled) | Yes |
+| ANetSIMS | Linux only |
 | dosemu2 doors (`door_dosemu`) | Linux only |
-| Mystic MPL and Synchronet JavaScript doors | Not on Windows yet |
+| Mystic MPL doors | Not on Windows yet |
 | Built-in games, web doors | Yes |
 
 The game form in the web admin shows the Windows help for each type
 and marks the Linux-only ones.
 
+### Differences from Linux
+
+Almost everything works the same; these parts work differently:
+
+- **Terminal file transfers** (ZMODEM, YMODEM, XMODEM) need lrzsz,
+  which has no Windows build, so callers on the terminal are offered
+  the web download link instead. Uploads and downloads work on the web
+  site and over FTP.
+- **The configuration tool** (`anetbbs-cfg`) runs on the server
+  itself: open a command prompt there and run it, or use the web
+  admin. It isn't offered from the BBS's sysop menu over SSH.
+- **Virus scanning of uploads** uses Microsoft Defender, part of
+  Windows, unless you set `CLAMSCAN_PATH` to a ClamAV `clamscan`.
+  Infected uploads are refused, and web admin → **Bulk Virus Scan**
+  works as on Linux.
+- **Web admin → Console:** `uptime` shows the time since Windows
+  started, and `tail <service>` shows a service's log (for example
+  `tail binkp`).
+- **MRC chat:** turning the MRC bridge on in the Control Center (or
+  `python\python.exe -m anetbbs.winsvc enable mrc-bridge`) also sets
+  `MRC_BRIDGE_ENABLED=true` in `.env` and restarts the terminal and
+  web services so callers see it. Configure the bridge in
+  `mrc\bridge\config.json` as on Linux.
+- **The ANetBBS Console add-on** runs in a command prompt on the
+  server (`anetbbs-console`); its Services tab shows the ANetBBS
+  service's parts and their logs.
+
 ### Uninstalling
 
 **Settings → Apps → ANetBBS → Uninstall** stops and removes the service
-and its firewall rules and deletes the program files. It **keeps**
-`.env`, `data\` and `logs\` in `C:\ANetBBS`, so reinstalling picks up
-where you left off; delete the folder yourself to remove the board for
-good.
+and its firewall rules and deletes the program files, Python, Node.js
+and DOSBox-X. It **keeps** `.env`, `data\`, `logs\` and any other
+settings or game data the BBS wrote in `C:\ANetBBS` (such as
+`mrc\bridge\config.json` and door games' saved players), so
+reinstalling picks up where you left off; delete the folder yourself
+to remove the board for good.
 
 ### Building the installer yourself
 
@@ -240,10 +292,13 @@ On a 64-bit Windows machine with [Inno Setup 6](https://jrsoftware.org/isinfo.ph
 powershell -ExecutionPolicy Bypass -File tools\windows\build-windows.ps1 -Tarball ANetBBS-vX.Y.Z.tar.gz
 ```
 
-This downloads Python from python.org's NuGet feed, installs the
-requirements, and writes `build\windows\ANetBBS-vX.Y.Z-win64-setup.exe`
-and its `.sha256`. Build releases from the release tarball:
-`-SourceDir` copies whatever else is in the folder. Two kinds of
+This writes `build\windows\ANetBBS-vX.Y.Z-win64-setup.exe` and its
+`.sha256`. The installer holds only the release's own files; Python,
+the libraries, Node.js and DOSBox-X are downloaded when it runs.
+`-CheckRuntime` also runs those downloads into a scratch folder and
+checks that ANetBBS imports, as the Windows CI does. Build releases
+from the release tarball: `-SourceDir` copies whatever else is in the
+folder. Two kinds of
 signing are separate and both optional:
 
 - **Release signature** (what the updater checks): on the machine with
@@ -253,7 +308,7 @@ signing are separate and both optional:
   the update server. The server's `DOWNLOADS_EXTENSIONS` must include
   `exe`, as the default now does.
 - **Authenticode** (what SmartScreen checks): set `ANETBBS_SIGN_PFX`
-  and `ANETBBS_SIGN_PFX_PASSWORD`, or `ANETBBS_SIGN_THUMBPRINT`, before
+  and `ANETBBS_SIGN_PASSWORD`, or `ANETBBS_SIGN_THUMBPRINT`, before
   building; needs a code-signing certificate.
 
 ## Option 1 — WSL2 + Ubuntu

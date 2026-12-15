@@ -285,7 +285,7 @@ def _check_port_consistency(cfg):
     mrc_bind = None
     mrc_config_path = os.path.join(install_root, 'mrc', 'bridge', 'config.json')
     try:
-        with open(mrc_config_path, 'r') as f:
+        with open(mrc_config_path, 'r', encoding='utf-8-sig') as f:
             mrc_bind = int(_json.load(f).get('web_listen_port') or 0) or None
     except (OSError, ValueError, _json.JSONDecodeError):
         pass

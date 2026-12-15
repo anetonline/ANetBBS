@@ -341,7 +341,10 @@ class ServicesView(Vertical):
             t.add_row(r['unit'], state, r['pid'], r['memory'], r['since'], r['description'])
         if rows:
             t.move_cursor(row=min(idx, len(rows) - 1))
-        note = message or ('Read-only view. To restart a service: '
+        note = message or ('Read-only view. To restart a program: the Control Center, or '
+                           'python -m anetbbs.winsvc restart <unit> as an administrator'
+                           if os.name == 'nt' else
+                           'Read-only view. To restart a service: '
                            'sudo systemctl restart <unit>')
         self.query_one('#svc-note', Static).update(note)
 

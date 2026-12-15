@@ -145,7 +145,9 @@ def _find_config_path(explicit: Optional[str] = None) -> str:
 
 def _load_config(explicit: Optional[str] = None) -> dict:
     path = _find_config_path(explicit)
-    with open(path, "r") as f:
+    # utf-8-sig: Windows editors (PowerShell 5.1, older Notepad) save UTF-8
+    # with a byte-order mark, which json.load() refuses.
+    with open(path, "r", encoding="utf-8-sig") as f:
         return json.load(f)
 
 
@@ -3298,7 +3300,10 @@ if __name__ == "__main__":
     # nginx's /mrcws proxy (which does auth_request). Users on the same VM
     # who explicitly want a public bind can set web_listen_host: "0.0.0.0"
     # in mrc/bridge/config.json.
-    host = cfg.get("web_listen_host", "127.0.0.1")
+    # MRC_BRIDGE_LISTEN_HOST: set by the Windows service, where no nginx
+    # proxies /mrcws and browsers connect to this port directly (web
+    # clients still need a valid BBS login cookie; see handle_websocket).
+    host = os.environ.get("MRC_BRIDGE_LISTEN_HOST") or cfg.get("web_listen_host", "127.0.0.1")
     port = int(cfg.get("web_listen_port", 8080))
 
     logger.info(f"Starting MRC Bridge on {host}:{port}")

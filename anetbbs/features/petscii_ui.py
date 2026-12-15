@@ -1224,11 +1224,10 @@ async def _files_download(session, row):
         await session.read_line('Press ENTER...')
         return
 
-    from .xfer import available_protocols, send_file
+    from .xfer import available_protocols, send_file, MISSING_HINT
     if 'xmodem' not in available_protocols():
         await _write_wrapped(
-            session, 'XMODEM is not available on this server (sysop must '
-                    'install lrzsz).')
+            session, f'XMODEM is not available on this server ({MISSING_HINT}).')
         await session.read_line('Press ENTER...')
         return
 

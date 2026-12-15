@@ -197,9 +197,59 @@ def _run(cmd, timeout=6):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
 
+def _windows_services():
+    """The ANetBBS service's programs, from its supervisor."""
+    from anetbbs.winsvc.client import call, SupervisorUnavailable
+    try:
+        resp = call('status', timeout=5)
+    except SupervisorUnavailable as exc:
+        return [], str(exc)
+    if not resp.get('ok'):
+        return [], resp.get('error') or 'the ANetBBS service refused the request'
+    rows = []
+    for prog in resp.get('programs', []):
+        memory = ''
+        if prog.get('pid'):
+            try:
+                import psutil
+                memory = fmt_bytes(psutil.Process(prog['pid']).memory_info().rss)
+            except Exception:
+                pass
+        started = prog.get('started_at')
+        rows.append({
+            'unit': prog['name'],
+            'description': prog.get('description', ''),
+            'active': 'active' if prog.get('state') == 'RUNNING' else 'inactive',
+            'sub': prog.get('state', '').lower(),
+            'pid': str(prog['pid']) if prog.get('pid') else '',
+            'memory': memory,
+            'since': (datetime.fromtimestamp(started).strftime('%Y-%m-%d %H:%M:%S')
+                      if started and prog.get('pid') else ''),
+        })
+    return rows, None
+
+
+def _windows_log(unit, lines):
+    from anetbbs.winsvc import programs as P
+    if unit not in P.PROGRAMS and unit != 'service':
+        return ['Invalid program name.']
+    path = P.log_dir() / f'{unit}.log'
+    try:
+        with open(path, 'rb') as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 256 * 1024))
+            text = f.read().decode('utf-8', errors='replace')
+    except OSError as exc:
+        return [f'Cannot read {path}: {exc}']
+    return text.splitlines()[-int(lines):]
+
+
 def list_services():
     """Returns (rows, message). rows is a list of dicts; message is set
-    when systemd is unavailable (Docker, Windows) or the query failed."""
+    when systemd is unavailable (Docker) or the query failed. On Windows
+    the rows are the ANetBBS service's programs."""
+    if os.name == 'nt':
+        return _windows_services()
     if not shutil.which('systemctl'):
         return [], 'systemd is not available on this host.'
     try:
@@ -245,6 +295,8 @@ def service_journal(unit, lines=200):
     can't be read (journal access needs the adm/systemd-journal group)."""
     if not re.fullmatch(r'[A-Za-z0-9@._:-]+', unit or ''):
         return ['Invalid unit name.']
+    if os.name == 'nt':
+        return _windows_log(unit, lines)
     if not shutil.which('journalctl'):
         return ['journalctl is not available on this host.']
     try:

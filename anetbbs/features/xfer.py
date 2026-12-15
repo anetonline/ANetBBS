@@ -56,6 +56,12 @@ _PROTOCOLS = {
 }
 
 
+# Why no protocol is offered, for callers. lrzsz has no native Windows
+# build, so there the web site and FTP are the ways to move files.
+MISSING_HINT = ('terminal transfers are not available on Windows; use the web site or FTP'
+                if os.name == 'nt' else 'sysop must install lrzsz: apt install lrzsz')
+
+
 def available_protocols():
     """Return ordered list of protocol keys whose binaries are installed."""
     return [k for k in ('zmodem', 'ymodem', 'xmodem')
@@ -193,8 +199,7 @@ async def send_file(session, filepath: str, protocol: str = 'zmodem') -> bool:
     cmd_path = shutil.which(cfg['send_bin'])
     if not cmd_path:
         await session.write(
-            f"\r\n[{cfg['name']}] '{cfg['send_bin']}' not found -"
-            f"sysop must install lrzsz (apt install lrzsz).\r\n")
+            f"\r\n[{cfg['name']}] '{cfg['send_bin']}' not found - {MISSING_HINT}.\r\n")
         return False
 
     cmd = [cmd_path] + cfg['send_flags'] + [filepath]
@@ -337,8 +342,7 @@ async def recv_file(session, protocol: str = 'zmodem') -> list:
     cmd_path = shutil.which(cfg['recv_bin'])
     if not cmd_path:
         await session.write(
-            f"\r\n[{cfg['name']}] '{cfg['recv_bin']}' not found -"
-            f"sysop must install lrzsz (apt install lrzsz).\r\n")
+            f"\r\n[{cfg['name']}] '{cfg['recv_bin']}' not found - {MISSING_HINT}.\r\n")
         return []
 
     tmpdir = tempfile.mkdtemp(prefix='anetbbs_upload_')

@@ -93,9 +93,15 @@ def log_rotate(app, params):
     if not os.path.isdir(logs_dir):
         return True, 'skipped: logs/ dir not found'
     max_mb = int(params.get('max_mb', 50))
+    # Windows: the service keeps each program's log open and rotates it
+    # itself (anetbbs/winsvc/supervisor.py); renaming an open file fails.
+    supervised = set()
+    if os.name == 'nt':
+        from ..winsvc import programs as _P
+        supervised = {f'{n}.log' for n in _P.PROGRAMS} | {'service.log'}
     rotated = []
     for name in os.listdir(logs_dir):
-        if not name.endswith('.log'):
+        if not name.endswith('.log') or name in supervised:
             continue
         src = os.path.join(logs_dir, name)
         try:
@@ -198,11 +204,17 @@ def security_check(app, params):
         # ANetBBS uses. Safe ceiling is <23; do NOT upgrade past 22.x.
         'gunicorn': 'pinned <23 — gunicorn 23+ dropped eventlet worker support',
     }
-    venv_pip = os.path.join(install_root, 'venv', 'bin', 'pip')
+    if os.name == 'nt':
+        # Windows: the install's own Python (setup downloads it), no venv.
+        venv_pip = os.path.join(install_root, 'python', 'python.exe')
+        pip_cmd = [venv_pip, '-m', 'pip']
+    else:
+        venv_pip = os.path.join(install_root, 'venv', 'bin', 'pip')
+        pip_cmd = [venv_pip]
     if os.path.isfile(venv_pip):
         try:
             r = subprocess.run(
-                [venv_pip, 'list', '--outdated', '--format=json'],
+                pip_cmd + ['list', '--outdated', '--format=json'],
                 capture_output=True, text=True, timeout=60,
             )
             data = _json.loads(r.stdout or '[]')

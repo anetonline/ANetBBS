@@ -68,8 +68,13 @@ class MRCWsHostOverrideTests(unittest.TestCase):
         cfg_mod.TestingConfig.SQLALCHEMY_DATABASE_URI = cls._orig_db_uri
         for suffix in ('', '-wal', '-shm'):
             path = cls._tmp_db + suffix
-            if os.path.exists(path):
-                os.remove(path)
+            try:
+                if os.path.exists(path):
+                    os.remove(path)
+            except PermissionError:
+                # Windows: the app's background workers may still hold it.
+                if os.name != 'nt':
+                    raise
 
     def _get_mrc_index(self, host='bbs.example.com:5000'):
         client = self.app.test_client()
@@ -193,6 +198,21 @@ class MRCWsHostOverrideTests(unittest.TestCase):
             resp = self._get_mrc_index(host='192.168.1.50:5000')
         override = self._extract_override(resp.get_data(as_text=True))
         self.assertEqual(override, '192.168.1.50:8080')
+
+    def test_windows_connects_to_the_bridge_port_like_docker_single(self):
+        """The Windows service serves the site with no nginx in front,
+        so /mrcws on the page's own port would 404 there too."""
+        with patch('anetbbs.web.mrc_web._RUNTIME', 'windows'):
+            self.app.config['MRC_BRIDGE_HOST'] = 'localhost'
+            self.app.config['MRC_BRIDGE_PORT'] = 8080
+            resp = self._get_mrc_index(host='192.168.1.50:5000')
+        override = self._extract_override(resp.get_data(as_text=True))
+        self.assertEqual(override, '192.168.1.50:8080')
+
+    def test_ipv6_browser_host_keeps_its_brackets(self):
+        from anetbbs.web.mrc_web import _host_without_port
+        self.assertEqual(_host_without_port('[2001:db8::5]:5000'), '[2001:db8::5]')
+        self.assertEqual(_host_without_port('bbs.example.com'), 'bbs.example.com')
 
 
 if __name__ == '__main__':

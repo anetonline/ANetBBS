@@ -148,6 +148,34 @@ class SymlinkAwareFS(AbstractedFS):
             return os.lstat(path)
 
 
+def _is_area_link(path):
+    """A link this module made: a symlink, or on Windows a junction."""
+    if os.path.islink(path):
+        return True
+    isjunction = getattr(os.path, 'isjunction', None)
+    return bool(os.name == 'nt' and isjunction and isjunction(path))
+
+
+def _remove_area_link(path):
+    """Remove the link only, never what it points at."""
+    if os.name == 'nt' and not os.path.islink(path):
+        os.rmdir(path)      # a junction: rmdir drops the link, not the target
+    else:
+        os.unlink(path)
+
+
+def _make_area_link(target, link_path):
+    """Link an area folder into the FTP tree. On Windows a symlink needs a
+    privilege the ANetBBS service account doesn't have (WinError 1314), so
+    a directory junction is used instead: it needs none, and works for the
+    local folders file areas live in."""
+    if os.name == 'nt':
+        import _winapi
+        _winapi.CreateJunction(os.path.abspath(target), os.path.abspath(link_path))
+    else:
+        os.symlink(target, link_path)
+
+
 def _build_symlink_tree(root_dir, areas, mode='user'):
     """Build (or rebuild) the symlink tree under `root_dir`.
 
@@ -162,9 +190,9 @@ def _build_symlink_tree(root_dir, areas, mode='user'):
     os.makedirs(root_dir, exist_ok=True)
     for name in os.listdir(root_dir):
         full = os.path.join(root_dir, name)
-        if os.path.islink(full):
+        if _is_area_link(full):
             try:
-                os.unlink(full)
+                _remove_area_link(full)
             except PermissionError as exc:
                 # Leftover from a previous FTP run that executed as a
                 # different user — usually root, before the BBS was
@@ -197,7 +225,7 @@ def _build_symlink_tree(root_dir, areas, mode='user'):
         link_name = area.tag.replace('/', '_')
         link_path = os.path.join(root_dir, link_name)
         try:
-            os.symlink(area.storage_path, link_path)
+            _make_area_link(area.storage_path, link_path)
             linked += 1
         except OSError as exc:
             logger.warning('FTP: could not symlink %s -> %s: %s',

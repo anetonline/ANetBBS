@@ -3077,8 +3077,8 @@ class BBSMenuUI:
 
         if not protos:
             await self.session.write(
-                f"\r\n{FG['red']}lrzsz not installed - "
-                f"cannot batch download.{RESET}\r\n")
+                f"\r\n{FG['red']}No transfer protocols - cannot batch download "
+                f"({_xfer_hint()}).{RESET}\r\n")
             await self.session.read_line("Press Enter...")
             return
 
@@ -3189,12 +3189,12 @@ class BBSMenuUI:
         if not protos:
             if web_url:
                 await self.session.write(
-                    f"\r\n{FG['yel']}lrzsz not installed. Web URL:{RESET}\r\n"
+                    f"\r\n{FG['yel']}No terminal transfer protocols. Web URL:{RESET}\r\n"
                     f"  {web_url}\r\n")
             else:
                 await self.session.write(
                     f"\r\n{FG['red']}No transfer protocols "
-                    f"(install lrzsz) and no web URL for this file.{RESET}\r\n")
+                    f"({_xfer_hint()}) and no web URL for this file.{RESET}\r\n")
             await self.session.read_line("\r\nPress Enter...")
             return
 
@@ -4788,7 +4788,7 @@ class BBSMenuUI:
         if not protocols:
             await self.session.write(
                 "\r\n  No file-transfer protocol available on this server "
-                "(sysop needs to install lrzsz).\r\n")
+                f"({_xfer_hint()}).\r\n")
             await self.session.read_line("  Press Enter...")
             return
         safe_title = BBSMenuUI._sanitize_cp437(
@@ -5960,6 +5960,11 @@ BBSMenuUI.read_thread_v2 = _read_thread_v2
 # Phase 4: Sysop tools (admin users only)
 # ---------------------------------------------------------------------------
 
+def _xfer_hint():
+    from .xfer import MISSING_HINT
+    return MISSING_HINT
+
+
 def _session_is_ssh(session):
     """True if `session` is a real SSH connection (not telnet/rlogin/web).
 
@@ -6052,7 +6057,10 @@ async def _stock_sysop_menu(self):
     # for an SSH session, not just hidden/greyed out, so there's no key
     # that could ever dispatch to it from telnet -- see
     # _sysop_cfg_tool()'s own docstring for the second, defensive check.
-    if _session_is_ssh(self.session):
+    # Not on Windows: curses there draws through the Windows console API,
+    # which can't be carried to a remote caller, so the tool only runs in
+    # a console window on the server itself (see _sysop_cfg_tool()).
+    if _session_is_ssh(self.session) and os.name != 'nt':
         categories.append(('X', 'Config Tool (SSH)', self.sysop_cfg_tool))
 
     # ANetDRAW (github.com/anetonline/ANetDRAW) is bundled -- see
@@ -6112,6 +6120,13 @@ async def _sysop_cfg_tool(self):
         await self.session.write(
             "\r\nThe config tool is only available over SSH (not telnet), "
             "for security.\r\n")
+        await self.session.read_line("Press Enter...")
+        return
+    if os.name == 'nt':
+        await self.session.write(
+            "\r\nOn Windows the config tool runs on the server itself: open "
+            "a command prompt there and run anetbbs-cfg, or use the web "
+            "admin.\r\n")
         await self.session.read_line("Press Enter...")
         return
 

@@ -28,6 +28,13 @@ def auth_check():
     return ('', 204)
 
 
+def _host_without_port(host):
+    """'bbs.example:5000' -> 'bbs.example'; '[::1]:5000' -> '[::1]'."""
+    if host.startswith('['):
+        return host.split(']', 1)[0] + ']'
+    return host.split(':', 1)[0]
+
+
 @mrc_bp.route('/')
 @login_required
 def index():
@@ -58,8 +65,11 @@ def index():
         # Explicit public host configured (the documented docker-compose
         # pattern, direct-to-bridge, no nginx involved for this part).
         mrc_ws_host_override = f"{legacy_host}:{legacy_port}"
-    elif _RUNTIME == 'docker-single':
-        browser_host = request.host.split(':', 1)[0]
+    elif _RUNTIME in ('docker-single', 'windows'):
+        # No nginx in front (Windows serves the site itself): the browser
+        # connects to the bridge's own port, which checks the BBS login
+        # cookie itself.
+        browser_host = _host_without_port(request.host)
         mrc_ws_host_override = f"{browser_host}:{legacy_port}"
     else:
         # Behind nginx proxy (native install or docker-compose with its
