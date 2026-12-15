@@ -470,6 +470,27 @@ function _atcode_value(name) {
         case 'TIME':      return t;
         case 'DATE':      return d;
         case 'TIMELEFT':  return env.BBS_TIME_LEFT || '';
+        // Action codes (Synchronet atcodes.cpp): they act and print
+        // nothing of their own. Left in place, BotWars' intro art showed
+        // a literal "@CLS@ @NOPAUSE@". The shim has no auto-pause, so the
+        // pause-state codes simply vanish.
+        case 'CLS':
+        case 'CLEAR':
+        case 'CLEAR_NOPAUSE': return '\x1b[2J\x1b[H';
+        case 'NOPAUSE':
+        case 'POFF':
+        case 'PON':
+        case 'AUTOMORE':
+        case 'RESETPAUSE': return '';
+        case 'BELL':
+        case 'BEEP':      return '\x07';
+        case 'PUSHXY':    return '\x1b[s';
+        case 'POPXY':     return '\x1b[u';
+        case 'HOME':      return '\x1b[H';
+        case 'CLRLINE':   return '\r\x1b[2K';
+        case 'CLR2EOL':
+        case 'CLREOL':    return '\x1b[K';
+        case 'CLR2EOS':   return '\x1b[J';
         default:          return null;   // null => leave token in place
     }
 }
