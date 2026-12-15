@@ -231,6 +231,18 @@ def _resolve_path(p, base=None):
     return os.path.normpath(os.path.join(base, p))
 
 
+def _to_dos_drive(text, host_dir, drive):
+    """Replace host_dir (and any path under it) in text with drive (E:),
+    using DOS backslashes. Case-insensitive on Windows, where host
+    paths are."""
+    import re
+    base = host_dir.rstrip('\\/')
+    flags = re.IGNORECASE if os.name == 'nt' else 0
+    # The lookahead keeps node1's folder from matching inside node10's.
+    pattern = re.compile(re.escape(base) + r'(?=[\\/\s"]|$)([\\/][^\s"]*)?', flags)
+    return pattern.sub(lambda m: drive + ((m.group(1) or '\\').replace('/', '\\')), text)
+
+
 def _check_game_dir_writable(game_dir, slug):
     """Probe-write into a door_dos/door_dosemu game's own directory and
     raise a clear, actionable error if it isn't actually writable.
@@ -1127,6 +1139,12 @@ def _build_dos_command(game, node_number, cwd, token_ctx=None,
     except Exception:
         per_node_host = None
     mount_e_line = (f'mount e "{per_node_host}"\n' if per_node_host else '')
+    # %f / %P in command_line_args expand to the host's per-node folder,
+    # which DOS can't see; inside DOSBox that folder is E:. (dosemu does
+    # the same with its I: drive below.) So `-D%f` reaches the door as
+    # -DE:\DOOR.SYS, not -DC:\ANetBBS\data\temp\node1\DOOR.SYS.
+    if per_node_host and extra:
+        extra = _to_dos_drive(extra, per_node_host, 'E:')
 
     # Both vanilla DOSBox and DOSBox-staging support `serial1=nullmodem`.
     # serial1=stdio was removed from staging around 0.80; we rely on the

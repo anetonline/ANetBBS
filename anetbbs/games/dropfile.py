@@ -190,6 +190,16 @@ def generate_door_sys_gap(user, node_number, minutes_remaining=60, bbs_name='ANe
     genuinely obscure trailing fields), not independently verified
     the same way 1-31 are.
 
+    Lines 1-31 also follow Synchronet's own GAP DOOR.SYS writer
+    (src/sbbs3/xtrn_sec.cpp, XTRN_GAP). Line 1 is not unused: OpenDoors
+    only recognises the file as GAP style when line 1 reads "COMn:" and
+    takes the port from it, and other door kits treat a blank line 1 as
+    a local session (BBS Wordle's DOS build then never writes to COM1:
+    the caller sees a black screen). A DOS door under DOSBox talks to
+    COM1 through the FOSSIL driver, so line 1 is "COM1:", the same as
+    generate_door_sys(). Line 18 is the time left in seconds; a door
+    that reads it and finds it blank says the caller's time expired.
+
     Args:
         user: User model instance
         node_number: Integer node number
@@ -205,20 +215,21 @@ def generate_door_sys_gap(user, node_number, minutes_remaining=60, bbs_name='ANe
     """
     del bbs_name  # not part of GAP-style DOOR.SYS's own field set
     last_login = _u(user, 'last_login')
-    last_call = last_login.strftime('%m/%d/%Y') if last_login else '01/01/2000'
+    # MM/DD/YY, as the GAP spec and Synchronet write it.
+    last_call = last_login.strftime('%m/%d/%y') if last_login else '01/01/00'
     security_level = 200 if _u(user, 'is_admin') else 50
     login_count = min(_u(user, 'login_count') or 1, 255)
 
     lines = [
-        '',                              # 1: unused by GAP-style
+        'COM1:',                        # 1: COM port (COM1 = the FOSSIL/serial line)
         '38400',                        # 2: Connect speed
-        '8N1',                          # 3: Framing (8-bit detection string)
+        '8',                            # 3: Data bits (Synchronet writes 8)
         str(node_number),               # 4: Node number
-        '38400',                        # 5: Lock string / baud fallback
-        '',                             # 6: unused
-        '',                             # 7: unused
-        '',                             # 8: unused
-        '',                             # 9: unused
+        '38400',                        # 5: DTE rate
+        'Y',                            # 6: Screen display
+        'Y',                            # 7: Printer toggle
+        'Y',                            # 8: Page bell
+        'N',                            # 9: Caller alarm
         _u(user, 'username') or 'User', # 10: User name
         'Unknown',                      # 11: User location
         '000-000-0000',                 # 12: Home phone
@@ -226,17 +237,17 @@ def generate_door_sys_gap(user, node_number, minutes_remaining=60, bbs_name='ANe
         '',                             # 14: Password (never echo a real one)
         str(security_level),            # 15: Security level
         str(login_count),               # 16: Times called
-        last_call,                      # 17: Last date on
-        '',                             # 18: unused
+        last_call,                      # 17: Last date on (MM/DD/YY)
+        str(minutes_remaining * 60),    # 18: Time remaining, in SECONDS
         str(minutes_remaining),         # 19: Time remaining, in MINUTES
         'GR',                           # 20: Graphics type (GR -> ANSI on, RIP off)
         '24',                           # 21: Screen length
-        '',                             # 22: unused
-        '',                             # 23: unused
-        '',                             # 24: unused (must not contain a comma)
-        last_call,                      # 25: Sub-board last-read date
+        'N',                            # 22: Expert mode
+        '',                             # 23: Registered conferences
+        '0',                            # 24: Conference came from (no comma)
+        last_call,                      # 25: Expiration date (MM/DD/YY)
         str(_u(user, 'id') or 0),       # 26: User record number
-        '',                             # 27: unused
+        'Z',                            # 27: Default protocol (Zmodem)
         '0',                            # 28: Total uploads
         '0',                            # 29: Total downloads
         '0',                            # 30: Daily download total (KB)
