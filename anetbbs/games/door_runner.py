@@ -1171,7 +1171,12 @@ def _build_dos_command(game, node_number, cwd, token_ctx=None,
         f'mount d "{fossil_dir}"\n'
         + mount_e_line +
         "set PATH=D:\\FOSSIL;%PATH%\n"
-        "BNU /P1\n"   # load FOSSIL on COM1 (= our TCP bridge)
+        # Load the FOSSIL on COM1 (= our TCP bridge) with an 8 KB transmit
+        # buffer. With BNU's default, a door that writes a screen faster
+        # than the emulated 38400-baud line drains it loses bytes (BBS
+        # Wordle's DOS build: art and escape codes cut off mid-screen in
+        # every test run; with /T=8192 or /T=4096 every run arrived intact).
+        "BNU /P1 /T=8192\n"
         # Always copy the freshly-generated drop file from E:\ (per-node scratch,
         # written by write_drop_file) into C:\ (game dir) so the door reads
         # current session data.  Without this, a stale C:\DOOR.SYS from a

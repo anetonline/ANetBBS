@@ -94,6 +94,8 @@ class DosDrivePathTests(unittest.TestCase):
                 for t in temp:
                     os.unlink(t)
             self.assertIn('WORDLE.EXE -DE:\\DOOR.SYS\n', conf)
+            # Default BNU buffer dropped bytes of fast screen writes.
+            self.assertIn('BNU /P1 /T=8192\n', conf)
             self.assertNotIn(node, conf.split('[autoexec]')[1].split('mount e')[0])
 
 
