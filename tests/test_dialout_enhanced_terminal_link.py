@@ -74,6 +74,15 @@ class WebTerminalQueryParamTests(unittest.TestCase):
         html = resp.get_data(as_text=True)
         self.assertIn('value="2233"', html)  # default TELNET_PORT
 
+    def test_empty_public_host_falls_back_to_localhost(self):
+        # update.sh adds .env.example's empty BBS_PUBLIC_HOST= to existing
+        # installs; the form must still show localhost, not a blank box.
+        from unittest import mock
+        client = self._logged_in_client()
+        with mock.patch.dict('os.environ', {'BBS_PUBLIC_HOST': ''}):
+            html = client.get('/terminal/').get_data(as_text=True)
+        self.assertIn('value="localhost"', html)
+
     def test_invalid_port_falls_back_to_default_instead_of_erroring(self):
         client = self._logged_in_client()
         resp = client.get('/terminal/?host=example.com&port=notanumber')

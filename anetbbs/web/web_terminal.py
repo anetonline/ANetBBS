@@ -270,7 +270,10 @@ def index():
     process's BBSSession) still applies, so a user who isn't also
     logged into the web UI in that browser hits a login prompt first.
     """
-    default_host = os.environ.get('BBS_PUBLIC_HOST', 'localhost')
+    # `or`, not a get() default: update.sh adds .env.example's empty
+    # BBS_PUBLIC_HOST= to existing installs, and an empty value must
+    # still fall back to localhost.
+    default_host = (os.environ.get('BBS_PUBLIC_HOST') or '').strip() or 'localhost'
     default_port = int(os.environ.get('TELNET_PORT', '2233'))
     req_host = (request.args.get('host') or '').strip()
     if req_host:

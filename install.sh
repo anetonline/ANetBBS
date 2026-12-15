@@ -30,7 +30,6 @@ DEF_BBS_NAME="ANetBBS"
 DEF_BBS_DESC="A Modern BBS System"
 DEF_SERVICE_USER="anetbbs"
 DEF_INSTALL_DIR="/opt/anetbbs"
-DEF_ADMIN_USER="admin"
 DEF_DOMAIN="localhost"
 DEF_WEB_PORT=5000
 DEF_TELNET_PORT=2233
@@ -46,33 +45,11 @@ SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=deploy/privileged_helpers.sh
 . "$SOURCE_DIR/deploy/privileged_helpers.sh"
 as_service() { anetbbs_as_service "$SERVICE_USER" "$@"; }
-# Real gap found in a pre-release audit: this used to be a separately
-# hardcoded BBS_VERSION="1.3.7" here (and in update.sh) that never
-# tracked the actual ANetBBS release at all -- drifted from day one,
-# three different disconnected values existed across install.sh/
-# update.sh/mrc/bridge/config.example.json by the time this was found.
-# Read the real version the same way update.sh already does for its
-# own OLD_VERSION/NEW_VERSION comparison.
-BBS_VERSION="$(cat "$SOURCE_DIR/VERSION" 2>/dev/null || echo unknown)"
-
-# Real bug found live testing a fresh install: that same audit went on
-# to plug BBS_VERSION into the MRC bridge's platform_info field
-# (below), on the assumption that the old "1.3.7" was just a stale,
-# meaningless leftover. It wasn't -- platform_info's version component
-# identifies MRC *client/protocol* compatibility to the upstream hub
-# (mrc.bottomlessabyss.net), a completely separate numbering scheme
-# from ANetBBS's own release version, and the hub actively rejects
-# connections below whatever minimum it currently enforces
-# ("OLDVERSION" packet, handled in mrc/bridge/main.py). ANetBBS is at
-# v1.0.x; the hub's real live minimum observed testing this was 1.2.9
-# -- meaning EVERY fresh install advertising ANetBBS's own version
-# here was guaranteed to be rejected by the hub, regardless of how
-# current the actual ANetBBS release was, since the two numbering
-# schemes have nothing to do with each other. This is independent of
-# BBS_VERSION on purpose -- do not derive it from the VERSION file
-# again. Matches the reference client's own real version
-# (anetmrc_v1.3.9, cross-referenced throughout mrc/bridge/main.py's
-# protocol audit comments), safely above the hub's current floor.
+# MRC client/protocol version sent to the hub in platform_info. This is
+# the hub's numbering (it rejects clients below its minimum with
+# OLDVERSION; 1.2.9 was observed live), not ANetBBS's own release
+# version, so never derive it from the VERSION file. 1.3.9 matches the
+# reference client (anetmrc v1.3.9).
 MRC_CLIENT_COMPAT_VERSION="1.3.9"
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1388,7 +1365,7 @@ info "Upgrading pip..."
 as_service "$VENV_DIR/bin/pip" install --upgrade pip --quiet 2>/dev/null || true
 
 info "Installing ANetBBS Python dependencies (this may take a minute)..."
-cd "$INSTALL_DIR"
+cd "$INSTALL_DIR" || { fail "Cannot cd to $INSTALL_DIR"; exit 1; }
 PIP_LOG=$(mktemp)
 # --prefer-binary: use pre-built wheels when available (avoids source-compile
 # failures on ARM64 / Pi where Rust/C toolchains may be incomplete).
@@ -1782,7 +1759,7 @@ info "Configuring sysop admin account..."
 chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR/data"
 chmod 755 "$INSTALL_DIR/data"
 
-cd "$INSTALL_DIR"
+cd "$INSTALL_DIR" || { fail "Cannot cd to $INSTALL_DIR"; exit 1; }
 # Real gap found in a security/performance audit: ADMIN_USER/ADMIN_PASS/
 # DOMAIN/SECRET_KEY used to be spliced unescaped into single-quoted
 # Python string literals below -- a value containing a single quote
