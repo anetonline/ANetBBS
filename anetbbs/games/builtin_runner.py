@@ -114,6 +114,34 @@ async def _run(fn, username: str, app):
 async def _play(fn, username: str):
     loop = asyncio.get_running_loop()
 
+    if os.name == 'nt':
+        # Windows' event loop can't read an os.pipe() (connect_read_pipe
+        # fails with WinError 6), so the game's first key read failed, its
+        # menu took that as "quit", and the game exited behind its own
+        # menu screen. Have the thread hand the bytes to the reader
+        # directly instead.
+        reader = asyncio.StreamReader()
+
+        def _feed_stdin():
+            try:
+                while True:
+                    chunk = os.read(0, 256)
+                    if not chunk:
+                        break
+                    loop.call_soon_threadsafe(reader.feed_data, chunk)
+            except (OSError, RuntimeError):   # RuntimeError: loop closed
+                pass
+            finally:
+                try:
+                    loop.call_soon_threadsafe(reader.feed_eof)
+                except RuntimeError:
+                    pass
+
+        threading.Thread(target=_feed_stdin, daemon=True,
+                         name='stdin-relay').start()
+        await fn(_StdioSession(reader), username)
+        return
+
     # Pipe-based stdin relay: a background thread blocks on os.read(0)
     # and forwards bytes into pipe_w.  asyncio reads from pipe_r.
     # This keeps O_NONBLOCK off the PTY file description (which is shared
