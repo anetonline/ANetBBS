@@ -16,8 +16,37 @@ There are three ways to run ANetBBS on Windows:
 
 ### Requirements
 
-- 64-bit Windows 10 (version 1809 or newer), Windows 11, or Windows
-  Server 2019 or newer.
+| | Minimum | Recommended |
+| --- | --- | --- |
+| Windows | 64-bit Windows 10 version 1809, or Windows Server 2019 | Windows 10 22H2, Windows 11, or Windows Server 2022/2025 |
+| Processor | Any 64-bit (x64) processor | 2 or more cores |
+| Memory | 2 GB | 4 GB or more |
+| Disk | 500 MB free | 1 GB or more free, plus room for files and message bases |
+
+- **Why 1809.** Python 3.14 and Node.js both need Windows 10 or Server
+  2016. ANetBBS sets the floor a little higher, at Windows 10 1809 /
+  Server 2019, because update checking uses Windows' own OpenSSH
+  `ssh-keygen` (see below), which those versions have. The installer
+  refuses older Windows.
+- **Measured use.** A full install with Python, Node.js, DOSBox-X and
+  SEXYZ takes about 380 MB; Python alone with ANetBBS about 200 MB.
+  With every service running (web, terminal, MRC bridge, BinkP,
+  Finger, Internet Mail and the Control Center), ANetBBS used about
+  650 MB of memory; with only the website and terminal server, about
+  360 MB. Door games and callers add to both.
+- **Windows on ARM.** The installer runs on 64-bit ARM Windows 11
+  through its x64 emulation, but this has not been tested.
+- **OpenSSH Client.** **Services → Check for updates** needs Windows'
+  OpenSSH Client (it checks the release signature with `ssh-keygen`).
+  Windows 10 and 11 normally have it. On Windows Server, or if
+  updating reports that `ssh-keygen` is missing, add it from an
+  administrator PowerShell:
+
+  ```powershell
+  Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0
+  ```
+
+  The BBS itself runs without it.
 - An administrator account to install. Day-to-day use of the Control
   Center doesn't need administrator rights.
 - An internet connection while installing. The installer itself is
@@ -30,6 +59,8 @@ There are three ways to run ANetBBS on Windows:
   checksum of the exact version Setup expects. SEXYZ needs Microsoft's
   Visual C++ runtime (x86); Setup installs it if Windows lacks it.
   Nothing else needs installing first.
+- The Control Center opens in a Microsoft Edge app window, or in your
+  default browser if Edge isn't installed.
 
 ### Expect a Windows warning: this is normal
 
@@ -195,7 +226,7 @@ newer stable release. Before anything runs, the installer must:
 - carry a valid release signature from a key listed in
   `deploy\release-signers`, and not one in
   `deploy\release-revoked-keys` (checked with Windows' own OpenSSH
-  `ssh-keygen`, part of Windows 10 1809 and newer).
+  `ssh-keygen`; see "OpenSSH Client" under Requirements).
 
 Only then does it start the installer. Windows shows its yellow
 administrator prompt (*Publisher: Unknown*, as above); click **Yes**.
