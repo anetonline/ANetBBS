@@ -41,7 +41,9 @@ class BuiltinRunnerStdinTests(unittest.TestCase):
             def read_until(marker):
                 nonlocal out
                 while marker not in out:
-                    chunk = proc.stdout.read1(4096)
+                    # os.read, not read1(): another test may have eventlet-patched
+                    # subprocess, whose pipe objects have no read1().
+                    chunk = os.read(proc.stdout.fileno(), 4096)
                     if not chunk:
                         break
                     out += chunk
