@@ -21,6 +21,7 @@ PRIVACY + ROUTING (MRC-aware):
   — NOT to join_room, leave_room, set_style, ping, pong
 """
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -62,6 +63,14 @@ logger = logging.getLogger("mrc_bridge")
 logger.setLevel(_LOG_LEVEL)
 
 _BRIDGE_DIR = Path(__file__).parent
+
+
+def _bridge_hash() -> str:
+    """SHA256 hex digest of this bridge script, for CAPABILITIES."""
+    try:
+        return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    except OSError:
+        return ""
 _WEB_DIR    = _BRIDGE_DIR.parent / "web"
 
 MRC_MAX_MESSAGE_LEN = 140
@@ -672,7 +681,13 @@ class MRCConnection:
         caps    = self.config.get("capabilities", []) or []
         cap_str = " ".join(caps).strip()
         cmd     = f"CAPABILITIES:{cap_str}" if cap_str else "CAPABILITIES:"
-        pkt     = MRCProtocol.create_control_command(cmd, bbs=self.config["bridge_bbs"])
+        # Spec: CLIENT~bbs~hash~SERVER~msgext~~CAPABILITIES:data~, where
+        # hash is the SHA256 of the multiplexer. uMRC's bridge sends the
+        # hash of its own executable there; this sends the bridge
+        # script's.
+        pkt     = MRCProtocol.create_packet(
+            "CLIENT", self.config["bridge_bbs"], _bridge_hash(), "SERVER",
+            "", "", cmd)
         await self.send_packet(pkt)
 
     async def send_bbsmeta(self):
@@ -1671,6 +1686,12 @@ class BridgeApp:
         # USERIP first, matching the reference client's own order
         # exactly, lets the hub recognize Trust at the moment it
         # actually matters.
+        #
+        # uMRC's client sends IAMHERE before anything else on joining;
+        # without it the hub heard nothing from this handle until the
+        # first keepalive_loop tick, up to a minute later.
+        await self.mrc.send_packet(MRCProtocol.create_iamhere(eff_nick, self.config["bridge_bbs"], room))
+        await self._sleep_delay()
         await self._send_userip(eff_nick, sess.get("remote_ip", ""))
 
         if self.announce_join_part:
@@ -2717,7 +2738,9 @@ class BridgeApp:
             eff_nick,
             self.config["bridge_bbs"],
             self.ctcp_room,
-            ("" if target == "*" else target),
+            # "*" or "#room" means everyone in the CTCP room (uMRC
+            # sends those with an empty toUser too).
+            ("" if target == "*" or target.startswith("#") else target),
             self.ctcp_room,
             body
         )
@@ -2854,8 +2877,9 @@ class BridgeApp:
             await self.mrc.send_packet(MRCProtocol.create_message(eff_nick, self.config["bridge_bbs"], new_room, "NOTME", "", join_msg))
             await self._sleep_delay()
 
+        # _send_join_payloads ends with USERLIST + CHATTERS; uMRC sends
+        # one USERLIST after NEWROOM, so no second one here.
         await self._send_join_payloads(eff_nick, new_room)
-        await self._send_userlist_control(new_room)
 
     # ------------------------------------------------------------------
     # leave_room
@@ -2999,6 +3023,22 @@ class BridgeApp:
             # is forwarded to the hub verbatim, same as any server_cmd
             # _handle_server_cmd doesn't specifically rewrite.
             if up.startswith("IAMHERE"):
+                # "IAMHERE:ACTIVE" / "IAMHERE:AWAY" -- keepalive_loop
+                # sends the hub IAMHERE for this session, so remember
+                # which status the client last reported.
+                status = message.split(":", 1)[1].strip().upper() if ":" in message else ""
+                if status in ("ACTIVE", "AWAY") and sess.get("iamhere_status") != status:
+                    sess["iamhere_status"] = status
+                    await self.db.save_session_async(session_id, sess)
+                return
+            if up.startswith("NICKCHANGED:"):
+                # Client-to-bridge only: the client took the nick the hub
+                # gave it in USERNICK. uMRC's bridge updates its routing
+                # name and never sends this on to the hub.
+                new_nick = message.split(":", 1)[1].strip()
+                if new_nick and MRCProtocol.validate_handle(new_nick):
+                    sess["nick"] = new_nick
+                    await self.db.save_session_async(session_id, sess)
                 return
             if up == "LOGOFF":
                 await self._leave_room_and_cleanup(session_id, sess)
@@ -3193,7 +3233,10 @@ class BridgeApp:
                 eff_nick = self._session_effective_nick(sess)
                 room     = self._session_room(sess)
                 if eff_nick and room:
-                    await self.mrc.send_packet(MRCProtocol.create_iamhere(eff_nick, self.config["bridge_bbs"], room, "ACTIVE"))
+                    # A uMRC client reports AWAY after 10 minutes idle in
+                    # its own IAMHERE; pass that on instead of ACTIVE.
+                    status = sess.get("iamhere_status") or "ACTIVE"
+                    await self.mrc.send_packet(MRCProtocol.create_iamhere(eff_nick, self.config["bridge_bbs"], room, status))
 
     async def _periodic_userlist_refresh(self):
         interval = _safe_loop_interval(self.config, "userlist_refresh_interval_seconds", 30)

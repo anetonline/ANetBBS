@@ -1,29 +1,19 @@
-"""Regression test for MRC wire-format fields, verified directly against
-the OFFICIAL MRC protocol specification (bbswiki.bottomlessabyss.net,
-MRCDoc:MRC_Protocol -- the actual developer documentation, not inferred
-client behavior).
+"""Regression test for MRC wire-format fields.
 
-This corrects two earlier revisions of this test file that had chased a
-live "I still have to /identify every single time" report by copying
-individual reference clients' own implementation shortcuts (uMRC's
-sendCmdPacket hardcodes toRoom empty for every command; Synchronet's JS
-connector empties both fromRoom and toRoom for LOGOFF specifically) --
-neither actually matches the documented spec, which is authoritative
-over any one client's own choices:
+Commands follow uMRC's sendCmdPacket (umrc-client/main.c), which every
+uMRC command goes through:
 
-  - Most "Client session context" commands (MOTD, WHOON, BANNERS, etc.)
-    are documented with a POPULATED toRoom:
-        "user~bbs~room~SERVER~msgext~room~MOTD~"
-  - Only IDENTIFY/REGISTER/UPDATE ("MRC Trust" verbs) are documented
-    with an empty toRoom:
-        "user~bbs~room~SERVER~msgext~~IDENTIFY password~"
-  - LOGOFF is documented with BOTH fromRoom and toRoom populated:
-        "user~bbs~room~SERVER~msgext~room~LOGOFF~"
-    but the bridge sends uMRC's form instead, with toRoom empty (see
-    LogoffFieldsTests and MRCProtocol.create_logoff()).
-  - USERIP is documented with fromRoom empty (unlike the generic
-    command path):
-        "user~bbs~~SERVER~msgext~~USERIP:ipaddress~"
+    createPacket(user, site, room, "SERVER", "", "", cmd)
+
+so toRoom is empty for every command, LOGOFF included. The protocol
+document (bbswiki.bottomlessabyss.net, MRCDoc:MRC_Protocol) shows toRoom
+set to the room for most commands ("user~bbs~room~SERVER~msgext~room~
+MOTD~"); the hub accepts both. An earlier revision of this file pinned
+the document's form. It was changed back to uMRC's form for 1.2, since
+uMRC is the reference client the bridge is meant to match.
+
+USERIP is sent with fromRoom empty, per the document:
+    "user~bbs~~SERVER~msgext~~USERIP:ipaddress~"
 """
 import sys
 import unittest
@@ -35,22 +25,21 @@ from mrc.bridge.mrc_protocol import MRCProtocol
 
 
 class ServerCommandToRoomTests(unittest.TestCase):
-    def test_generic_command_toroom_is_populated(self):
+    def test_generic_command_toroom_is_empty(self):
         for command in ('MOTD', 'WHOON', 'BANNERS', 'CHATTERS', 'ROOMS',
                          'TOPICS', 'CHANNEL', 'USERS', 'LASTSEEN',
                          'AFK', 'BACK', 'TOPIC', 'TRUST INFO'):
             pkt = MRCProtocol.create_server_command('StingRay', 'TestBBS', 'lobby', command)
             parsed = MRCProtocol.parse_packet(pkt)
-            self.assertEqual(parsed['to_room'], 'lobby',
-                             f'{command}: toRoom must be populated with the '
-                             'room name per the documented spec template')
+            self.assertEqual(parsed['to_room'], '',
+                             f'{command}: toRoom must be empty, as uMRC sends it')
 
     def test_identify_register_update_toroom_is_empty(self):
         for command in ('IDENTIFY secret', 'REGISTER secret em@ex.com', 'UPDATE password x'):
             pkt = MRCProtocol.create_server_command('StingRay', 'TestBBS', 'lobby', command)
             parsed = MRCProtocol.parse_packet(pkt)
             self.assertEqual(parsed['to_room'], '',
-                             f'{command}: toRoom must be empty per spec '
+                             f'{command}: toRoom must be empty '
                              '("user~bbs~room~SERVER~msgext~~IDENTIFY password~")')
 
     def test_explicit_to_room_override_still_honored(self):
