@@ -1,8 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Auto-Social-Posting Queue{% endblock %}
 
-{% block head %}
-{{ super() if super }}
+{% block extra_css %}
 <style>
   .sp-banner { background: linear-gradient(135deg,#0b3d24,#146c43); color:#fff; border-radius:.75rem; padding:1.25rem 1.5rem; margin-bottom:1.25rem; box-shadow:0 2px 12px rgba(0,0,0,.25); }
   .sp-card { border-radius:.75rem; box-shadow:0 1px 6px rgba(0,0,0,.08); margin-bottom:1rem; }

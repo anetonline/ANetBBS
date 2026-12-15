@@ -1,8 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Preflight — Ready to go public?{% endblock %}
 
-{% block head %}
-{{ super() if super }}
+{% block extra_css %}
 <style>
   .pf-banner-ok   { background: linear-gradient(135deg,#1e5631,#2d8048); }
   .pf-banner-warn { background: linear-gradient(135deg,#8b6914,#c79324); }

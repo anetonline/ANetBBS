@@ -1,8 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Release Downloads — {{ bbs_name }}{% endblock %}
 
-{% block head %}
-{{ super() if super }}
+{% block extra_css %}
 <style>
   .dl-hero {
     background: linear-gradient(135deg, #1a5089 0%, #0d3460 100%);
@@ -43,9 +42,9 @@
             <p>Releases, updates, and utilities from {{ bbs_name }}. Files are listed newest-first.</p>
         </div>
         {% if current_user.is_authenticated and current_user.is_admin %}
-        <div class="text-light-emphasis small" style="opacity:.85;">
+        <div class="small" style="opacity:.85;">
             <i class="bi bi-folder"></i>
-            <code class="text-light-emphasis">{{ base_dir }}</code>
+            <code style="color: inherit;">{{ base_dir }}</code>
             <div class="small text-light" style="opacity:.7;">
                 Drop files in that directory to make them appear here.
             </div>

@@ -1,14 +1,13 @@
 {% extends "base.html" %}
 {% block title %}Pre-update backups{% endblock %}
 
-{% block head %}
-{{ super() if super }}
+{% block extra_css %}
 <style>
   .bk-banner { background: linear-gradient(135deg,#243b6a,#3a5fb2); color:#fff; border-radius:.75rem; padding:1.25rem 1.5rem; margin-bottom:1.25rem; box-shadow:0 2px 12px rgba(0,0,0,.25); }
   .bk-banner h1 { margin: 0; font-weight: 600; }
   .bk-card { border-radius:.75rem; box-shadow:0 1px 6px rgba(0,0,0,.08); }
   .bk-meta { color:#6c757d; font-size:.85rem; }
-  .bk-files code { background:#f1f3f5; padding: 0 .3rem; border-radius: .2rem; margin-right:.2rem; font-size:.78rem; }
+  .bk-files code { display:inline-block; background:#f1f3f5; color:#212529; padding: 0 .3rem; border-radius: .2rem; margin: .1rem .35rem .1rem 0 !important; font-size:.78rem; }
 </style>
 {% endblock %}
 
@@ -72,7 +71,7 @@
           </td>
           <td>{{ r.size_human }}</td>
           <td class="bk-files">
-            {% for f in r.files %}<code>{{ f }}</code>{% endfor %}
+            {% for f in r.files %}<code>{{ f }}</code>{{ ' ' }}{% endfor %}
           </td>
           <td class="text-end">
             {% if restore_available %}

@@ -1,8 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Security Updates{% endblock %}
 
-{% block head %}
-{{ super() if super }}
+{% block extra_css %}
 <style>
   .sec-banner { background: linear-gradient(135deg,#6b1818,#a02929); color:#fff; border-radius:.75rem; padding:1.25rem 1.5rem; margin-bottom:1.25rem; box-shadow:0 2px 12px rgba(0,0,0,.25); }
   .sec-banner.calm { background: linear-gradient(135deg,#1e5631,#2d8048); }
