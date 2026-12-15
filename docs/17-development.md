@@ -31,8 +31,8 @@ anetbbs/
 ```
 
 (The MRC *chat client* itself isn't a separate package — it lives inside
-`anetbbs/features/` as `mrc_chat.py`/`mrc_chat_ascii.py`/`mrc_chat_petscii.py`/
-`mrc_irc_bridge.py`, plus `anetbbs/web/mrc_web.py` for the web client.)
+`anetbbs/features/` as `mrc_chat.py`/`mrc_chat_ascii.py`/`mrc_chat_petscii.py`,
+plus `anetbbs/web/mrc_web.py` for the web client.)
 
 Everything in `anetbbs/` is one Python package. Blueprints register
 themselves via `create_app()` in `web_app.py` — that's where to wire
@@ -541,12 +541,6 @@ If you want to add a slash-command, capability, or output format:
 - The terminal client lives in `anetbbs/features/mrc_chat.py`
 - The web client is `anetbbs/static/mrc/client.js`
 - The bridge daemon's command surface is `mrc/bridge/main.py`
-
-For an IRC↔MRC mirror, see `anetbbs/features/mrc_irc_bridge.py` — this
-one is CLI/systemd-only, no web admin UI exists for it yet. A sysop
-creates `MrcIrcBridge` rows directly and runs one instance per bridge
-via `python -m anetbbs.features.mrc_irc_bridge --bridge-id N`, wrapped
-by the `anetbbs-mrc-irc-bridge@.service` systemd template.
 
 ---
 

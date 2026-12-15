@@ -654,9 +654,7 @@ class MRCChat(BaseChatSystem):
                 # to the MRC bridge relying on aiohttp's own 4 MiB
                 # default rather than a limit chosen for what this
                 # protocol actually needs -- chat events are plain text,
-                # never anywhere close to that size. Matches the same
-                # explicit cap mrc_irc_bridge.py's own connection to this
-                # same bridge service now uses.
+                # never anywhere close to that size.
                 self._ws = await asyncio.wait_for(
                     self._aiohttp_session.ws_connect(
                         bridge_url, max_msg_size=262144,

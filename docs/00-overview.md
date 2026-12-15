@@ -35,9 +35,8 @@ rlogin, and FTP all live inside ONE process (`anetbbs.service`), along
 with the optional PETSCII 40/80-column listeners (ports 6400/6401) and
 the Enhanced Client listener (port 6402). The web app, the BinkP
 listener, the Finger responder (RFC 1288), the Internet Mail SMTP
-receiver (`anetbbs-mail`, port 25, when `MAIL_ENABLED=true`), the MRC
-bridge, and (if you've opted into it) the MRC↔IRC bridge each run as
-their own separate systemd unit. The diagram leaves out the optional
+receiver (`anetbbs-mail`, port 25, when `MAIL_ENABLED=true`) and the MRC
+bridge each run as their own separate systemd unit. The diagram leaves out the optional
 units. Run `systemctl list-units
 --type=service | grep anet` to see exactly which unit owns what before
 reading a journal — `journalctl -u anetbbs` covers telnet/SSH/rlogin/
@@ -60,7 +59,7 @@ once.
 - **Image galleries** — browser-native image viewer at `/gallery/`
   with admin CRUD for adding collections and managing files.
 - **Chat** — multinode terminal chat between connected sessions,
-  IRC bridge, MRC bridge for inter-BBS chat, in-page shoutbox.
+  MRC bridge for inter-BBS chat, in-page shoutbox.
 - **Real-time sysop control panel** — service start/stop/restart
   from the web, NodeSpy showing what every terminal user is doing.
 - **Themes** — pick from 18 built-in or sysop builds custom.

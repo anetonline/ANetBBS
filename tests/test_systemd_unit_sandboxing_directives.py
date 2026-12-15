@@ -1,8 +1,8 @@
 """Regression test for a security/performance audit finding: all 5
 generated systemd units (install.sh, update.sh) and their deploy/*.service
 reference templates lacked ProtectSystem=/ProtectClock=/ProtectHostname=/
-MemoryDenyWriteExecute=/SystemCallFilter= -- directives the project's own
-newer deploy/anetbbs-mrc-irc-bridge@.service template already demonstrated.
+MemoryDenyWriteExecute=/SystemCallFilter= -- directives a newer unit of the
+project's own already used.
 
 anetbbs.service (terminal/door-games) and anetbbs-web.service (self-upgrade)
 deliberately get a narrower subset than the 3 pure-network-daemon units

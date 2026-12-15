@@ -673,8 +673,8 @@ class MrcTcpUnboundedBufferProtectionTests(_TcpBridgeHarness):
     connection's newline-delimited read loop had no cap on how large
     its buffer could grow while waiting for a line terminator -- the
     same "unbounded buffer / no size cap on a receive loop" bug class
-    already fixed elsewhere in this codebase (BinkP, the MRC-IRC
-    bridge, the web/terminal IRC clients, QWK), just missed here. A
+    already fixed elsewhere in this codebase (BinkP, the web/terminal
+    IRC clients, QWK), just missed here. A
     client that never sends '\\n' could grow memory without bound.
     Fixed with a cap (MRC_TCP_MAX_LINE_BYTES) checked after each
     read -- exceeding it closes the connection instead of growing

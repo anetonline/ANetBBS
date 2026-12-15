@@ -173,20 +173,6 @@ services:
       start_period: 10s
     restart: unless-stopped
 
-  # Optional IRC<->MRC relay bridge, off by default -- enable with
-  # `docker compose --profile irc up -d`. Untested by default; only
-  # relevant if you run a separate ANetIRC/IRC network alongside MRC.
-  # mrc-irc-bridge:
-  #   image: *anetbbs-image
-  #   command: ["/usr/local/bin/entrypoint.sh", "python", "-m",
-  #             "anetbbs.features.mrc_irc_bridge", "--bridge-id", "0"]
-  #   env_file: [.env]
-  #   environment: *anetbbs-db-env
-  #   profiles: ["irc"]
-  #   volumes:
-  #     - anetbbs_data:/app/data
-  #   restart: unless-stopped
-
   control:
     # The ONLY container with the Docker socket (root-equivalent on the
     # host). It answers the web panel over a unix socket on the shared

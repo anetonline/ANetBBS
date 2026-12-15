@@ -518,6 +518,19 @@ for legacy in anetbbs-telnet anetbbs-ssh; do
         ok "Removed legacy $legacy.service (replaced by unified anetbbs.service)"
     fi
 done
+# The MRC<->IRC bridge was removed. Its per-bridge template unit was only
+# ever installed by hand; stop and disable any instances a sysop enabled
+# (they would crash-loop on the missing module) and remove the template.
+if [[ -f /etc/systemd/system/anetbbs-mrc-irc-bridge@.service ]]; then
+    systemctl stop 'anetbbs-mrc-irc-bridge@*' 2>/dev/null || true
+    for wants in /etc/systemd/system/*.wants/anetbbs-mrc-irc-bridge@*.service; do
+        [[ -e "$wants" || -L "$wants" ]] || continue
+        systemctl disable "$(basename "$wants")" 2>/dev/null || true
+        rm -f "$wants"
+    done
+    rm -f /etc/systemd/system/anetbbs-mrc-irc-bridge@.service
+    ok "Removed the retired MRC<->IRC bridge unit"
+fi
 systemctl daemon-reload 2>/dev/null || true
 
 # ─── Step 4: Update application files ─────────────────────────────────────────
@@ -1545,8 +1558,7 @@ RestrictRealtime=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 # Pure network daemon, no subprocess spawning -- safe for the full
-# strict baseline (found missing in a follow-up audit, matching
-# deploy/anetbbs-mrc-irc-bridge@.service's own template). config.json
+# strict baseline (found missing in a follow-up audit). config.json
 # above is only ever read by this process (this script writes it once,
 # outside this unit), so it needs no ReadWritePaths entry of its own.
 ProtectSystem=strict
@@ -1606,8 +1618,7 @@ RestrictRealtime=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 # Pure network daemon, no subprocess spawning -- safe for the full
-# strict baseline (found missing in a follow-up audit, matching
-# deploy/anetbbs-mrc-irc-bridge@.service's own template).
+# strict baseline (found missing in a follow-up audit).
 ProtectSystem=strict
 ReadWritePaths=$INSTALL_DIR/data $INSTALL_DIR/logs
 ProtectClock=yes
@@ -1657,8 +1668,7 @@ RestrictRealtime=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 # Pure network daemon, no subprocess spawning -- safe for the full
-# strict baseline (found missing in a follow-up audit, matching
-# deploy/anetbbs-mrc-irc-bridge@.service's own template).
+# strict baseline (found missing in a follow-up audit).
 ProtectSystem=strict
 ReadWritePaths=$INSTALL_DIR/data $INSTALL_DIR/logs
 ProtectClock=yes

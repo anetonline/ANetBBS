@@ -2303,8 +2303,7 @@ RestrictRealtime=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 # Pure network daemon, no subprocess spawning -- safe for the full
-# strict baseline (found missing in a follow-up audit, matching
-# deploy/anetbbs-mrc-irc-bridge@.service's own template). config.json
+# strict baseline (found missing in a follow-up audit). config.json
 # above is only ever read by this process (this script writes it once,
 # outside this unit), so it needs no ReadWritePaths entry of its own.
 ProtectSystem=strict
@@ -2353,8 +2352,7 @@ RestrictRealtime=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 # Pure network daemon, no subprocess spawning -- safe for the full
-# strict baseline (found missing in a follow-up audit, matching
-# deploy/anetbbs-mrc-irc-bridge@.service's own template).
+# strict baseline (found missing in a follow-up audit).
 ProtectSystem=strict
 ReadWritePaths=$INSTALL_DIR/data $INSTALL_DIR/logs
 ProtectClock=yes
@@ -2457,8 +2455,7 @@ RestrictRealtime=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 # Pure network daemon, no subprocess spawning -- safe for the full
-# strict baseline (found missing in a follow-up audit, matching
-# deploy/anetbbs-mrc-irc-bridge@.service's own template).
+# strict baseline (found missing in a follow-up audit).
 ProtectSystem=strict
 ReadWritePaths=$INSTALL_DIR/data $INSTALL_DIR/logs
 ProtectClock=yes

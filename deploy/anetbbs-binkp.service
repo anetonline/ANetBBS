@@ -31,8 +31,7 @@ RestrictRealtime=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 # Pure network daemon, no subprocess spawning -- safe for the full
-# strict baseline (found missing in a follow-up audit, matching
-# deploy/anetbbs-mrc-irc-bridge@.service's own template).
+# strict baseline (found missing in a follow-up audit).
 ProtectSystem=strict
 ReadWritePaths=/opt/anetbbs/data /opt/anetbbs/logs
 ProtectClock=yes

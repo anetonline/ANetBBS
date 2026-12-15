@@ -149,10 +149,7 @@ Read this whole file before exposing the BBS to the internet.
   found independently in each of those surfaces (a malicious sender
   field could otherwise rewrite another user's screen, hide/spoof
   text, or manipulate their terminal's title/clipboard depending on the
-  client). A CRLF-based real IRC command-injection variant of the same
-  bug class was also closed in the MRC↔IRC bridge specifically (a
-  crafted MRC-side message could otherwise inject a second raw IRC
-  command via an embedded CRLF).
+  client).
 - **Inbound rlogin handshake is now bounded.** The rlogin listener used
   to read the handshake's variable-length fields with no upper bound —
   a connection that never sent the expected terminator could hold a

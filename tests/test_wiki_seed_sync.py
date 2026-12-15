@@ -184,5 +184,41 @@ class WikiSeedSyncTests(unittest.TestCase):
             self.assertEqual(refreshed.body, 'FORCED body A')
 
 
+    def test_retired_page_is_hidden_unless_a_sysop_edited_it(self):
+        """A page whose feature was removed (the MRC<->IRC bridge) is
+        hidden by the startup sync; a sysop-edited copy is left alone."""
+        from anetbbs.models import db, WikiPage, WikiRevision, User
+        from anetbbs.wiki.seed import seed_initial_pages
+
+        retired = [('retiredauto', 'Gone', 'Old body'), ('retiredkept', 'Kept', 'Old body')]
+        with self.app.app_context():
+            self._clear_wiki()
+            with patch('anetbbs.wiki.seed.SEED', retired):
+                seed_initial_pages()
+            sysop = User.query.filter_by(username='wikiretiresysop').first() or User(
+                username='wikiretiresysop', email='wrs@example.com',
+                password_hash='x', is_admin=True, access_level=100)
+            db.session.add(sysop)
+            db.session.commit()
+            kept = WikiPage.query.filter_by(slug='retiredkept').first()
+            db.session.add(WikiRevision(page_id=kept.id, rev_num=2, title='Kept',
+                                        body='mine', edit_summary='sysop edit',
+                                        author_id=sysop.id))
+            db.session.commit()
+
+            with patch('anetbbs.wiki.seed.SEED', []), \
+                    patch('anetbbs.wiki.seed.RETIRED_SLUGS', ('retiredauto', 'retiredkept')):
+                seed_initial_pages(sync_unedited=True)
+
+            self.assertTrue(WikiPage.query.filter_by(slug='retiredauto').first().is_deleted)
+            self.assertFalse(WikiPage.query.filter_by(slug='retiredkept').first().is_deleted)
+
+    def test_irc_bridge_page_is_retired_and_not_seeded(self):
+        from anetbbs.wiki import seed
+        self.assertIn('irc-bridge', seed.RETIRED_SLUGS)
+        self.assertNotIn('irc-bridge', [slug for slug, _t, _b in seed.SEED])
+        self.assertFalse(any('[[IRC Bridge]]' in body for _s, _t, body in seed.SEED))
+
+
 if __name__ == '__main__':
     unittest.main()

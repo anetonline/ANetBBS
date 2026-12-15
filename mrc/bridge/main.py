@@ -88,8 +88,8 @@ MRC_CHAT_PACKET_SPACING = 0.75
 # umrc-client support) had no cap on how large its buffer could grow
 # while waiting for a '\n' -- the exact "unbounded buffer / no size
 # cap on a receive loop waiting for a line terminator" bug class
-# already fixed elsewhere in this codebase (BinkP, the MRC-IRC bridge,
-# the web/terminal IRC clients, QWK, and this same bridge's own
+# already fixed elsewhere in this codebase (BinkP, the web/terminal
+# IRC clients, QWK, and this same bridge's own
 # MRCConnection.receive_loop to the upstream hub), just missed here.
 # A real MRC packet is small (MRC_MAX_MESSAGE_LEN=140 for the message
 # field alone, plus a handful of short additional fields) -- this cap
@@ -101,9 +101,8 @@ MRC_TCP_MAX_LINE_BYTES = 8192
 # Found in a follow-up audit: the public /mrcws WebSocket endpoint built
 # below had no explicit max_msg_size, so it fell back to aiohttp's own
 # 4 MiB default -- 16x every sibling cap already chosen in this exact
-# service (this raw-TCP listener's 8 KiB above; the MRC-IRC bridge's and
-# the terminal MRC client's own outbound legs to this same bridge, both
-# 262144). At the MRC_WS_MAX_CONNECTIONS global cap that's a real
+# service (this raw-TCP listener's 8 KiB above; the terminal MRC
+# client's own outbound leg to this same bridge, 262144). At the MRC_WS_MAX_CONNECTIONS global cap that's a real
 # amplification (up to ~1 GiB of simultaneous in-flight oversized
 # frames) versus the deliberately small caps used everywhere else.
 MRC_WS_MAX_MSG_BYTES = 262144

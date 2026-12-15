@@ -190,8 +190,6 @@ in plumbing. Below is the full feature inventory.
 ## Real-time
 
 - [[Chat]] — multi-user chat with channels
-- [[IRC Bridge]] — relays one local MRC room to one IRC
-  server/channel (sysop sets this up in the database; no admin UI)
 - [[IRC Client]] — each logged-in user can connect to their own IRC
   server, nick, and channels from the web
 - [[MRC]] — the Multi-Relay Chat protocol used by many BBSes
@@ -1235,10 +1233,6 @@ back to the menu.
 - **IRC Client (web)** — a personal, per-user IRC connection at
   `/irc/` — you pick your own server, nick, and channels, same as
   running your own IRC client, but in the browser. See [[IRC Client]].
-- **IRC Bridge** — a sysop-configured relay between one MRC room and
-  one external IRC server/channel, so MRC and IRC users can talk to
-  each other. There's no admin web UI for this; it's a database row
-  plus its own systemd instance. See [[IRC Bridge]].
 
 ## 3. MRC (Multi-Relay Chat)
 
@@ -2975,9 +2969,7 @@ subscription requests. See [[Netmail#AreaFix|AreaFix]].
 [[BinkP Setup]].
 
 **Bridge** — Glue between two protocols. The [[DosBridge]] copies
-bytes between TCP and a terminal writer; the [[IRC Bridge]] relays
-one MRC room to one IRC channel (a separate feature from the
-per-user [[IRC Client]]).
+bytes between TCP and a terminal writer.
 
 **CP437** — The "OEM-US" codepage with line-drawing chars and blocks
 that ANSI art relies on. See [[CP437]].
@@ -3229,79 +3221,12 @@ telnet client. See [[Rlogin]] for what auto-login rlogin actually is.
 """),
 
     # ------------------------------------------------------------------
-    ('irc-bridge', 'IRC Bridge', """
-# IRC Bridge
-
-Relays **one** [[MRC]] room to **one** external IRC server + channel.
-Each bridge is its own row and its own running process — there's no
-web admin page for this, and it's a completely different feature
-from the per-user [[IRC Client]] at `/irc/`.
-
-## Configure
-
-There's no web UI. A sysop creates a row in the `mrc_irc_bridges`
-table directly (a one-off script, `flask shell`, or a small admin
-tool you write yourself). The fields on a bridge row:
-
-| Field | Meaning |
-|-------|---------|
-| `name` | Label for the bridge (your own reference) |
-| `mrc_room` | Which local MRC room to relay |
-| `mrc_handle` | The name the bridge uses on the MRC side (default `ircbridge`) |
-| `mrc_ws_url` | WebSocket URL of the local MRC bridge service |
-| `irc_server` / `irc_port` | Target IRC server |
-| `irc_use_ssl` | TLS toggle |
-| `irc_nick` | Nick the bridge uses on IRC (default `ANETBridge`) |
-| `irc_channel` / `irc_channel_key` | Target channel + key if it's locked |
-| `sasl_user` / `sasl_pass` | SASL PLAIN credentials, if the network needs them |
-| `is_active` | Whether the bridge should be running |
-
-## Running it
-
-Each bridge row runs as its own instance of the systemd template unit:
-
-```
-systemctl enable --now anetbbs-mrc-irc-bridge@<id>.service
-```
-
-where `<id>` is the bridge row's primary key. `%i` in the unit
-expands to that ID, so `anetbbs.features.mrc_irc_bridge --bridge-id
-<id>` knows which row's config to load. One bridge = one systemd
-instance = one MRC room ↔ one IRC channel.
-
-## How it works
-
-1. The process opens a WebSocket to the local MRC bridge service and
-   a plain TCP (or TLS) socket to the configured IRC server, joining
-   the one configured channel.
-2. Messages posted in the MRC room are relayed to IRC prefixed
-   `[mrc:<user>]`.
-3. Messages said in the IRC channel are relayed into the MRC room
-   prefixed `[irc:<nick>]`.
-
-## Limits
-
-- One MRC room, one IRC channel, per bridge row — for more mappings,
-  run more bridge instances (more rows, more `@<id>` units).
-- The bridge appears as a single bot on both sides; it doesn't proxy
-  per-user identity beyond the message-text prefix.
-
-## See also
-
-- [[Chat]]
-- [[MRC]]
-- [[IRC Client]] — the unrelated personal/per-user IRC feature
-"""),
-
-    # ------------------------------------------------------------------
     ('irc-client', 'IRC Client', """
 # IRC Client
 
 A personal IRC client built into the web UI — `/irc/`. Every
 logged-in user can connect to whatever IRC server, nick, and
 channels *they* want, independent of anything the sysop has set up.
-This is a different feature from the sysop-run [[IRC Bridge]]; the
-two aren't connected to each other.
 
 ## Using it
 
@@ -3324,7 +3249,7 @@ you'd expect from any IRC client.
 Click **Save** and your server/port/SSL/nick/channel choices persist
 to your account (`IrcServerConfig`), so the page reconnects with the
 same setup next time you open it. Nothing here is shared with other
-users or with the sysop's [[IRC Bridge]] configuration.
+users.
 
 ## Scrollback
 
@@ -3335,7 +3260,6 @@ stretch of conversation.
 ## See also
 
 - [[Chat]]
-- [[IRC Bridge]] — the separate, sysop-configured MRC↔IRC relay
 - [[MRC]]
 """),
 
@@ -4046,6 +3970,11 @@ def _page_never_manually_edited(page):
            .first() is None)
 
 
+# Pages for features that were removed. The startup sync hides each one
+# unless a sysop has edited it (then it is theirs to keep or delete).
+RETIRED_SLUGS = ('irc-bridge',)   # the MRC<->IRC bridge
+
+
 def seed_initial_pages(force=False, sync_unedited=False):
     """Insert the initial wiki content if it isn't there yet.
 
@@ -4127,6 +4056,13 @@ def seed_initial_pages(force=False, sync_unedited=False):
                            author_id=None, author_ip=None)
         db.session.add(rev)
         added += 1
+    if sync_unedited:
+        for slug in RETIRED_SLUGS:
+            gone = WikiPage.query.filter_by(slug=slug, is_deleted=False).first()
+            if gone is not None and _page_never_manually_edited(gone):
+                gone.is_deleted = True
+                gone.updated_at = datetime.utcnow()
+                added += 1
     if added:
         db.session.commit()
     return added

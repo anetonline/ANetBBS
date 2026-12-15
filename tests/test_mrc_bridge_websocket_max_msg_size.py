@@ -4,10 +4,9 @@ audit: handle_websocket()'s `web.WebSocketResponse(heartbeat=30)` (the
 go through this path) was built with no explicit `max_msg_size`, so it
 fell back to aiohttp's own 4 MiB default. Every sibling ingestion
 point in this exact service already caps much lower: this same file's
-raw-TCP listener caps lines at MRC_TCP_MAX_LINE_BYTES (8192), and both
-the MRC-IRC bridge's outbound leg to this bridge and the terminal MRC
-client's own connection already pass max_msg_size=262144 when
-connecting to it. Only the server side of this one WebSocketResponse
+raw-TCP listener caps lines at MRC_TCP_MAX_LINE_BYTES (8192), and the
+terminal MRC client's own connection already passes max_msg_size=262144
+when connecting to it. Only the server side of this one WebSocketResponse
 was missed -- fixed by passing the same 262144-byte cap
 (MRC_WS_MAX_MSG_BYTES) explicitly.
 

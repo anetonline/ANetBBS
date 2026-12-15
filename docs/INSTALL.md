@@ -375,13 +375,6 @@ If you're putting nginx in front (§7), the shipped
 bridge — no extra nginx config needed as long as you used that
 template.
 
-**Optional: bridge one of your echomail networks into IRC too**
-(`anetbbs-mrc-irc-bridge@.service`, a per-network templated unit — the
-`%i` instance name is whatever identifier you choose). This is a
-separate add-on on top of the MRC bridge above, not required for MRC
-chat itself — see `anetbbs/features/mrc_irc_bridge.py` for its own
-config requirements before enabling it.
-
 ## 11. PETSCII (Commodore 64/128) terminal support (optional)
 
 Dedicated telnet listener(s) for real C64/128 hardware and PETSCII

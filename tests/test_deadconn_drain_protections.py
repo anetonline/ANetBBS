@@ -1,7 +1,6 @@
 """Regression tests for the Shape-2 unprotected-drain() audit findings
 fixed in this round: ansi_ui.write_menu_art(), wall.py's Graffiti Wall
-(7 call sites), anetirc2._IRC._tx(), and mrc_irc_bridge's upstream
-_send(). See the deadconn-freeze-audit skill -- each of these wrote
+(7 call sites) and anetirc2._IRC._tx(). See the deadconn-freeze-audit skill -- each of these wrote
 raw bytes then called .drain() directly, unprotected, the same hang
 shape already fixed elsewhere in session.py.
 """
@@ -105,18 +104,3 @@ def test_anetirc_tx_drain_is_protected(monkeypatch):
     irc.reader = None
 
     run(irc._tx('PING :x'), timeout=3)
-
-
-def test_mrc_bridge_send_drain_is_protected(monkeypatch):
-    """The MRC<->IRC bridge's upstream _send() must give up on a hung
-    drain() -- this is a shared multiplexer connection, so a true hang
-    here would silently stall every bridged user, not just one."""
-    import anetbbs.features.mrc_irc_bridge as mrc_irc_bridge
-
-    monkeypatch.setattr(mrc_irc_bridge, '_DRAIN_TIMEOUT', 0.2)
-    leg = mrc_irc_bridge._IrcLeg.__new__(mrc_irc_bridge._IrcLeg)
-    leg.writer = FakeWriter(drain_coro=_hung_drain)
-    leg.connected = True
-
-    run(leg._send('PRIVMSG #x :hi'), timeout=3)
-    assert leg.connected is False
