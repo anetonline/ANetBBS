@@ -3,8 +3,10 @@
 Optional ClamAV virus scan for uploads.
 
 Set CLAMSCAN_PATH (default 'clamscan' on PATH) to enable. On Windows,
-when CLAMSCAN_PATH is not set, Microsoft Defender's command-line scanner
-(MpCmdRun.exe, part of Windows) is used instead. If the binary
+when CLAMSCAN_PATH is not set, the ClamAV Setup installed (<install>/clamav,
+signatures in data/clamav/db, kept current by anetbbs/winsvc/freshclam.py)
+is used once its signatures have downloaded; otherwise Microsoft Defender's
+command-line scanner (MpCmdRun.exe, part of Windows). If the binary
 is missing or the scan fails for transient reasons, files pass through
 (better to allow than to silently swallow uploads on a misconfig).
 
@@ -40,6 +42,20 @@ def _defender_path():
     fallback = os.path.join(os.environ.get('ProgramFiles', r'C:\Program Files'),
                             'Windows Defender', 'MpCmdRun.exe')
     return fallback if os.path.isfile(fallback) else None
+
+
+def _bundled_clamav(root=None):
+    """(clamscan.exe, signature folder) of the ClamAV Windows Setup installed,
+    once freshclam has downloaded its main signatures; else None."""
+    # os.path, not pathlib: tests fake Windows by setting os.name.
+    root = str(root) if root else os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))))
+    exe = os.path.join(root, 'clamav', 'clamscan.exe')
+    db = os.path.join(root, 'data', 'clamav', 'db')
+    if os.path.isfile(exe) and any(os.path.isfile(os.path.join(db, f'main.{ext}'))
+                                   for ext in ('cvd', 'cld')):
+        return exe, db
+    return None
 
 
 def _scan_defender(scanner, filepath, timeout):
@@ -94,15 +110,21 @@ def scan_path(filepath, timeout=None):
     if not os.path.isfile(filepath):
         return ScanResult(False, '', 'file not found', True)
     scanner = os.environ.get('CLAMSCAN_PATH')
+    extra = []
     if not scanner and os.name == 'nt':
-        defender = _defender_path()
-        if defender:
-            return _scan_defender(defender, filepath, timeout)
+        bundled = _bundled_clamav()
+        if bundled:
+            scanner, db = bundled
+            extra = [f'--database={db}']
+        else:
+            defender = _defender_path()
+            if defender:
+                return _scan_defender(defender, filepath, timeout)
     scanner = scanner or 'clamscan'
 
     try:
         proc = subprocess.run(
-            [scanner, '--no-summary', '--infected', '--stdout', filepath],
+            [scanner, '--no-summary', '--infected', '--stdout'] + extra + [filepath],
             capture_output=True, text=True, timeout=timeout, check=False)
     except FileNotFoundError:
         # ClamAV not installed — skip silently. Sysop can enable later.
@@ -129,5 +151,13 @@ def scan_path(filepath, timeout=None):
                     sig = parts[1].strip().rsplit(' FOUND', 1)[0].strip()
                 break
         return ScanResult(True, sig, f'infected: {sig}', True)
+    if extra and os.name == 'nt':
+        # The bundled ClamAV couldn't scan it. Defender blocks every program
+        # from opening a file it holds infected (Windows error 225), so
+        # clamscan fails on exactly the uploads that matter: let Defender,
+        # which can scan them, decide.
+        defender = _defender_path()
+        if defender:
+            return _scan_defender(defender, filepath, timeout)
     return ScanResult(False, '',
                       f'clamscan returned {proc.returncode}', True)

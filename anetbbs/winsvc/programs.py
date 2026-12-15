@@ -24,6 +24,8 @@ PROGRAMS = {
     'finger': ('Finger (RFC 1288)', ['-m', 'anetbbs.core.finger_server'], False),
     'binkp': ('BinkP echomail mailer', ['-m', 'anetbbs.echomail.binkp_server'], False),
     'mail': ('Internet mail (SMTP receiver)', ['-m', 'anetbbs.mail.smtp_server'], False),
+    # Switched on by Setup when it installs ClamAV (setup --enable clamav).
+    'clamav': ('ClamAV virus signature updates', ['-m', 'anetbbs.winsvc.freshclam'], False),
 }
 
 # Which program each Linux systemd unit corresponds to.

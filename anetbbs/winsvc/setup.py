@@ -463,7 +463,7 @@ def install_launchers(install_dir, log=print):
     return True
 
 
-def setup(install_dir=None, answers_path=None, service=True, log=print):
+def setup(install_dir=None, answers_path=None, service=True, log=print, enable=()):
     install_dir = str(install_dir or P.INSTALL_DIR)
     a = load_answers(answers_path)
     make_dirs(install_dir)
@@ -475,6 +475,11 @@ def setup(install_dir=None, answers_path=None, service=True, log=print):
         log('Wrote the MRC bridge settings (mrc\\bridge\\config.json)')
     if not P.settings_path(install_dir).exists():
         P.save_enabled(a['programs'], install_dir)
+    # A tool Setup installed this time (the ClamAV box): run its program.
+    wanted = [n for n in enable if n in P.PROGRAMS]
+    if wanted:
+        P.save_enabled(sorted(set(P.load_enabled(install_dir)) | set(wanted)), install_dir)
+        log('Switched on: ' + ', '.join(wanted))
     if os.name == 'nt':
         install_launchers(install_dir, log)
     result = create_sysop(install_dir, a['sysop_user'], a['sysop_password'], a['domain'])

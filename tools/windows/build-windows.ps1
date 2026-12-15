@@ -5,11 +5,16 @@
 #
 # The installer ships exactly the files of the Linux release tarball (built by
 # build-release.sh from one clean commit) and nothing else: no Python, no
-# libraries. At install time setup runs deploy\windows\get-runtime.ps1, which
-# downloads the newest Python, the requirements, Node.js and DOSBox-X.
+# libraries. This script picks the newest Python 3.14, Node.js LTS, DOSBox-X
+# and ClamAV (plus SEXYZ 3.5 and Microsoft's Visual C++ runtime), downloads
+# each, checks it against its publisher's hash or signature, and writes their
+# URLs, versions and SHA-256 into runtime-pins.iss. The installer downloads
+# exactly those files at install time and refuses any that differ; Setup
+# itself does the downloading, then runs anetbbs\winsvc\runtime_install.py
+# (Python's libraries come from PyPI through pip, as on Linux).
 #
-# -CheckRuntime runs that same download into a scratch copy of the stage and
-# checks that ANetBBS imports, as CI does.
+# -CheckRuntime installs those same downloads into a scratch copy of the
+# stage with runtime_install.py and checks that ANetBBS imports, as CI does.
 #
 # Optional Authenticode signing: set ANETBBS_SIGN_PFX (path to a .pfx code-
 # signing certificate) and ANETBBS_SIGN_PASSWORD, or ANETBBS_SIGN_THUMBPRINT
@@ -62,14 +67,30 @@ if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
 $version = (Get-Content (Join-Path $stage 'VERSION') -Raw).Trim().TrimStart('v')
 Step "Version $version"
 
-# 2. Optional: download the runtime into a scratch copy and check it loads.
+# 2. Pick and check the runtime downloads; pin them for the installer.
+. (Join-Path $PSScriptRoot 'runtime-pins.ps1')
+$downloads = Join-Path $OutDir 'downloads'
+$pins = Get-RuntimePins -Downloads $downloads
+$pinsFile = Join-Path $work 'runtime-pins.iss'
+Write-RuntimePins $pins $pinsFile
+foreach ($k in 'Python', 'Node', 'DosBox', 'Sexyz', 'ClamAV', 'VcRedist') { Step ("{0,-9} {1}  {2}" -f $k, $pins[$k].Version, $pins[$k].Sha256) }
+
+# 3. Optional: install those downloads into a scratch copy and check it loads.
 if ($CheckRuntime) {
     $check = Join-Path $work 'runtime-check'
-    Step 'Checking the runtime download (get-runtime.ps1)'
+    Step 'Checking the runtime install (runtime_install.py)'
     robocopy $stage $check /E /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $check 'deploy\windows\get-runtime.ps1') -InstallDir $check -Requirements (Join-Path $check 'requirements.txt') -Node -DosBox -Sexyz
-    if ($LASTEXITCODE -ne 0) { throw "get-runtime.ps1 failed ($LASTEXITCODE)" }
+    # What Setup does: unpack Python's package, run the helper on it.
+    $unpack = Join-Path $check 'python.unpack'
+    Expand-Archive $pins.Python.File $unpack -Force
+    Move-Item (Join-Path $unpack 'tools') (Join-Path $check 'python')
+    Remove-Item -Recurse -Force $unpack
+    $helper = Join-Path $check 'anetbbs\winsvc\runtime_install.py'
+    & (Join-Path $check 'python\python.exe') -I $helper python --install-dir $check --requirements (Join-Path $check 'requirements.txt')
+    if ($LASTEXITCODE) { throw "runtime_install.py python failed ($LASTEXITCODE)" }
+    & (Join-Path $check 'python\python.exe') -I $helper tools --install-dir $check --node $pins.Node.File --dosbox $pins.DosBox.File --sexyz $pins.Sexyz.File --vcredist $pins.VcRedist.File --clamav $pins.ClamAV.File
+    if ($LASTEXITCODE) { throw "runtime_install.py tools failed ($LASTEXITCODE)" }
     & (Join-Path $check 'python\python.exe') -c "import anetbbs.winsvc.tray, anetbbs.winsvc.scm, anetbbs.web_app, mrc; print('imports ok')"
     if ($LASTEXITCODE) { throw 'import check failed' }
     & (Join-Path $check 'node\node.exe') --version
@@ -78,9 +99,11 @@ if ($CheckRuntime) {
     # 'v' prints the version and exits; it fails if the VC++ runtime is missing.
     & (Join-Path $check 'sexyz\sexyz.exe') v
     if ($LASTEXITCODE) { throw 'sexyz check failed' }
+    & (Join-Path $check 'clamav\clamscan.exe') --version
+    if ($LASTEXITCODE) { throw 'clamscan check failed' }
 }
 
-# 3. Signing (optional).
+# 4. Signing (optional).
 function Sign-File($path) {
     $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1
     if (-not $signtool) { throw 'signtool.exe not found (install the Windows SDK)' }
@@ -94,11 +117,11 @@ $signing = [bool]($env:ANETBBS_SIGN_THUMBPRINT -or $env:ANETBBS_SIGN_PFX)
 
 if ($NoInstaller) { Step "Stage ready: $stage"; return }
 
-# 4. The installer.
+# 5. The installer.
 $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { throw 'Inno Setup 6 (ISCC.exe) not found: https://jrsoftware.org/isdl.php' }
 Step 'Building the installer'
-& $iscc /Qp "/DAppVersion=$version" "/DStageDir=$stage" "/DOutDir=$OutDir" (Join-Path $PSScriptRoot 'installer.iss')
+& $iscc /Qp "/DAppVersion=$version" "/DStageDir=$stage" "/DOutDir=$OutDir" "/DPinsFile=$pinsFile" (Join-Path $PSScriptRoot 'installer.iss')
 if ($LASTEXITCODE) { throw 'ISCC failed' }
 $setup = Join-Path $OutDir "ANetBBS-v$version-win64-setup.exe"
 if ($signing) { Step 'Signing'; Sign-File $setup } else { Write-Warning 'Not signed: set ANETBBS_SIGN_PFX or ANETBBS_SIGN_THUMBPRINT to sign.' }

@@ -8,7 +8,9 @@
   restart [PROGRAM|all]   restart one program, or all of them
   enable | disable PROGRAM  turn a program on or off for good
   logs PROGRAM [LINES]    show the end of a program's log
-  setup [--answers FILE] [--no-service]   first-time setup (the installer runs this)
+  setup [--answers FILE] [--no-service] [--enable PROGRAM]...
+                          first-time setup (the installer runs this; --enable
+                          switches on a program whose tool Setup just installed)
   remove                  remove the service and firewall rules (the uninstaller runs this)
   firewall [lan|internet] open the BBS's ports to the local network or to everyone
                           (no argument: update the rules, keeping the current choice)
@@ -63,7 +65,8 @@ def main(argv=None):
     if cmd == 'setup':
         from .setup import setup
         answers = rest[rest.index('--answers') + 1] if '--answers' in rest else None
-        return setup(answers_path=answers, service='--no-service' not in rest)
+        enable = [rest[i + 1] for i, v in enumerate(rest[:-1]) if v == '--enable']
+        return setup(answers_path=answers, service='--no-service' not in rest, enable=enable)
 
     if cmd in ('restart', 'enable', 'disable', 'logs'):
         from .client import call, SupervisorUnavailable

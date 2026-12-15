@@ -50,17 +50,25 @@ There are three ways to run ANetBBS on Windows:
 - An administrator account to install. Day-to-day use of the Control
   Center doesn't need administrator rights.
 - An internet connection while installing. The installer itself is
-  small (about 8 MB): Setup downloads the newest Python 3.14 and the
-  libraries ANetBBS uses, and, if you tick them, Node.js (for the
-  Synchronet JavaScript games: LORD, TW2, BotWars), DOSBox-X (for DOS
-  doors) and Synchronet's SEXYZ (ZMODEM, YMODEM and XMODEM transfers
-  for terminal callers). Each download is checked against its
-  publisher's checksum; SEXYZ, whose publisher lists none, against the
-  checksum of the exact version Setup expects. SEXYZ needs Microsoft's
-  Visual C++ runtime (x86); Setup installs it if Windows lacks it.
-  Nothing else needs installing first.
-- The Control Center opens in a Microsoft Edge app window, or in your
-  default browser if Edge isn't installed.
+  small (about 8 MB): Setup downloads Python 3.14 and the libraries
+  ANetBBS uses, and, if you tick them, Node.js (for the Synchronet
+  JavaScript games: LORD, TW2, BotWars), DOSBox-X (for DOS doors),
+  Synchronet's SEXYZ (ZMODEM, YMODEM and XMODEM transfers for terminal
+  callers) and ClamAV (virus scanning of uploads). Each installer
+  release downloads exact versions, chosen and checked against their
+  publishers when it was built, and refuses any file whose SHA-256
+  differs; the Python libraries come from PyPI, as on Linux. SEXYZ
+  needs Microsoft's Visual C++ runtime (x86); Setup installs it if
+  Windows lacks it. Nothing else needs installing first.
+- **ClamAV** (optional) adds about 180 MB (the program, plus its
+  virus signatures in `data\clamav`). Each upload scan loads every
+  signature, which takes about 20 seconds and up to 1 GB of memory, so
+  leave it unticked on a small machine; Microsoft Defender scans
+  uploads either way, and also catches what ClamAV can't open.
+- The Control Center opens in your default web browser: as its own
+  app window when that browser is Chrome, Edge, Brave, Vivaldi or
+  Chromium, otherwise (Firefox, for example) as an ordinary browser
+  window.
 
 ### Expect a Windows warning: this is normal
 
@@ -103,12 +111,13 @@ doesn't, delete the download and don't run it.
    - who may reach the BBS: **your local network only** (the default),
      or **the whole internet**;
    - whether to download Node.js, DOSBox-X and SEXYZ (all ticked by
-     default).
+     default) and ClamAV (unticked).
 3. Setup downloads Python and the extras (a few minutes), installs to
    `C:\ANetBBS`, creates the database, the sysop account and the
    Windows Firewall rules, then starts the **ANetBBS** service. If a
    download fails, Setup stops before changing anything; if only
-   Node.js, DOSBox-X or SEXYZ fails, the BBS is installed without it.
+   Node.js, DOSBox-X, SEXYZ or ClamAV fails, the BBS is installed
+   without it.
 
 Everything lives in the install folder, as with Synchronet's
 `C:\sbbs`:
@@ -120,7 +129,7 @@ Everything lives in the install folder, as with Synchronet's
 | `logs\` | One log per service, plus `service.log` for the service itself |
 | `data\backups\` | The backups Setup takes before each upgrade |
 | `python\` | The Python Setup downloaded. Don't change it |
-| `node\`, `dosbox-x\`, `sexyz\` | Node.js, DOSBox-X and SEXYZ, if Setup downloaded them |
+| `node\`, `dosbox-x\`, `sexyz\`, `clamav\` | Node.js, DOSBox-X, SEXYZ and ClamAV, if Setup downloaded them |
 
 Setup locks `.env`, `data\` and `logs\` so only administrators and the
 service can read them; the sysop who installed is allowed to read the
@@ -296,14 +305,19 @@ Almost everything works the same; these parts work differently:
 - **The configuration tool** (`anetbbs-cfg`) runs on the server
   itself: open a command prompt there and run it, or use the web
   admin. It isn't offered from the BBS's sysop menu over SSH.
-- **Virus scanning of uploads** uses Microsoft Defender, part of
-  Windows, unless you set `CLAMSCAN_PATH` to a ClamAV `clamscan`.
-  Infected uploads are refused, and web admin → **Bulk Virus Scan**
-  works as on Linux. There is nothing to install, so Setup doesn't ask
-  about ClamAV. If another antivirus product has replaced Defender,
-  Defender's scanner doesn't run and uploads are not scanned (the log
-  says so); install ClamAV for Windows and set `CLAMSCAN_PATH` to its
-  `clamscan.exe` in `.env` instead.
+- **Virus scanning of uploads** uses ClamAV if you ticked it in
+  Setup, otherwise Microsoft Defender, which is part of Windows.
+  With ClamAV, the service's **clamav** program downloads its virus
+  signatures into `data\clamav\db` when it starts and checks for new
+  ones every two hours (the job `clamav-freshclam` does on Linux);
+  until the first download finishes, Defender scans uploads. Defender
+  blocks every program from opening a file it holds infected, so for
+  such a file ANetBBS takes Defender's verdict instead. Infected
+  uploads are refused, and web admin → **Bulk Virus Scan** works as on
+  Linux. If another antivirus product has replaced Defender and you
+  didn't tick ClamAV, uploads are not scanned: run Setup again and
+  tick it. `CLAMSCAN_PATH` in `.env` overrides both with another
+  `clamscan.exe`.
 - **Web admin → Console:** `uptime` shows the time since Windows
   started, and `tail <service>` shows a service's log (for example
   `tail binkp`).
@@ -320,7 +334,7 @@ Almost everything works the same; these parts work differently:
 
 **Settings → Apps → ANetBBS → Uninstall** stops and removes the service
 and its firewall rules and deletes the program files, Python, Node.js,
-DOSBox-X and SEXYZ. It **keeps** `.env`, `data\`, `logs\` and any other
+DOSBox-X, SEXYZ and ClamAV. It **keeps** `.env`, `data\`, `logs\` and any other
 settings or game data the BBS wrote in `C:\ANetBBS` (such as
 `mrc\bridge\config.json` and door games' saved players), so
 reinstalling picks up where you left off; delete the folder yourself
@@ -335,10 +349,15 @@ powershell -ExecutionPolicy Bypass -File tools\windows\build-windows.ps1 -Tarbal
 ```
 
 This writes `build\windows\ANetBBS-vX.Y.Z-win64-setup.exe` and its
-`.sha256`. The installer holds only the release's own files; Python,
-the libraries, Node.js, DOSBox-X and SEXYZ are downloaded when it runs.
-`-CheckRuntime` also runs those downloads into a scratch folder and
-checks that ANetBBS imports, as the Windows CI does. Build releases
+`.sha256`. The installer holds only the release's own files. The build
+picks the newest Python 3.14, Node.js LTS, DOSBox-X and ClamAV (plus
+SEXYZ 3.5 and Microsoft's Visual C++ runtime), checks each against its
+publisher's hash or signature (`tools\windows\runtime-pins.ps1`), and
+builds their URLs and SHA-256 into the installer, which downloads
+exactly those files when it runs; the downloads are kept in
+`build\windows\downloads`. `-CheckRuntime` also installs them into a
+scratch folder and checks that ANetBBS imports, as the Windows CI
+does. Build releases
 from the release tarball: `-SourceDir` copies whatever else is in the
 folder. Two kinds of
 signing are separate and both optional:

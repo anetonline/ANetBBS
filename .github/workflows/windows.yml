@@ -52,6 +52,7 @@ jobs:
           tests/test_winsvc_updater.py
           tests/test_control_listener_flags.py
           tests/test_winsvc_backup.py
+          tests/test_winsvc_runtime_install.py
           tests/test_sqlite_db_backup.py
           tests/test_backups_admin_root.py
           tests/test_dropfile_bbsdev_drp.py
@@ -70,10 +71,10 @@ jobs:
           $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ }
           if (-not $iscc) { choco install innosetup --no-progress -y }
 
-      # -CheckRuntime also runs the install-time download (newest Python,
-      # the requirements, Node.js, DOSBox-X) into a scratch copy and checks
-      # that ANetBBS loads on it, so a new upstream release that breaks the
-      # Windows install shows up here.
+      # The build picks and checks the newest Python, Node.js, DOSBox-X and
+      # ClamAV and pins them; -CheckRuntime installs those into a scratch
+      # copy with runtime_install.py and checks that ANetBBS loads on it, so
+      # a new upstream release that breaks the Windows install shows up here.
       - name: Build the installer and check the runtime download
         shell: pwsh
         run: ./tools/windows/build-windows.ps1 -SourceDir . -OutDir build/windows -CheckRuntime

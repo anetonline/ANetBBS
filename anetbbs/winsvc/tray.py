@@ -6,7 +6,8 @@
 Runs as the signed-in sysop, without administrator rights. It controls
 the service through the rights setup.py granted the installing account
 (start/stop on the service, read access to the control token), and
-shows the Control Center (anetbbs/winsvc/cc/) in an Edge app window,
+shows the Control Center (anetbbs/winsvc/cc/) in the sysop's default
+browser (an app window when that browser can make one; open_app_window),
 served from 127.0.0.1 by this process. Being served from here rather
 than by the BBS's own web server is what lets the window open, and
 start the BBS, while the BBS is stopped.
@@ -361,14 +362,48 @@ class ControlServer:
         return f'http://127.0.0.1:{self.port}/open?k={self.token}'
 
 
-def open_app_window(url):
-    """Show `url` in a frameless Edge app window with its own profile."""
-    candidates = [os.path.join(os.environ.get(v, ''), 'Microsoft', 'Edge', 'Application', 'msedge.exe')
-                  for v in ('ProgramFiles(x86)', 'ProgramFiles', 'LOCALAPPDATA')]
-    edge = next((c for c in candidates if os.path.isfile(c)), None)
-    if edge:
-        APPDATA.mkdir(parents=True, exist_ok=True)
-        subprocess.Popen([edge, f'--app={url}', f'--user-data-dir={APPDATA / "window"}',
+# Browsers that open a frameless app window with --app (Chromium-based).
+APP_WINDOW_BROWSERS = {'chrome.exe', 'msedge.exe', 'brave.exe', 'vivaldi.exe', 'chromium.exe'}
+
+
+def _command_exe(command):
+    """The program path at the start of a registry shell command line."""
+    command = (command or '').strip()
+    if command.startswith('"'):
+        return command[1:].split('"', 1)[0]
+    return command.split(' ', 1)[0]
+
+
+def default_browser():
+    """Path of the sysop's default web browser, or None if Windows doesn't say."""
+    if sys.platform != 'win32':
+        return None
+    import winreg
+    for scheme in ('https', 'http'):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r'Software\Microsoft\Windows\Shell\Associations\UrlAssociations'
+                                rf'\{scheme}\UserChoice') as k:
+                prog_id = winreg.QueryValueEx(k, 'ProgId')[0]
+            with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, rf'{prog_id}\shell\open\command') as k:
+                exe = _command_exe(winreg.QueryValueEx(k, '')[0])
+        except OSError:
+            continue
+        if exe and os.path.isfile(exe):
+            return exe
+    return None
+
+
+def open_app_window(url, browser=None):
+    """Show `url` in the sysop's default browser: as a frameless app window
+    with its own profile when that browser supports one (Chrome, Edge,
+    Brave, Vivaldi), else as an ordinary window of that browser (Firefox)."""
+    browser = browser if browser is not None else default_browser()
+    name = (browser or '').replace('\\', '/').rsplit('/', 1)[-1].lower()
+    if name in APP_WINDOW_BROWSERS:
+        profile = APPDATA / ('window' if name == 'msedge.exe' else 'window-' + name[:-4])
+        profile.mkdir(parents=True, exist_ok=True)
+        subprocess.Popen([browser, f'--app={url}', f'--user-data-dir={profile}',
                           '--window-size=1440,920', '--no-first-run', '--no-default-browser-check'],
                          creationflags=_NO_WINDOW)
     else:

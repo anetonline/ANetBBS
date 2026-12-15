@@ -39,7 +39,9 @@ This page covers the full-featured `install.sh` path on Linux with
   `data\`
 - An administrator account and an internet connection while
   installing; Setup downloads Python 3.14 and, if ticked, Node.js,
-  DOSBox-X and SEXYZ
+  DOSBox-X, SEXYZ and ClamAV (ClamAV needs about 180 MB more disk and
+  up to 1 GB of memory while it scans an upload; without it Microsoft
+  Defender scans uploads)
 - Windows' OpenSSH Client for **Check for updates** (Windows 10/11
   normally have it; on Windows Server add it with
   `Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0`)
