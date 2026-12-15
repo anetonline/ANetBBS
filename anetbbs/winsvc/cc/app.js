@@ -332,8 +332,10 @@ function renderCallers(live) {
   }
   for (const c of live.recent_callers) {
     const l = el('div', 'line');
-    l.append(el('span', 't', clockTime(c.started_at)), el('span', 'p', c.protocol || ''),
-      el('span', '', `${c.username}${c.duration_seconds ? ` · ${dur(c.duration_seconds)}` : ''}`));
+    // Not class "t": that's the table class, whose width: 100% made the
+    // time column eat whatever space the name left and staggered the rows.
+    l.append(el('span', 'when', clockTime(c.started_at)), el('span', 'p', c.protocol || ''),
+      el('span', 'who', `${c.username}${c.duration_seconds ? ` · ${dur(c.duration_seconds)}` : ''}`));
     box.append(l);
   }
 }
