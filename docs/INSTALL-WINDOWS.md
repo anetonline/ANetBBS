@@ -299,7 +299,11 @@ Almost everything works the same; these parts work differently:
 - **Virus scanning of uploads** uses Microsoft Defender, part of
   Windows, unless you set `CLAMSCAN_PATH` to a ClamAV `clamscan`.
   Infected uploads are refused, and web admin → **Bulk Virus Scan**
-  works as on Linux.
+  works as on Linux. There is nothing to install, so Setup doesn't ask
+  about ClamAV. If another antivirus product has replaced Defender,
+  Defender's scanner doesn't run and uploads are not scanned (the log
+  says so); install ClamAV for Windows and set `CLAMSCAN_PATH` to its
+  `clamscan.exe` in `.env` instead.
 - **Web admin → Console:** `uptime` shows the time since Windows
   started, and `tail <service>` shows a service's log (for example
   `tail binkp`).
