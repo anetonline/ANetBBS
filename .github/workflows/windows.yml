@@ -55,7 +55,7 @@ jobs:
           tests/test_sqlite_db_backup.py
           tests/test_backups_admin_root.py
           tests/test_dropfile_bbsdev_drp.py
-          tests/test_mrc_web_docker_routing.py tests/test_xfer_transfer_roundtrip.py tests/test_xfer_sexyz_final_reply.py tests/test_template_blocks_exist_in_base.py tests/test_control_center_windows_names.py tests/test_seeded_file_area_folders.py tests/test_sbbs_shim_action_atcodes.py tests/test_local_echomail_charset.py
+          tests/test_mrc_web_docker_routing.py tests/test_xfer_transfer_roundtrip.py tests/test_xfer_sexyz_final_reply.py tests/test_template_blocks_exist_in_base.py tests/test_control_center_windows_names.py tests/test_seeded_file_area_folders.py tests/test_winsvc_mrc_config.py tests/test_sbbs_shim_action_atcodes.py tests/test_local_echomail_charset.py
 
   installer:
     runs-on: windows-latest

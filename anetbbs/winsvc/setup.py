@@ -148,6 +148,75 @@ def write_env_if_missing(install_dir, answers):
     return True
 
 
+# The MRC protocol version this bridge speaks, as install.sh advertises it.
+MRC_CLIENT_COMPAT_VERSION = '1.3.9'
+
+
+def mrc_platform_info():
+    """NAME/System.machine/version, built the way the reference MRC client
+    (mrc_client.py) builds its own: ANETBBS/Windows.AMD64/1.3.9."""
+    import platform
+    return f'ANETBBS/{platform.system()}.{platform.machine()}/{MRC_CLIENT_COMPAT_VERSION}'
+
+
+def mrc_config(install_dir):
+    """The MRC bridge's config.json, with the same keys install.sh writes,
+    filled from .env: on a new install setup has just written it from the
+    installer's answers, and on an upgrade (which sends no answers) it
+    holds the board's own name, domain and ports. Without this file the
+    bridge falls back to config.example.json and joins the network as
+    "My BBS MRC Bridge" on Linux."""
+    env = read_env(install_dir)
+    domain = env.get('BBS_DOMAIN', '').strip()
+    public = bool(domain) and domain.lower() != 'localhost'
+
+    def contact(enabled_key, port_key, default):
+        port = _port(env, port_key, default)
+        return f'{domain}:{port}' if public and port and _on(env, enabled_key, True) else ''
+
+    web = ''
+    web_port = _port(env, 'WEB_PORT', 5000)
+    if public and web_port:
+        web = f'http://{domain}' if web_port == '80' else f'http://{domain}:{web_port}'
+    return {
+        'mrc_backend': 'native',
+        'mrc_host': 'mrc.bottomlessabyss.net',
+        'mrc_port': 5001,
+        'use_ssl': True,
+        'bridge_bbs': env.get('BBS_NAME', '').strip() or DEFAULTS['bbs_name'],
+        'platform_info': mrc_platform_info(),
+        'bbs_website': web,
+        'bbs_telnet': contact('TELNET_ENABLED', 'TELNET_PORT', 2233),
+        'bbs_ssh': contact('SSH_ENABLED', 'SSH_PORT', 2234),
+        'bbs_sysop': env.get('SYSOP_NAME', '').strip(),
+        'bbs_description': env.get('BBS_DESCRIPTION', '').strip(),
+        'capabilities': ['MCI', 'MSGEXT', 'CTCP'],
+        'web_listen_host': '127.0.0.1',
+        'web_listen_port': int(_port(env, 'MRC_BRIDGE_PORT', 8080) or 8080),
+        'mrc_tcp_enabled': False,
+        'mrc_tcp_listen_host': '127.0.0.1',
+        'mrc_tcp_listen_port': 5010,
+        'mrc_stats_file_path': '',
+        'message_rate_seconds': 0.5,
+        'iamhere_interval_seconds': 60,
+        'log_level': 'INFO',
+        'data_dir': str(Path(install_dir) / 'data' / 'mrc'),
+    }
+
+
+def write_mrc_config_if_missing(install_dir):
+    """Kept if it exists, like .env: a sysop's edits survive upgrades."""
+    path = Path(install_dir) / 'mrc' / 'bridge' / 'config.json'
+    if path.exists() or not path.parent.is_dir():
+        return False
+    tmp = path.with_suffix('.new')
+    with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+        json.dump(mrc_config(install_dir), f, indent=2)
+        f.write('\n')
+    os.replace(tmp, path)
+    return True
+
+
 def make_dirs(install_dir):
     for d in DATA_DIRS:
         (Path(install_dir) / d).mkdir(parents=True, exist_ok=True)
@@ -400,6 +469,8 @@ def setup(install_dir=None, answers_path=None, service=True, log=print):
         log('Wrote .env')
     else:
         log('Kept the existing .env')
+    if write_mrc_config_if_missing(install_dir):
+        log('Wrote the MRC bridge settings (mrc\\bridge\\config.json)')
     if not P.settings_path(install_dir).exists():
         P.save_enabled(a['programs'], install_dir)
     if os.name == 'nt':

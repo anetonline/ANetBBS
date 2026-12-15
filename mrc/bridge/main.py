@@ -138,6 +138,10 @@ def _find_config_path(explicit: Optional[str] = None) -> str:
         return str(local)
     example = _BRIDGE_DIR / "config.example.json"
     if example.exists():
+        logger.warning(
+            "No mrc/bridge/config.json: using config.example.json, so this "
+            "BBS joins MRC under the example's placeholder name. Create "
+            "config.json (the installer writes one) with your BBS's details.")
         return str(example)
     raise FileNotFoundError(f"No config.json or config.example.json found in {_BRIDGE_DIR}")
 
