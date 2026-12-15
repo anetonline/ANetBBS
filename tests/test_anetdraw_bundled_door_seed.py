@@ -51,24 +51,48 @@ def _fresh_app(db_path):
 
 
 class AnetdrawBinaryNameTests(unittest.TestCase):
+    def test_windows_picks_the_exe(self):
+        from anetbbs.web_app import _anetdraw_binary_name
+        with patch.object(os, 'name', 'nt'), patch('platform.machine', return_value='AMD64'):
+            self.assertEqual(_anetdraw_binary_name(), 'anetdraw-win64.exe')
+
+    def test_windows_skips_bundled_linux_only_native_doors(self):
+        from anetbbs.web_app import _bundled_door_runs_here
+        sims = {'game_type': 'door_native', 'executable_path': os.path.join('vendor', 'anetsims', 'anetsims')}
+        draw = {'game_type': 'door_native', 'executable_path': os.path.join('vendor', 'anetdraw', 'anetdraw-win64.exe')}
+        js = {'game_type': 'door_synchronet', 'synchronet_script_path': 'lord.js'}
+        with patch.object(os, 'name', 'nt'):
+            self.assertFalse(_bundled_door_runs_here(sims))
+            self.assertTrue(_bundled_door_runs_here(draw))
+            self.assertTrue(_bundled_door_runs_here(js))
+        with patch.object(os, 'name', 'posix'):
+            self.assertTrue(_bundled_door_runs_here(sims))
+
+    def test_vendored_builds_are_all_v030(self):
+        for name in ('anetdraw-x64', 'anetdraw-arm64', 'anetdraw-win64.exe'):
+            path = REPO_ROOT / 'vendor' / 'games' / 'anetdraw' / name
+            if not path.is_file():
+                self.skipTest('vendor/ not present (Docker CI image)')
+            self.assertIn(b'v0.3.0', path.read_bytes(), name)
+
     def test_aarch64_picks_arm64_binary(self):
         from anetbbs.web_app import _anetdraw_binary_name
-        with patch('platform.machine', return_value='aarch64'):
+        with patch.object(os, 'name', 'posix'), patch('platform.machine', return_value='aarch64'):
             self.assertEqual(_anetdraw_binary_name(), 'anetdraw-arm64')
 
     def test_arm64_alias_also_picks_arm64_binary(self):
         from anetbbs.web_app import _anetdraw_binary_name
-        with patch('platform.machine', return_value='arm64'):
+        with patch.object(os, 'name', 'posix'), patch('platform.machine', return_value='arm64'):
             self.assertEqual(_anetdraw_binary_name(), 'anetdraw-arm64')
 
     def test_x86_64_picks_x64_binary(self):
         from anetbbs.web_app import _anetdraw_binary_name
-        with patch('platform.machine', return_value='x86_64'):
+        with patch.object(os, 'name', 'posix'), patch('platform.machine', return_value='x86_64'):
             self.assertEqual(_anetdraw_binary_name(), 'anetdraw-x64')
 
     def test_unrecognized_machine_falls_back_to_x64(self):
         from anetbbs.web_app import _anetdraw_binary_name
-        with patch('platform.machine', return_value='riscv64'):
+        with patch.object(os, 'name', 'posix'), patch('platform.machine', return_value='riscv64'):
             self.assertEqual(_anetdraw_binary_name(), 'anetdraw-x64')
 
 
@@ -88,7 +112,10 @@ class AnetdrawBundledDoorSeedTests(unittest.TestCase):
         cfg_mod.TestingConfig.SQLALCHEMY_DATABASE_URI = cls._orig_db_uri
 
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        # ignore_cleanup_errors: on Windows the app's background workers can
+        # still hold the test database open, and Windows won't delete an
+        # open file. The folder is in the temp area either way.
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
 
     def test_seeded_row_has_correct_door_native_config(self):

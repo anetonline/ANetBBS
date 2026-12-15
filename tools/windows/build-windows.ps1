@@ -4,9 +4,12 @@
 #   powershell -ExecutionPolicy Bypass -File tools\windows\build-windows.ps1 -SourceDir C:\src\anetbbs   (test builds)
 #
 # The installer ships exactly the files of the Linux release tarball (built by
-# build-release.sh from one clean commit), plus python.org's official
-# relocatable Python (the "python" NuGet package) with ANetBBS's requirements
-# installed into it. Nothing is downloaded at install time.
+# build-release.sh from one clean commit) and nothing else: no Python, no
+# libraries. At install time setup runs deploy\windows\get-runtime.ps1, which
+# downloads the newest Python, the requirements, Node.js and DOSBox-X.
+#
+# -CheckRuntime runs that same download into a scratch copy of the stage and
+# checks that ANetBBS imports, as CI does.
 #
 # Optional Authenticode signing: set ANETBBS_SIGN_PFX (path to a .pfx code-
 # signing certificate) and ANETBBS_SIGN_PASSWORD, or ANETBBS_SIGN_THUMBPRINT
@@ -16,9 +19,7 @@ param(
     [string]$Tarball,
     [string]$SourceDir,
     [string]$OutDir = (Join-Path (Get-Location) 'build\windows'),
-    [string]$PythonVersion = '3.12.10',
-    # SHA-256 of python.$PythonVersion.nupkg from nuget.org; the build stops if it differs.
-    [string]$PythonSha256 = '',
+    [switch]$CheckRuntime,
     [switch]$NoInstaller
 )
 $ErrorActionPreference = 'Stop'
@@ -30,8 +31,7 @@ if (-not $Tarball -and -not $SourceDir) { throw 'Give -Tarball (a release) or -S
 $OutDir = [IO.Path]::GetFullPath($OutDir)
 $work = Join-Path $OutDir 'work'
 $stage = Join-Path $OutDir 'stage\ANetBBS'
-$cache = Join-Path $OutDir 'cache'
-New-Item -ItemType Directory -Force $OutDir, $cache | Out-Null
+New-Item -ItemType Directory -Force $OutDir | Out-Null
 foreach ($d in $work, (Join-Path $OutDir 'stage')) { if (Test-Path $d) { Remove-Item -Recurse -Force $d } }
 New-Item -ItemType Directory -Force $work, $stage | Out-Null
 
@@ -49,7 +49,11 @@ if ($Tarball) {
 Step "Copying the program files"
 # Never ship local state: settings, databases, logs, door trees, caches.
 $exclude = @('.env', '*.db', '*.db-wal', '*.db-shm', '*.log', '*.log.*', '__pycache__', '*.pyc', '.git')
-robocopy $src $stage /E /NFL /NDL /NJH /NJS /NP /XD (Join-Path $src 'data') (Join-Path $src 'doors') (Join-Path $src 'logs') (Join-Path $src 'venv') (Join-Path $src 'build') __pycache__ .git /XF $exclude | Out-Null
+# Also left out: a runtime from an earlier test install, and the bundled
+# doors' Linux builds (ANetSIMS has no Windows build and isn't shipped).
+$exclude += @('anetdraw-x64', 'anetdraw-arm64')
+$skipDirs = @('data', 'doors', 'logs', 'venv', 'build', 'python', 'node', 'dosbox-x', 'vendor\games\anetsims') | ForEach-Object { Join-Path $src $_ }
+robocopy $src $stage /E /NFL /NDL /NJH /NJS /NP /XD @skipDirs __pycache__ .git /XF $exclude | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
 # data\ is never shipped: a release has nothing in it (setup creates the
 # folders), and in a working copy it holds that board's own users and mail.
@@ -58,29 +62,20 @@ if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
 $version = (Get-Content (Join-Path $stage 'VERSION') -Raw).Trim().TrimStart('v')
 Step "Version $version"
 
-# 2. Python.
-$nupkg = Join-Path $cache "python.$PythonVersion.nupkg"
-if (-not (Test-Path $nupkg)) {
-    Step "Downloading Python $PythonVersion (python.org NuGet package)"
-    Invoke-WebRequest -UseBasicParsing "https://api.nuget.org/v3-flatcontainer/python/$PythonVersion/python.$PythonVersion.nupkg" -OutFile $nupkg
+# 2. Optional: download the runtime into a scratch copy and check it loads.
+if ($CheckRuntime) {
+    $check = Join-Path $work 'runtime-check'
+    Step 'Checking the runtime download (get-runtime.ps1)'
+    robocopy $stage $check /E /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $check 'deploy\windows\get-runtime.ps1') -InstallDir $check -Requirements (Join-Path $check 'requirements.txt') -Node -DosBox
+    if ($LASTEXITCODE -ne 0) { throw "get-runtime.ps1 failed ($LASTEXITCODE)" }
+    & (Join-Path $check 'python\python.exe') -c "import anetbbs.winsvc.tray, anetbbs.winsvc.scm, anetbbs.web_app, mrc; print('imports ok')"
+    if ($LASTEXITCODE) { throw 'import check failed' }
+    & (Join-Path $check 'node\node.exe') --version
+    if ($LASTEXITCODE) { throw 'node check failed' }
+    if (-not (Test-Path (Join-Path $check 'dosbox-x\dosbox-x.exe'))) { throw 'dosbox-x.exe missing' }
 }
-$sha = (Get-FileHash $nupkg -Algorithm SHA256).Hash.ToLower()
-Step "python.$PythonVersion.nupkg SHA-256 $sha"
-if ($PythonSha256 -and $sha -ne $PythonSha256.ToLower()) { throw "Python package hash mismatch: expected $PythonSha256" }
-$pyzip = Join-Path $work 'python.zip'
-Copy-Item $nupkg $pyzip
-Expand-Archive $pyzip (Join-Path $work 'python') -Force
-Move-Item (Join-Path $work 'python\tools') (Join-Path $stage 'python')
-$py = Join-Path $stage 'python\python.exe'
-
-Step 'Installing the requirements'
-& $py -m pip install --disable-pip-version-check --no-warn-script-location --no-cache-dir --prefer-binary -r (Join-Path $stage 'requirements.txt')
-if ($LASTEXITCODE) { throw 'pip install failed' }
-# Make `python -m anetbbs...` work from anywhere: site-packages\..\..\.. is the install folder.
-Set-Content -Encoding ascii (Join-Path $stage 'python\Lib\site-packages\anetbbs-install.pth') '..\..\..'
-& $py -c "import anetbbs, mrc, eventlet, asyncssh, flask; print('imports ok:', anetbbs.__file__)"
-if ($LASTEXITCODE) { throw 'import check failed' }
-Get-ChildItem $stage -Recurse -Directory -Filter __pycache__ | Remove-Item -Recurse -Force
 
 # 3. Signing (optional).
 function Sign-File($path) {

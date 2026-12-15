@@ -1834,18 +1834,37 @@ def _anetdraw_binary_name():
     variant to fall back to; an unrecognized/exotic architecture just
     won't find its file and the bundled-door must_exist gate above
     correctly skips seeding it, same as any other missing binary)."""
+    if os.name == 'nt':
+        return 'anetdraw-win64.exe'
     machine = platform.machine().lower()
     if machine in ('aarch64', 'arm64'):
         return 'anetdraw-arm64'
     return 'anetdraw-x64'
 
 
+def _bundled_door_runs_here(d):
+    """False for a bundled native door whose program can't run on this OS.
+
+    vendor/games/ holds Linux builds (ANetSIMS has no Windows build, and is
+    not shipped for Windows); on Windows a native door must be a .exe.
+    """
+    if os.name != 'nt' or d.get('game_type') != 'door_native':
+        return True
+    return (d.get('executable_path') or '').lower().endswith('.exe')
+
+
 def _console_script_path(name):
     """Path of one of this package's own console scripts (setup.py
     entry_points) in the running venv. pip names them `name` on Linux
     but `name.exe` on Windows."""
-    exe = name + '.exe' if os.name == 'nt' else name
-    return os.path.join(os.path.dirname(sys.executable), exe)
+    if os.name != 'nt':
+        return os.path.join(os.path.dirname(sys.executable), name)
+    # A venv keeps them beside python.exe (venv\\Scripts); the Windows
+    # install's own Python keeps them in python\\Scripts.
+    here = os.path.dirname(sys.executable)
+    beside = os.path.join(here, name + '.exe')
+    scripts = os.path.join(here, 'Scripts', name + '.exe')
+    return scripts if not os.path.isfile(beside) and os.path.isfile(scripts) else beside
 
 
 def _create_default_data():
@@ -3723,6 +3742,10 @@ def _create_default_data():
         if not os.path.isfile(d['must_exist']):
             _ca.logger.info('Bundled door %s not found at %s — skipping',
                             d['slug'], d['must_exist'])
+            continue
+        if not _bundled_door_runs_here(d):
+            _ca.logger.info('Bundled door %s has no build for this platform — skipping',
+                            d['slug'])
             continue
         kw = {k: v for k, v in d.items()
               if k not in ('must_exist', '_active_default')}

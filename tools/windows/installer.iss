@@ -48,8 +48,14 @@ RestartApplications=no
 [Files]
 ; Program files. .env and data\ are never in the stage (build-windows.ps1
 ; leaves them out), so an upgrade can't overwrite a sysop's settings, data
-; or database.
+; or database. Python, its libraries, Node.js and DOSBox-X are not in the
+; installer: PrepareToInstall downloads the newest of each (get-runtime.ps1).
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; The same two files, for PrepareToInstall to run before anything is copied.
+Source: "{#StageDir}\deploy\windows\get-runtime.ps1"; Flags: dontcopy
+Source: "{#StageDir}\requirements.txt"; Flags: dontcopy
+; Run with the installed Python before an upgrade replaces anything.
+Source: "{#StageDir}\anetbbs\winsvc\backup.py"; Flags: dontcopy
 
 [Icons]
 Name: "{autoprograms}\ANetBBS Control Center"; Filename: "{app}\python\pythonw.exe"; Parameters: "-m anetbbs.winsvc.tray"; WorkingDir: "{app}"; IconFilename: "{app}\deploy\windows\anetbbs.ico"
@@ -57,7 +63,9 @@ Name: "{autoprograms}\ANetBBS Web Admin"; Filename: "{app}\python\pythonw.exe"; 
 Name: "{userstartup}\ANetBBS Control Center"; Filename: "{app}\python\pythonw.exe"; Parameters: "-m anetbbs.winsvc.tray --minimized"; WorkingDir: "{app}"; IconFilename: "{app}\deploy\windows\anetbbs.ico"; Tasks: trayatlogin
 
 [Tasks]
-Name: "trayatlogin"; Description: "Open the ANetBBS Control Center in the tray when I sign in"
+Name: "nodejs"; Description: "Download Node.js (runs the Synchronet JS games: LORD, TW2, BotWars)"; GroupDescription: "Downloads:"
+Name: "dosboxx"; Description: "Download DOSBox-X (runs DOS door games)"; GroupDescription: "Downloads:"
+Name: "trayatlogin"; Description: "Open the ANetBBS Control Center in the tray when I sign in"; GroupDescription: "Control Center:"
 
 [Run]
 Filename: "{app}\python\python.exe"; Parameters: "-m anetbbs.winsvc setup --answers ""{tmp}\answers.json"""; WorkingDir: "{app}"; StatusMsg: "Setting up the database, firewall and service..."; Flags: runhidden waituntilterminated
@@ -73,9 +81,37 @@ Filename: "{app}\python\python.exe"; Parameters: "-m anetbbs.winsvc remove"; Wor
 ; Byte-code caches and the bundled Python are ours; data\, .env and logs\
 ; stay unless the sysop deletes them, so a reinstall picks up where it left off.
 Type: filesandordirs; Name: "{app}\python"
+Type: filesandordirs; Name: "{app}\node"
+Type: filesandordirs; Name: "{app}\dosbox-x"
+Type: filesandordirs; Name: "{app}\python.new"
+Type: filesandordirs; Name: "{app}\node.new"
+Type: filesandordirs; Name: "{app}\dosbox-x.new"
 Type: filesandordirs; Name: "{app}\anetbbs\__pycache__"
+Type: filesandordirs; Name: "{app}\anetbbs.egg-info"
 
 [Code]
+// Uninstall: close the Control Center tray and anything else running from
+// the install's own Python, Node.js or DOSBox-X, or their open files keep
+// the folders from being deleted. [UninstallRun] then removes the service.
+function InitializeUninstall: Boolean;
+var
+  Code: Integer;
+  App: String;
+begin
+  Result := True;
+  App := ExpandConstant('{app}');
+  Exec(ExpandConstant('{sys}\sc.exe'), 'stop ANetBBS', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -ExecutionPolicy Bypass -Command "$a = ''' + App + '''.TrimEnd(''\'') + ''\''; ' +
+    'Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and (' +
+    '$_.ExecutablePath.StartsWith($a + ''python\'', ''OrdinalIgnoreCase'') -or ' +
+    '$_.ExecutablePath.StartsWith($a + ''node\'', ''OrdinalIgnoreCase'') -or ' +
+    '$_.ExecutablePath.StartsWith($a + ''dosbox-x\'', ''OrdinalIgnoreCase'')) } | ' +
+    'ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"',
+    '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Sleep(1000);
+end;
+
 function RelaunchTray: Boolean;
 begin
   Result := ExpandConstant('{param:RELAUNCHTRAY|0}') = '1';
@@ -215,14 +251,108 @@ begin
   end;
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function ReadStatus(Path: String): String;
+var
+  S: AnsiString;
+begin
+  Result := '';
+  if LoadStringFromFile(Path, S) then
+    Result := Trim(String(S));
+end;
+
+// Back up .env and the database (anetbbs/winsvc/backup.py, standard
+// library only, so the old or the newly downloaded Python both run it).
+// Returns '' or the reason to stop Setup, with the service started again.
+function RunBackup(Dir: String): String;
 var
   Code: Integer;
 begin
+  Result := '';
+  ExtractTemporaryFile('backup.py');
+  ForceDirectories(Dir + '\logs');
+  if not Exec(ExpandConstant('{cmd}'),
+              '/C ""' + Dir + '\python\python.exe" -I "' + ExpandConstant('{tmp}\backup.py') +
+              '" create "' + Dir + '" "v{#AppVersion}" > "' + Dir + '\logs\setup-backup.log" 2>&1"',
+              '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+  begin
+    Result := 'Setup could not back up the settings and database before upgrading,' +
+      ' so it stopped. The BBS files were not changed.' + #13#10 +
+      'Details: ' + Dir + '\logs\setup-backup.log';
+    Exec(ExpandConstant('{sys}\sc.exe'), 'start ANetBBS', '', SW_HIDE, ewNoWait, Code);
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
+  BackedUp: Boolean;
+  Dir, Params, Status, LogFile: String;
+  Page: TOutputMarqueeProgressWizardPage;
+begin
+  Result := '';
   // Stop the running service so its files can be replaced.
   Exec(ExpandConstant('{sys}\sc.exe'), 'stop ANetBBS', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Sleep(3000);
-  Result := '';
+
+  // Upgrade: back up .env and the database first, as update.sh does on
+  // Linux (data\backups\anetbbs-backup-<time>, listed in Admin -> Backups).
+  // It runs on the installed Python, which the download below replaces;
+  // with none there (a reinstall after uninstalling, which keeps data\
+  // and .env), it runs after the download, still before any file is copied.
+  Dir := RemoveBackslash(WizardDirValue);
+  BackedUp := False;
+  if IsUpgrade and FileExists(Dir + '\python\python.exe') then
+  begin
+    Result := RunBackup(Dir);
+    if Result <> '' then Exit;
+    BackedUp := True;
+  end;
+
+  // Download Python, the libraries and the chosen extras before copying
+  // anything, so a failed download stops setup with an install untouched.
+  ForceDirectories(Dir + '\logs');
+  LogFile := Dir + '\logs\setup-downloads.log';
+  ExtractTemporaryFile('get-runtime.ps1');
+  ExtractTemporaryFile('requirements.txt');
+  Params := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\get-runtime.ps1') + '"' +
+    ' -InstallDir "' + Dir + '" -Requirements "' + ExpandConstant('{tmp}\requirements.txt') + '"' +
+    ' -StatusFile "' + ExpandConstant('{tmp}\status.txt') + '" -LogFile "' + LogFile + '"';
+  if WizardIsTaskSelected('nodejs') then Params := Params + ' -Node';
+  if WizardIsTaskSelected('dosboxx') then Params := Params + ' -DosBox';
+
+  Page := CreateOutputMarqueeProgressPage('Downloading',
+    'Setup is downloading the newest Python, the libraries ANetBBS uses' +
+    ' and the extras you chose. This takes a few minutes.');
+  Page.Show;
+  try
+    Page.Animate;
+    if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params, '',
+                SW_HIDE, ewWaitUntilTerminated, Code) then
+      Code := -1;
+  finally
+    Page.Hide;
+  end;
+  if Code = 2 then
+  begin
+    // Python is ready; an optional download failed. Go on without it.
+    Status := ReadStatus(ExpandConstant('{tmp}\status.txt'));
+    Log('Optional download failed: ' + Status);
+    if not WizardSilent then
+      MsgBox(Status + #13#10#13#10 + 'Details: ' + LogFile, mbInformation, MB_OK);
+  end
+  else if Code <> 0 then
+  begin
+    Status := ReadStatus(ExpandConstant('{tmp}\status.txt'));
+    Result := 'Setup could not download what ANetBBS needs to run.' + #13#10#13#10 +
+      Status + #13#10#13#10 +
+      'Check the internet connection and run Setup again. Nothing was changed.' + #13#10 +
+      'Details: ' + LogFile;
+    // An upgrade stopped the BBS above: start it again on the old version.
+    Exec(ExpandConstant('{sys}\sc.exe'), 'start ANetBBS', '', SW_HIDE, ewNoWait, Code);
+    Exit;
+  end;
+  if IsUpgrade and (not BackedUp) then
+    Result := RunBackup(Dir);
 end;
 
 procedure SaveUtf8(Path, Text: String);
