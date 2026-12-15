@@ -42,8 +42,13 @@ class BackupRootResolutionTests(unittest.TestCase):
         cfg_mod.TestingConfig.SQLALCHEMY_DATABASE_URI = cls._orig_db_uri
         for suffix in ('', '-wal', '-shm'):
             path = cls._tmp_db + suffix
-            if os.path.exists(path):
-                os.remove(path)
+            try:
+                if os.path.exists(path):
+                    os.remove(path)
+            except PermissionError:
+                # Windows: the app's background workers may still hold it.
+                if os.name != 'nt':
+                    raise
 
     def test_backup_root_is_under_install_dir_not_hardcoded(self):
         """The bug was _BACKUP_ROOT being a hardcoded '/tmp' literal,

@@ -4005,6 +4005,30 @@ def time_budgets():
     return render_template('admin/time_budgets.html', rows=rows)
 
 
+def _windows_snapshot_file():
+    """A temporary file SQLite can open by name, deleted when closed.
+
+    On Windows a NamedTemporaryFile is opened delete-on-close, and SQLite
+    then can't open it by name ("unable to open database file"), so the
+    database download always failed there. Open it without that, and
+    delete it on close() instead."""
+    import tempfile
+    snapshot = tempfile.NamedTemporaryFile(
+        mode='w+b', prefix='anetbbs-backup-', suffix='.db', delete=False)
+    close = snapshot.close
+
+    def close_and_delete():
+        try:
+            close()
+        finally:
+            try:
+                os.unlink(snapshot.name)
+            except OSError:
+                pass
+    snapshot.close = close_and_delete
+    return snapshot
+
+
 @admin_bp.route('/db-backup')
 @login_required
 @admin_required
@@ -4027,8 +4051,11 @@ def db_backup():
         if source.in_transaction:
             # SQLite backup cannot progress on its own write transaction.
             raise sqlite3.OperationalError('Backup source has an active transaction')
-        snapshot = tempfile.NamedTemporaryFile(
-            mode='w+b', prefix='anetbbs-backup-', suffix='.db')
+        if os.name == 'nt':
+            snapshot = _windows_snapshot_file()
+        else:
+            snapshot = tempfile.NamedTemporaryFile(
+                mode='w+b', prefix='anetbbs-backup-', suffix='.db')
         with closing(sqlite3.connect(snapshot.name)) as destination:
             deadline = monotonic() + 5
 
@@ -4151,6 +4178,37 @@ def webhooks_admin():
     return render_template('admin/webhooks.html', rows=rows, boards=boards)
 
 
+def _windows_console_command(cmd, cmd_low):
+    """Windows forms of the console's host commands (no uptime binary, no
+    /var/log, no journal): the supervisor logs each program to
+    logs\\<program>.log. None = not one of these; fall through."""
+    if cmd_low == 'uptime':
+        import time
+        import psutil
+        secs = int(time.time() - psutil.boot_time())
+        days, rem = divmod(secs, 86400)
+        return f'up {days} day(s), {rem // 3600:02d}:{rem % 3600 // 60:02d}\n'
+    from ..winsvc import programs as _P
+    names = sorted(_P.PROGRAMS) + ['service']
+    if cmd_low.startswith('tail '):
+        name = cmd[5:].strip()
+        if name not in names:
+            return 'tail: one of ' + ', '.join(names)
+        try:
+            return ''.join(_tail_lines(str(_P.log_dir() / f'{name}.log'), 50))
+        except Exception as exc:
+            return f'error: {exc}'
+    if cmd_low.startswith('journalctl'):
+        return 'journalctl: not on Windows; use tail <program>'
+    if cmd_low in ('help', '?', ''):
+        return ('Commands:\n'
+                '  whoison           \u2014 currently-online users\n'
+                '  uptime            \u2014 time since Windows started\n'
+                '  tail <program>    \u2014 last 50 lines of ' + ', '.join(names) + '\n'
+                '  help              \u2014 this list')
+    return None
+
+
 @admin_bp.route('/console', methods=['GET', 'POST'])
 @login_required
 @admin_required
@@ -4189,6 +4247,10 @@ def _run_sysop_command(cmd):
         return '\n'.join(
             f"{r.user.username:<20} {r.page or '?':<25} {r.ip_address or ''}"
             for r in rows)
+    if os.name == 'nt':
+        win = _windows_console_command(cmd, cmd_low)
+        if win is not None:
+            return win
     if cmd_low in ('uptime',):
         try:
             r = _sp.run(['uptime'], capture_output=True, text=True, timeout=5)

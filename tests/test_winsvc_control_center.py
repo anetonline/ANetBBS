@@ -316,13 +316,15 @@ class SetupHelperTests(unittest.TestCase):
         from anetbbs.winsvc import setup
         env = {'RLOGIN_ENABLED': 'true', 'PETSCII40_ENABLED': 'true', 'PETSCII80_ENABLED': 'true',
                'ENHANCED_ENABLED': 'true', 'FTP_ENABLED': 'true', 'FTP_PASV_PORTS': '41000 - 41010',
-               'FINGER_LISTEN_PORT': '7979', 'SMTP_LISTEN_PORT': '2525', 'BINKP_LISTEN_PORT': '24555'}
+               'FINGER_LISTEN_PORT': '7979', 'SMTP_LISTEN_PORT': '2525', 'BINKP_LISTEN_PORT': '24555',
+               'MRC_BRIDGE_PORT': '8181'}
         rules = setup.firewall_rules(env, list(setup.P.PROGRAMS))
         self.assertEqual(rules, [
             ('Web', 'TCP', '5000'), ('MSP', 'TCP', '18'), ('SYSTAT', 'UDP', '11'),
             ('Telnet', 'TCP', '2233'), ('SSH', 'TCP', '2234'), ('Rlogin', 'TCP', '513'),
             ('PETSCII 40', 'TCP', '6400'), ('PETSCII 80', 'TCP', '6401'), ('Enhanced', 'TCP', '6402'),
             ('FTP', 'TCP', '21'), ('FTP passive', 'TCP', '41000-41010'),
+            ('MRC web chat', 'TCP', '8181'),
             ('BinkP', 'TCP', '24555'), ('Finger', 'TCP', '7979'), ('Mail', 'TCP', '2525')])
         # A bad value opens nothing rather than something unexpected.
         bad = setup.firewall_rules({'WEB_PORT': '99999', 'MSP_ENABLED': 'false', 'SYSTAT_ENABLED': 'false',

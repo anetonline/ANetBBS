@@ -189,6 +189,14 @@ class Supervisor:
             'PYTHONUNBUFFERED': '1',
             'PYTHONIOENCODING': 'utf-8',
         })
+        if IS_WINDOWS:
+            # Python's UTF-8 mode: files opened without an encoding are UTF-8,
+            # as on Linux, instead of the Windows ANSI code page (cp1252),
+            # which can't hold characters ANetBBS writes (box drawing, arrows).
+            env['PYTHONUTF8'] = '1'
+            # No nginx proxies /mrcws here: browsers reach the MRC bridge
+            # on its own port (anetbbs/web/mrc_web.py).
+            env.setdefault('MRC_BRIDGE_LISTEN_HOST', '0.0.0.0')
         env.update(self.extra_env)
         return env
 
@@ -357,6 +365,30 @@ class Supervisor:
         (enabled.add if on else enabled.discard)(name)
         P.save_enabled(sorted(enabled), self.install_dir)
         (self.start_program if on else self.stop_program)(name)
+        if name == 'mrc-bridge':
+            self._sync_mrc_flag(on)
+
+    def _sync_mrc_flag(self, on):
+        """The terminal and web programs offer MRC chat only while
+        MRC_BRIDGE_ENABLED is true in .env, which setup wrote from the
+        programs picked at install time. Keep it in step with the bridge
+        and restart the programs that read it (connected callers drop,
+        as with Restart BBS)."""
+        from .setup import read_env, set_env_value
+        want = 'true' if on else 'false'
+        if read_env(self.install_dir).get('MRC_BRIDGE_ENABLED', 'true').lower() == want:
+            return
+        try:
+            set_env_value(self.install_dir, 'MRC_BRIDGE_ENABLED', want)
+        except OSError:
+            logger.exception('Could not set MRC_BRIDGE_ENABLED in .env')
+            return
+        logger.info('MRC_BRIDGE_ENABLED=%s; restarting terminal and web', want)
+        with self._lock:
+            for n in ('terminal', 'web'):
+                prog = self.programs.get(n)
+                if prog and (prog.want_running or prog.proc):
+                    self.restart_program(n)
 
     def status(self):
         enabled = set(P.load_enabled(self.install_dir)) if self._enabled_override is None \
@@ -404,6 +436,8 @@ class Supervisor:
             return {'ok': True, 'pid': os.getpid()}
         if cmd == 'status':
             return {'ok': True, 'programs': self.status(), 'board': self.board_info()}
+        if cmd == 'restore':
+            return self.restore(req.get('kind'), req.get('backup'))
         if cmd in ('start', 'stop', 'restart', 'tail', 'enable', 'disable'):
             if name not in self.programs:
                 return {'ok': False, 'error': f'unknown program {name!r}'}
@@ -425,6 +459,50 @@ class Supervisor:
         threading.Thread(target=self._run_action, args=(cmd, name, actions[cmd]),
                          daemon=True).start()
         return {'ok': True, 'queued': True}
+
+    def restore(self, kind, backup):
+        """Admin -> Backups' Restore buttons (Linux: deploy/run_restore.sh).
+        .env is copied at once and takes effect on the next restart, as on
+        Linux. The database swap needs every program stopped, the web
+        admin asking included, so it runs after this reply."""
+        from . import backup as B
+        try:
+            if kind == 'env':
+                return {'ok': True, 'message': B.restore_env(str(self.install_dir), backup)}
+            if kind != 'db':
+                return {'ok': False, 'error': 'unknown restore kind'}
+            # Refuse what can be refused now, while the admin is listening.
+            B.backup_dir(str(self.install_dir), backup)
+            B.live_db_name(str(self.install_dir))
+        except B.RestoreError as exc:
+            return {'ok': False, 'error': str(exc)}
+        threading.Thread(target=self._restore_db, args=(backup,), daemon=True,
+                         name='winsvc-restore').start()
+        return {'ok': True, 'message': 'the BBS restarts in a few seconds'}
+
+    def _restore_db(self, backup):
+        from . import backup as B
+        time.sleep(0.5)                     # let the reply reach the web admin
+        with self._lock:
+            names = [n for n, p in self.programs.items() if p.want_running or p.proc]
+
+        def stop_all():
+            for n in names:
+                self.stop_program(n)
+
+        def start_all():
+            for n in names:
+                self.start_program(n)
+        try:
+            msg = B.restore_db(str(self.install_dir), backup, stop_all, start_all)
+            B.write_status(str(self.install_dir), True, msg)
+            logger.info('Restore: %s', msg)
+        except Exception as exc:
+            logger.exception('Database restore from %s failed', backup)
+            try:
+                B.write_status(str(self.install_dir), False, str(exc))
+            except OSError:
+                pass
 
     @staticmethod
     def _run_action(cmd, name, fn):

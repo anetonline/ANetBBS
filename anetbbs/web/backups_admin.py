@@ -159,7 +159,10 @@ def _safe_backup_dir(name: str) -> Optional[str]:
     check we use elsewhere to prevent ../ escapes."""
     if not _BACKUP_GLOB.match(name):
         return None
-    backup_root = _backup_root()
+    # Resolve both sides: comparing a resolved path with an unresolved
+    # root wrongly refused every backup when the install path itself went
+    # through a link or a Windows short name (C:\\PROGRA~1\\...).
+    backup_root = os.path.realpath(_backup_root())
     p = os.path.realpath(os.path.join(backup_root, name))
     if not p.startswith(backup_root + os.sep):
         return None
@@ -167,6 +170,10 @@ def _safe_backup_dir(name: str) -> Optional[str]:
 
 
 def _restore_helper() -> Optional[str]:
+    if os.name == 'nt':
+        # Windows: the supervisor of the ANetBBS service restores (see
+        # anetbbs/winsvc/backup.py); this process is one of its programs.
+        return 'the ANetBBS service' if os.environ.get('ANETBBS_SUPERVISOR_PORT') else None
     from .privileged_paths import RESTORE_WRAPPER
     return RESTORE_WRAPPER if os.path.isfile(RESTORE_WRAPPER) else None
 
@@ -176,7 +183,7 @@ def _last_restore() -> Optional[dict]:
     which finishes after this web process has been restarted."""
     path = os.path.join(_backup_root(), '.last-restore')
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))  # none on Windows
         with open(fd) as f:
             line = f.read(2048).strip().splitlines()[0]
     except (OSError, IndexError, ValueError):
@@ -202,7 +209,8 @@ def index():
                            rows=rows,
                            last_restore=_last_restore(),
                            restore_available=bool(helper),
-                           helper_path=helper)
+                           helper_path=helper,
+                           is_windows=os.name == 'nt')
 
 
 @backups_bp.route('/<name>/delete', methods=['POST'])
@@ -232,6 +240,15 @@ def delete(name):
 
 def _run_restore(kind: str, backup_dir: str) -> tuple[bool, str]:
     helper = _restore_helper()
+    if os.name == 'nt':
+        if not helper or kind not in ('env', 'db'):
+            return False, 'not available: the ANetBBS service is not running this web admin'
+        from ..winsvc.client import call, SupervisorUnavailable
+        try:
+            resp = call('restore', kind=kind, backup=os.path.basename(backup_dir), timeout=60)
+        except SupervisorUnavailable as exc:
+            return False, str(exc)
+        return bool(resp.get('ok')), resp.get('message') or resp.get('error') or ''
     if not helper:
         return False, 'restore helper missing — re-run update.sh on this version'
     try:

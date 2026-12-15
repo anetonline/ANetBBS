@@ -8,6 +8,7 @@ SQLite reader/writer connections and inspect the downloaded database.
 from contextlib import closing
 import inspect
 from pathlib import Path
+import os
 import sqlite3
 import tempfile
 from types import SimpleNamespace
@@ -126,7 +127,13 @@ def test_http_backup_includes_committed_wal_rows_when_checkpoint_is_busy(
     # every live connection and removing the disposable source file.
     env.writer.close()
     env.engine.dispose()
-    env.source.unlink()
+    try:
+        env.source.unlink()
+    except PermissionError:
+        # Windows won't delete a file the app's background workers still
+        # hold open; the restore below reads only the downloaded bytes.
+        if os.name != 'nt':
+            raise
     rows = _restore_download(tmp_path, content)
     assert rows == [(1, 'baseline'), (2, 'committed-after-reader')], (
         f'checkpoint={checkpoint}; downloaded probe rows={rows}')

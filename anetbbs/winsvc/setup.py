@@ -106,7 +106,8 @@ def read_env(install_dir):
     """The .env as a dict (only simple KEY=value lines)."""
     out = {}
     try:
-        with open(Path(install_dir) / '.env', encoding='utf-8') as f:
+        # utf-8-sig: Windows editors may save .env with a byte-order mark.
+        with open(Path(install_dir) / '.env', encoding='utf-8-sig') as f:
             for line in f:
                 line = line.strip()
                 if line and not line.startswith('#') and '=' in line:
@@ -115,6 +116,25 @@ def read_env(install_dir):
     except FileNotFoundError:
         pass
     return out
+
+
+def set_env_value(install_dir, key, value):
+    """Set KEY=value in .env: replace the existing line, or add one."""
+    path = Path(install_dir) / '.env'
+    with open(path, encoding='utf-8-sig') as f:
+        lines = f.read().splitlines()
+    pattern = re.compile(r'\s*(export\s+)?' + re.escape(key) + r'\s*=')
+    hits = [i for i, line in enumerate(lines) if pattern.match(line)]
+    if hits:
+        lines[hits[-1]] = f'{key}={value}'
+        for i in reversed(hits[:-1]):     # a later line would win anyway
+            del lines[i]
+    else:
+        lines.append(f'{key}={value}')
+    tmp = path.with_name('.env.tmp')
+    with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('\n'.join(lines) + '\n')
+    os.replace(tmp, path)
 
 
 def write_env_if_missing(install_dir, answers):
@@ -187,9 +207,23 @@ def _port_range(value):
     return f'{lo}-{hi}' if 0 < lo <= hi < 65536 else None
 
 
-def firewall_rules(env, programs):
+def _switched_on(install_dir, env):
+    """Listeners the web admin switches on in a data-directory setting
+    rather than in .env (Admin -> Add-ons -> Enhanced Client)."""
+    from ..enhanced_addon import SETTING
+    data = env.get('DATA_DIR') or str(P.data_dir(install_dir))
+    try:
+        with open(Path(data) / SETTING, encoding='utf-8') as f:
+            value = json.load(f)
+    except (OSError, ValueError):
+        return set()
+    return {'ENHANCED_ENABLED'} if isinstance(value, dict) and value.get('enabled') is True else set()
+
+
+def firewall_rules(env, programs, switched_on=()):
     """(label, protocol, port) for every listener the enabled programs open,
-    read from .env with the same names and defaults as anetbbs/config.py."""
+    read from .env with the same names and defaults as anetbbs/config.py.
+    switched_on: flags turned on outside .env (_switched_on)."""
     programs = set(programs)
     want = []
 
@@ -212,10 +246,12 @@ def firewall_rules(env, programs):
                 ('PETSCII 80', 'PETSCII80_ENABLED', 'PETSCII80_PORT', 6401, False),
                 ('Enhanced', 'ENHANCED_ENABLED', 'ENHANCED_PORT', 6402, False),
                 ('FTP', 'FTP_ENABLED', 'FTP_PORT', 21, False)):
-            if _on(env, flag, default):
+            if flag in switched_on or _on(env, flag, default):
                 add(label, 'TCP', _port(env, key, port))
         if _on(env, 'FTP_ENABLED', False):
             add('FTP passive', 'TCP', _port_range(env.get('FTP_PASV_PORTS', '40000-40050')))
+    if 'mrc-bridge' in programs:   # the web MRC client connects to it directly
+        add('MRC web chat', 'TCP', _port(env, 'MRC_BRIDGE_PORT', 8080))
     if 'binkp' in programs:
         add('BinkP', 'TCP', _port(env, 'BINKP_LISTEN_PORT', 24554))
     if 'finger' in programs:
@@ -253,7 +289,7 @@ def apply_firewall(install_dir, reach=None):
     python = str(Path(install_dir) / 'python' / 'python.exe')
     remote = 'any' if reach == 'internet' else 'localsubnet'
     remove_firewall_rules()
-    for label, proto, port in firewall_rules(env, programs):
+    for label, proto, port in firewall_rules(env, programs, _switched_on(install_dir, env)):
         _netsh('add', 'rule', f'name={FIREWALL_PREFIX}{label}', 'dir=in', 'action=allow',
                f'protocol={proto}', f'localport={port}', f'remoteip={remote}',
                f'program={python}', 'profile=any', 'enable=yes')
@@ -262,7 +298,8 @@ def apply_firewall(install_dir, reach=None):
 def wanted_firewall(install_dir):
     """What apply_firewall would set now: for the Control Center's check."""
     reach = P.load_reach(install_dir)
-    rules = firewall_rules(read_env(install_dir), P.load_enabled(install_dir))
+    env = read_env(install_dir)
+    rules = firewall_rules(env, P.load_enabled(install_dir), _switched_on(install_dir, env))
     return {'reach': reach, 'rules': [[f'{FIREWALL_PREFIX}{l}', pr, po] for l, pr, po in rules]}
 
 
@@ -334,6 +371,27 @@ def load_answers(path):
     return a
 
 
+def install_launchers(install_dir, log=print):
+    """Make the sysop command launchers (anetbbs-cfg.exe, anetbbs-monitor.exe,
+    anetbbs-console.exe, ...) in python\\Scripts, as pip does on Linux.
+
+    An editable install of ANetBBS itself, offline: no dependencies are
+    fetched (setup already downloaded them) and the code stays where it is.
+    """
+    import sys
+    r = subprocess.run(  # nosec B603 -- our own Python and install folder
+        [sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check',
+         '--no-warn-script-location', '--no-deps', '--no-index',
+         '--no-build-isolation', '--quiet', '-e', str(install_dir)],
+        capture_output=True, text=True, check=False, creationflags=_NO_WINDOW)
+    if r.returncode != 0:
+        log('Could not create the sysop command launchers: '
+            + (r.stderr or r.stdout).strip()[-500:])
+        return False
+    log('Sysop command launchers ready (python\\Scripts)')
+    return True
+
+
 def setup(install_dir=None, answers_path=None, service=True, log=print):
     install_dir = str(install_dir or P.INSTALL_DIR)
     a = load_answers(answers_path)
@@ -344,6 +402,8 @@ def setup(install_dir=None, answers_path=None, service=True, log=print):
         log('Kept the existing .env')
     if not P.settings_path(install_dir).exists():
         P.save_enabled(a['programs'], install_dir)
+    if os.name == 'nt':
+        install_launchers(install_dir, log)
     result = create_sysop(install_dir, a['sysop_user'], a['sysop_password'], a['domain'])
     log(f'Sysop account {a["sysop_user"]}: {result.lower()}')
     if os.name == 'nt':
@@ -379,7 +439,7 @@ def remove(install_dir=None, log=print):
     return 0
 
 
-KEEP_ON_UNINSTALL = ('data', 'logs', 'python')
+KEEP_ON_UNINSTALL = ('data', 'logs', 'python', 'node', 'dosbox-x')
 
 
 def remove_caches(install_dir):

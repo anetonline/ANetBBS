@@ -17,13 +17,18 @@
   <div class="bk-banner">
     <h1 class="m-0"><i class="bi bi-clock-history"></i> Pre-update backups</h1>
     <div class="text-white-50 mt-1">
-      Snapshots taken automatically by <code>update.sh</code> before each
-      upgrade. Restore <code>.env</code> or the production DB from any
+      Snapshots taken automatically {% if is_windows %}by Setup{% else %}by <code>update.sh</code>{% endif %}
+      before each upgrade. Restore <code>.env</code> or the production DB from any
       one of them.
     </div>
   </div>
 
-  {% if not restore_available %}
+  {% if not restore_available and is_windows %}
+    <div class="alert alert-warning">
+      Restore needs the ANetBBS service: the web admin restores through it.
+      Delete is available.
+    </div>
+  {% elif not restore_available %}
     <div class="alert alert-warning">
       The restore helper isn't installed at <code>{{ helper_path }}</code>.
       Delete is available; Restore buttons need <code>deploy/run_restore.sh</code>
@@ -41,7 +46,7 @@
 
   {% if not rows %}
     <div class="alert alert-info">
-      No backups on disk yet. <code>update.sh</code> makes one under
+      No backups on disk yet. {% if is_windows %}Setup{% else %}<code>update.sh</code>{% endif %} makes one under
       <code>data/backups/</code> before every update.
     </div>
   {% else %}
@@ -73,7 +78,7 @@
             {% if restore_available %}
               {% if '.env.bak' in r.files %}
               <form method="POST" action="{{ url_for('backups_admin.restore_env', name=r.name) }}" style="display:inline"
-                    onsubmit="return confirm('Replace the live .env with the snapshot from {{ r.created_str }}? Restart anetbbs-web after.');">
+                    onsubmit="return confirm('Replace the live .env with the snapshot from {{ r.created_str }}? Restart {{ 'the ANetBBS service' if is_windows else 'anetbbs-web' }} after.');">
                 {% if csrf_token %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
                 <button class="btn btn-sm btn-outline-warning" title="Restore .env">
                   <i class="bi bi-arrow-counterclockwise"></i> .env
