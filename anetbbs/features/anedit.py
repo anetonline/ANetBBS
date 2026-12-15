@@ -1971,7 +1971,8 @@ class ANView(ANEdit):
             self.view_result = 'new';   self.done = True
 
 
-def render_message_body_lines(body: str, *, decode_cp437: bool = True) -> list:
+def render_message_body_lines(body: str, *, decode_cp437: bool = True,
+                              chrs=None) -> list:
     """Render a message as 80-column ANSI terminal lines.
 
     The default preserves the legacy CP437-bytes-as-latin1 convention.
@@ -1982,7 +1983,14 @@ def render_message_body_lines(body: str, *, decode_cp437: bool = True) -> list:
     from .ansi_html import to_ansi_lines, _HAS_CURSOR_POS, _HAS_BLOCK_ART, _CSI_RE
 
     body_unicode = body or ''
-    if decode_cp437:
+    if chrs is not None:
+        # The message says what it holds (its CHRS kludge): decode it the
+        # way the web reader does. Without this an inbound UTF-8 message
+        # or a local one (Unicode text, labelled UTF-8) had its accents
+        # reread as CP437 bytes: an e with an accent showed as Theta.
+        from ..web.render_msg import _decode_charset
+        body_unicode = _decode_charset(body_unicode, chrs)
+    elif decode_cp437:
         # Preserve the existing per-character decode, including mixed
         # legacy bytes and Unicode glyphs outside the byte range.
         out = []
@@ -2053,14 +2061,14 @@ def render_message_body_lines(body: str, *, decode_cp437: bool = True) -> list:
 
 async def launch_aneview(session, body: str, subject: str = "",
                          from_name: str = "", to_name: str = "",
-                         date_str: str = "") -> str:
+                         date_str: str = "", chrs=None) -> str:
     """Display a message body in a scrollable read-only ANView frame.
 
     Runs the body through CP437 decode, pipe-code conversion, and the VT
     renderer so ANSI art (cursor-pos and flat block) displays correctly.
     Returns 'reply', 'new', or 'back'.
     """
-    display_lines = render_message_body_lines(body)
+    display_lines = render_message_body_lines(body, chrs=chrs)
 
     # Build a short message header above the body.
     header = []

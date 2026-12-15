@@ -694,16 +694,19 @@ def _build_ftn_packet(messages, our_addr: str, hub_addr: str,
         # of those into '?' in the outbound packet. encode_body_cp437()
         # (features/wire_encoding.py) recovers the correct CP437 byte for
         # genuine Unicode characters instead of destroying them.
-        from ..features.wire_encoding import encode_body_cp437
-        chrs_upper = chrs.upper()
-        if chrs_upper.startswith(('UTF-8', 'UTF8')):
-            encoded = msg_assembled.encode('utf-8', errors='replace') + b'\x00'
+        from ..features.wire_encoding import (
+            encode_body_cp437, encode_field, is_utf8_chrs, utf8_text)
+        if is_utf8_chrs(chrs):
+            encoded = utf8_text(msg_assembled).encode('utf-8', errors='replace') + b'\x00'
         else:
             encoded = encode_body_cp437(msg_assembled) + b'\x00'
 
-        from_b = encode_body_cp437(msg.from_name or 'Sysop')[:35] + b'\x00'
-        to_b = encode_body_cp437(msg.to_name or 'All')[:35] + b'\x00'
-        subj_b = encode_body_cp437(msg.subject or '')[:71] + b'\x00'
+        # Header fields follow the message's charset, as sbbsecho's
+        # copy_hfield() does: UTF-8 for a UTF-8 message, cut on a
+        # character boundary.
+        from_b = encode_field(msg.from_name or 'Sysop', chrs, 35) + b'\x00'
+        to_b = encode_field(msg.to_name or 'All', chrs, 35) + b'\x00'
+        subj_b = encode_field(msg.subject or '', chrs, 71) + b'\x00'
         date_b = now.strftime('%d %b %y  %H:%M:%S').encode('ascii') + b'\x00'
 
         # FTS-0001 packed message header: msg_type + 12 routing bytes,

@@ -101,10 +101,12 @@ def _decode_charset(text: str, chrs: str = '') -> str:
         # all-or-nothing check. It's specific to @CHRS-declared wire
         # messages (a genuinely byte-oriented source), not the locally-
         # composed/mixed-content case the fix above addresses.
-        if any(ord(c) > 0xFF for c in text):
-            return text
-        raw = text.encode('latin-1', errors='replace')
-        return raw.decode('utf-8', errors='replace')
+        # Stored either as real Unicode (inbound UTF-8 is decoded on
+        # import; local messages are Unicode) or as the raw UTF-8 bytes.
+        # Real bug: the old latin-1 -> UTF-8 round trip turned stored
+        # real text such as 'cafe' with an accent into 'caf' + U+FFFD.
+        from ..features.wire_encoding import utf8_text
+        return utf8_text(text)
     if chrs_upper.startswith('LATIN-1') or chrs_upper.startswith('ISO-8859'):
         # Identity for any byte-representable char; genuine Unicode
         # chars pass through unchanged either way.

@@ -136,7 +136,7 @@ def _build_qwk_blob(user):
                 .filter(privacy)
                 .order_by(EchomailMessage.created_at).all())
         for m in rows:
-            body = (m.body or '').replace('\n', '\xe3')
+            body = m.body or ''
             # Real bug found live: a web-composed message can contain
             # genuine Unicode characters (pasted box-drawing art) rather
             # than latin-1-wrapped raw bytes -- encode_body_cp437()
@@ -144,7 +144,8 @@ def _build_qwk_blob(user):
             # encode('latin-1', errors='replace') silently turning them
             # into '?'.
             from ..features.wire_encoding import encode_body_cp437
-            body_bytes = encode_body_cp437(body)
+            # Separator added after encoding: see web/qwk_hub.py.
+            body_bytes = encode_body_cp437(body, m.chrs).replace(b'\n', b'\xe3')
             # Pad body to 128-byte blocks; minimum 1 block.
             block_count = max(1, (len(body_bytes) + 127) // 128 + 1)
             # Header is 128 bytes.
@@ -152,9 +153,11 @@ def _build_qwk_blob(user):
             number = f'{m.id:>7}'.encode('ascii')
             date = m.created_at.strftime('%m-%d-%y')[:8].encode('ascii')
             time = m.created_at.strftime('%H:%M')[:5].encode('ascii')
-            to = (m.to_name or '').upper()[:25].ljust(25).encode('cp437', errors='replace')
-            sender = (m.from_name or '?')[:25].ljust(25).encode('cp437', errors='replace')
-            subject = (m.subject or '')[:25].ljust(25).encode('cp437', errors='replace')
+            # Same encoder as the body, so a CP437 message's stored bytes
+            # go out unchanged and a UTF-8 one's text is converted.
+            to = encode_body_cp437((m.to_name or '').upper(), m.chrs)[:25].ljust(25)
+            sender = encode_body_cp437(m.from_name or '?', m.chrs)[:25].ljust(25)
+            subject = encode_body_cp437(m.subject or '', m.chrs)[:25].ljust(25)
             password = b' ' * 12
             ref = b' ' * 8
             num_blocks = f'{block_count:>6}'.encode('ascii')

@@ -36,6 +36,7 @@ from datetime import datetime, timedelta
 from ..core.tz import fmt_eastern
 
 from . import petscii_theme
+from .wire_encoding import local_chrs
 
 # Leaves room for a 2-line header + a prompt line on a real 25-row C64
 # screen, regardless of whether the session is 40 or 80 columns wide
@@ -778,6 +779,7 @@ async def _echo_compose(session, area_id, area_name, reply_to_name=None, reply_s
             body=body,
             tear_line=current_app.config.get('ECHOMAIL_TEAR_LINE', '--- ANetBBS v1.0'),
             origin_line=current_app.config.get('ECHOMAIL_ORIGIN_LINE', 'ANetBBS'),
+            chrs=local_chrs(body, subject, post_name, to_name),
             direction='outbound',
         )
         db.session.add(msg)

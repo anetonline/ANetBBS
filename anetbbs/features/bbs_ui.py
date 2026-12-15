@@ -21,6 +21,7 @@ import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from ..core.tz import fmt_eastern
+from .wire_encoding import local_chrs as _local_chrs
 
 logger = logging.getLogger(__name__)
 
@@ -905,11 +906,15 @@ class BBSMenuUI:
             # same as echomail, so the CP437/pipe-code decode it expects
             # is correct here too.
             from .anedit import launch_aneview, launch_anedit
+            # Private messages are Unicode text (web or ANEdit); the web
+            # reader shows them with 'LATIN-1' (no byte decode), and so
+            # does this one now. The CP437 decode it used turned
+            # 'Conexion' with an accented o into a <= sign.
             view_result = await launch_aneview(
                 self.session, body or '',
                 subject=subj or '(no subject)', from_name=who,
                 to_name=self.session.user.get('username', 'guest'),
-                date_str=ts,
+                date_str=ts, chrs='LATIN-1',
             )
             # Mark as read
             with _app().app_context():
@@ -2218,6 +2223,7 @@ class BBSMenuUI:
                     .limit(300).all())
             m_list = [(m.id, m.subject, m.from_name, m.to_name,
                        m.created_at, m.body) for m in msgs]
+            chrs_by_id = {m.id: (m.chrs or '') for m in msgs}
             aobj     = EchoArea.query.get(area_id)
             net_id   = aobj.network_id if aobj else None
             net_addr = (aobj.network.our_address or '1:1/1') if (aobj and aobj.network) else '1:1/1'
@@ -2299,6 +2305,7 @@ class BBSMenuUI:
                     from_name=frm or '?',
                     to_name=to or '?',
                     date_str=ts,
+                    chrs=chrs_by_id.get(m_list[last_sel][0], ''),
                 )
                 if view_result in ('reply', 'new'):
                     from .access_control import resolve_post_name
@@ -2313,7 +2320,13 @@ class BBSMenuUI:
                     if view_result == 'reply':
                         compose_to   = frm or 'All'
                         compose_subj = ('Re: ' + subj) if subj else 'Re: (no subject)'
-                        quote        = body_fixed
+                        # Quote the text as it reads (see the web
+                        # compose route): the stored CP437 bytes would
+                        # come back as Latin-1 letters in the editor.
+                        from ..web.render_msg import _decode_charset
+                        quote        = _decode_charset(
+                            body_fixed,
+                            chrs_by_id.get(m_list[last_sel][0], ''))
                     else:
                         compose_to   = 'All'
                         compose_subj = ''
@@ -2353,6 +2366,8 @@ class BBSMenuUI:
                                 body=body_out,
                                 tear_line=_tear,
                                 origin_line=_origin,
+                                chrs=_local_chrs(body_out, compose_subj,
+                                                 post_name, compose_to),
                                 direction='outbound',
                             )
                             _db2.session.add(em)
@@ -5465,6 +5480,7 @@ async def _compose_echomail(self):
             body=body,
             tear_line=_tear,
             origin_line=_origin,
+            chrs=_local_chrs(body, subject, post_name, to_name),
             direction='outbound',
         )
         db.session.add(em)
@@ -6517,7 +6533,15 @@ async def _sysop_echomail_areas(self, network_id, network_name):
         with _app().app_context():
             areas = (EchoArea.query.filter_by(network_id=network_id)
                      .order_by(EchoArea.tag).all())
-            return [(a.id, a.tag, a.is_active, a.is_subscribed, a.total_messages)
+            # Counted: EchoArea.total_messages only moves on network
+            # imports, never for local posts.
+            from sqlalchemy import func as _func
+            from anetbbs.models import db as _cdb, EchomailMessage as _CEM
+            counts = dict(
+                _cdb.session.query(_CEM.area_id, _func.count(_CEM.id))
+                .filter(_CEM.area_id.in_([a.id for a in areas]))
+                .group_by(_CEM.area_id).all()) if areas else {}
+            return [(a.id, a.tag, a.is_active, a.is_subscribed, counts.get(a.id, 0))
                     for a in areas]
 
     def render_row(idx, row, selected):

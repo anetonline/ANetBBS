@@ -10,6 +10,7 @@ from flask_wtf import FlaskForm
 from sqlalchemy.exc import OperationalError
 
 from ..echomail.kludges import make_msgid
+from ..features.wire_encoding import local_chrs
 from ..models import (db, EchoArea, EchomailMessage, EchomailReadStatus,
                        EchomailNetwork, EchomailLastRead, BinkPHoldQueue,
                        QWKNodeLastSent, maybe_tag_ansi_subject)
@@ -130,6 +131,20 @@ def _unread_counts(area_ids):
     )
 
 
+def _message_counts(area_ids):
+    """{area_id: messages this user can see}. Counted, not read from
+    EchoArea.total_messages: that counter only moves on network imports,
+    so an area with one imported and one local post showed '1 total'
+    above two listed messages."""
+    from sqlalchemy import func
+    if not area_ids:
+        return {}
+    return dict(
+        db.session.query(EchomailMessage.area_id, func.count(EchomailMessage.id))
+        .filter(EchomailMessage.area_id.in_(area_ids), _privacy())
+        .group_by(EchomailMessage.area_id).all())
+
+
 @echomail_bp.route('/')
 @login_required
 def index():
@@ -186,6 +201,7 @@ def network(network_id):
 
     return render_template('echomail/network.html',
                            net=net, groups=groups, area_ids=area_ids,
+                           msg_counts=_message_counts(area_ids),
                            total_unread=sum(uc.values()))
 
 
@@ -480,7 +496,13 @@ def compose(area_id, reply_to_id=None):
             form.to_name.data = original.from_name or ''
             subj = original.subject or ''
             form.subject.data = subj if subj.startswith('Re:') else f'Re: {subj}'
-            quoted = '\n'.join(f'> {line}' for line in (original.body or '').splitlines())
+            # Quote the text as it reads, not as stored: a CP437 message
+            # holds raw bytes, so a box line would be quoted as 'A-umlaut'
+            # characters (and the reply, labelled UTF-8, sends those).
+            from .render_msg import _decode_charset
+            quoted = '\n'.join(
+                f'> {line}' for line in
+                _decode_charset(original.body or '', original.chrs or '').splitlines())
             form.body.data = f'\n\n--- {original.from_name} wrote:\n{quoted}\n'
 
     if form.validate_on_submit():
@@ -571,6 +593,7 @@ def compose(area_id, reply_to_id=None):
             body=body,
             tear_line=tear,
             origin_line=origin,
+            chrs=local_chrs(body, subject_data, post_name, form.to_name.data),
             direction='outbound',
         )
         db.session.add(msg)
