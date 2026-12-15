@@ -86,6 +86,23 @@ def _init_buffers():
 
 
 def _get_main_pid(unit: str) -> Optional[int]:
+    """The unit's main process ID, or None when it isn't running.
+
+    On the Windows build there is no systemctl: the service's own
+    supervisor runs each program and reports its PID (the charts were
+    empty there until this asked it). Everywhere else, systemctl.
+    """
+    from . import control
+    if control._RUNTIME == 'windows':
+        try:
+            pid = int(control._unit_state_windows(unit).get('MainPID') or 0)
+        except (TypeError, ValueError):
+            return None
+        return pid if pid > 0 else None
+    return _get_main_pid_systemd(unit)
+
+
+def _get_main_pid_systemd(unit: str) -> Optional[int]:
     """MainPID via systemctl. Returns None for inactive units.
 
     Real bug found live: under gunicorn+eventlet (the actual runtime

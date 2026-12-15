@@ -214,10 +214,15 @@
 <div id="scc-no-psutil" class="scc-na-banner" style="display:none;">
     <i class="bi bi-info-circle"></i>
     <strong>Live graphs unavailable</strong> — <code>psutil</code> isn't
-    installed in the gunicorn venv. Run <code>sudo bash update.sh</code>
+    installed.
+    {% if runtime == 'windows' %}
+    Run ANetBBS Setup again to repair the install.
+    {% else %}
+    Run <code>sudo bash update.sh</code>
     on this host (the v1.0a2.26+ tarball adds it to requirements.txt) or
     install manually:
     <code>venv/bin/pip install psutil&gt;=5.9.0 && systemctl restart anetbbs-web</code>.
+    {% endif %}
 </div>
 
 <!-- ====== Services grid ====== -->
@@ -227,7 +232,7 @@
         <div class="d-flex justify-content-between align-items-start">
             <div>
                 <h5><i class="bi {{ s.icon }}"></i> {{ s.label }}</h5>
-                <div class="scc-unit">{{ s.unit }}.service</div>
+                <div class="scc-unit">{{ s.unit_display }}</div>
             </div>
             <span class="scc-pill {{ 'up' if s.is_running else ('down' if s.active in ['failed','inactive'] else 'partial') }}"
                   data-role="state-pill">
@@ -319,6 +324,7 @@
 {% endfor %}
 </div>
 
+{% if runtime != 'windows' %}
 <div class="alert alert-info small">
     <i class="bi bi-info-circle"></i>
     <strong>Note:</strong> Start / Stop / Restart calls
@@ -327,6 +333,7 @@
     refresh that file automatically — if a button reports "permission
     denied," re-run <code>sudo bash update.sh</code> on this host.
 </div>
+{% endif %}
 
 <!-- ====== Journal modal ====== -->
 <div class="modal fade scc-journal-modal" id="scc-journal" tabindex="-1" aria-hidden="true">
@@ -413,6 +420,10 @@ const SCC_UNIT_COLORS = {
     'anetbbs-binkp':       '#ff8c42',
 };
 const SCC_UNIT_LIST = Object.keys(SCC_UNIT_COLORS);
+// What each service is called on this host (the program name on Windows).
+const SCC_UNIT_NAMES = {{ services | map(attribute='unit') | list | tojson }}.reduce(
+    (m, u, i) => (m[u] = {{ services | map(attribute='unit_display') | list | tojson }}[i], m), {});
+const sccUnitName = u => (SCC_UNIT_NAMES[u] || u).replace(/\.service$/, '');
 
 function pillClass(s) {
     if (s.is_running) return 'up';
@@ -558,7 +569,7 @@ function buildAggregate(canvas, yLabel, fillStack) {
     return new Chart(canvas, {
         type: 'line',
         data: {labels: [], datasets: SCC_UNIT_LIST.map(u => ({
-            label: u, data: [], borderColor: SCC_UNIT_COLORS[u],
+            label: sccUnitName(u), data: [], borderColor: SCC_UNIT_COLORS[u],
             backgroundColor: SCC_UNIT_COLORS[u] + (fillStack ? '55' : '11'),
             fill: fillStack ? 'origin' : false,
             borderWidth: 1.5, pointRadius: 0, tension: 0.25,

@@ -335,6 +335,15 @@ def _unit_state_windows(unit):
     return state
 
 
+def unit_display_name(unit):
+    """What the sysop knows this service as: its program name under the
+    Windows service ('web', 'terminal', ...), else the systemd unit."""
+    if _RUNTIME == 'windows':
+        from ..winsvc.programs import UNIT_TO_PROGRAM
+        return UNIT_TO_PROGRAM.get(unit, unit)
+    return unit + '.service'
+
+
 def _unit_state(unit):
     if _RUNTIME == 'windows':
         return _unit_state_windows(unit)
@@ -443,6 +452,7 @@ def _enrich_unit(cfg, spec):
 
     return {
         'unit': spec['unit'],
+        'unit_display': unit_display_name(spec['unit']),
         'label': spec['label'],
         'desc': spec['desc'],
         'icon': spec.get('icon', 'bi-gear'),
@@ -477,6 +487,7 @@ def index():
     # "Loading…" placeholder convention.
     return render_template('admin/control.html',
                            services=services,
+                           runtime=_RUNTIME,
                            summary={'running': running,
                                     'total': total,
                                     'listener_problems': listener_problems})
