@@ -253,5 +253,16 @@ class DefaultBrowserTests(unittest.TestCase):
         self.assertNotIn("'Microsoft', 'Edge'", src)
 
 
+
+class ControlCenterIdleCpuTests(unittest.TestCase):
+    def test_no_endless_animation(self):
+        # Measured on the Windows VM (no GPU, Chrome paints in software):
+        # the endless status-dot and trace animations kept the Control
+        # Center window at about 23% of four cores in headless Chrome and
+        # much more in a real window; finite runs idle like a still page.
+        css = (ROOT / 'anetbbs/winsvc/cc/app.css').read_text(encoding='utf-8')
+        self.assertNotIn('infinite', css)
+
+
 if __name__ == '__main__':
     unittest.main()
