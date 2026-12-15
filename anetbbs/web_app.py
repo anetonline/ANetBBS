@@ -2495,6 +2495,23 @@ def _create_default_data():
                     nodelist_domain='anothernetwork' if _fnodelist else None,
                 ))
     db.session.commit()
+    # Give each of these areas its folder. Uploads and file echoes create
+    # one when the first file arrives, but until then every listing
+    # refresh failed with "cannot find the path" and the area showed
+    # nothing. Only folders inside our own data/files are made; a path a
+    # sysop pointed elsewhere (a NAS share, say) is left to them.
+    _files_root = os.path.realpath(os.path.join(_ca2.config['DATA_DIR'], 'files'))
+    for _farea in FileArea.query.filter(FileArea.tag.like('ANN.FILES.%')).all():
+        _fpath = _farea.storage_path
+        if not _fpath or os.path.isdir(_fpath):
+            continue
+        if os.path.dirname(os.path.realpath(_fpath)) != _files_root:
+            continue
+        try:
+            os.makedirs(_fpath, exist_ok=True)
+        except OSError as _ferr:
+            _ca2.logger.warning("File area %s: could not create %s: %s",
+                                _farea.tag, _fpath, _ferr)
 
     # Weekly nodelist generation -- only meaningful on the hub install
     # (REGISTRY_MODE_ENABLED); a peer install has no downstream BinkPNode
