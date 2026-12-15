@@ -544,7 +544,8 @@ def generate_sfdoors_dat(user, node_number, minutes_remaining=60, bbs_name='ANet
 
 
 def generate_bbsdev_drp(user, node_number, minutes_remaining=60, bbs_name='ANetBBS',
-                        output_path=None, sysop_name=None, window_size=None):
+                        output_path=None, sysop_name=None, window_size=None,
+                        comm_handle=None):
     """
     Generate a BBSDEV.DRP drop file (RealDeuce's bbsdev.drp spec,
     https://github.com/RealDeuce/bbsdev.drp) -- a newer, UTF-8/CRLF-
@@ -598,6 +599,10 @@ def generate_bbsdev_drp(user, node_number, minutes_remaining=60, bbs_name='ANetB
             bug this fixes (screen width/height lines hardcoded to
             80x24 regardless of the session's actual size). Falls back
             to (80, 24) when not supplied or malformed.
+        comm_handle: Windows only: the inherited socket handle the door
+            talks to the caller on. Written as the spec's "socket"
+            communications type with the handle as its parameter
+            (Windows has no PTY to hand over as stdio). None means stdio.
 
     Returns:
         String content of the drop file
@@ -635,8 +640,8 @@ def generate_bbsdev_drp(user, node_number, minutes_remaining=60, bbs_name='ANetB
 
     lines = [
         '1.0',                          # 1: Format version
-        'stdio',                        # 2: Communications type
-        '',                             # 3: Communications parameters (empty for stdio)
+        'stdio' if comm_handle is None else 'socket',   # 2: Communications type
+        '' if comm_handle is None else str(int(comm_handle)),  # 3: parameters (socket handle)
         username,                       # 4: User alias
         str(user_id),                   # 5: Unique user key (opaque; the DB user id)
         str(cols),                      # 6: Screen width
@@ -786,6 +791,7 @@ def write_drop_file(user, game, node_number, minutes_remaining=60,
         generate_sfdoors_dat(user, node_number, minutes_remaining, bbs_name, output_path)
     elif drop_type == 'bbsdev.drp':
         generate_bbsdev_drp(user, node_number, minutes_remaining, bbs_name, output_path,
-                            sysop_name=sysop_name, window_size=window_size)
+                            sysop_name=sysop_name, window_size=window_size,
+                            comm_handle=comm_handle)
 
     return output_path

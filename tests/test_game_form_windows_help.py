@@ -87,13 +87,14 @@ class GameFormWindowsHelpTests(unittest.TestCase):
         self.assertNotIn('sudo apt install dosemu2', html)
         self.assertNotIn('Use DOSBox/dosemu2', html)
         for label in ('Mystic BBS Python Game (not on Windows yet)',
-                      'Mystic BBS Pascal Script (.mps) (not on Windows yet)',
-                      'Synchronet JS Game (not on Windows yet)'):
+                      'Mystic BBS Pascal Script (.mps) (not on Windows yet)'):
             self.assertIn(label, html)
         self.assertIn("isn't available on Windows yet", html)
         # Types that do run on Windows are not marked.
-        self.assertNotIn('Native/Script Door Game (not on Windows yet)', html)
-        self.assertNotIn('DOS Door Game (DOSBox) (not on Windows yet)', html)
+        for label in ('Native/Script Door Game', 'DOS Door Game (DOSBox)',
+                      'Synchronet JS Game', 'Built-in Python Game (in-process, e.g. ANetCRAFT)'):
+            self.assertNotIn(f'{label} (not on Windows yet)', html)
+            self.assertIn(label, html)
 
     def test_linux_host_keeps_dosemu2_details(self):
         html = self._get(f'/admin/games/{self.game_id}/edit', 'posix')

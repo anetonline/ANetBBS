@@ -105,11 +105,11 @@ def _spawn_headless_maint(app):
                                       node_number=1, bbs_name='ANetBBS')
 
     try:
-        with open(compat_path) as f:
+        with open(compat_path, encoding='utf-8') as f:
             compat_src = f.read()
-        with open(os.path.join(tw2_dir, 'maint_headless.js')) as f:
+        with open(os.path.join(tw2_dir, 'maint_headless.js'), encoding='utf-8') as f:
             maint_prologue = f.read()
-        with open(tw2_js) as f:
+        with open(tw2_js, encoding='utf-8', errors='replace') as f:
             tw2_src = f.read()
     except OSError as exc:
         return False, f'read failed: {exc}'
@@ -171,7 +171,7 @@ def _spawn_headless_maint(app):
 
     fd, run_path = tempfile.mkstemp(suffix='_tw2_maint.js', prefix='anetbbs_')
     try:
-        with open(fd, 'w') as f:
+        with open(fd, 'w', encoding='utf-8') as f:
             f.write(combined)
 
         # Make sure the tw2 DB env var is set the same way door_runner
@@ -180,13 +180,21 @@ def _spawn_headless_maint(app):
         db_dir = os.path.join(_install_root(), 'data', 'sbbs_doors', 'tw2', 'db')
         os.makedirs(db_dir, exist_ok=True)
         env['ANETBBS_TW2_DB_DIR'] = db_dir
+        # No caller: no stdin, and none of the shim's Windows pipe input
+        # layer, whose exit discards the exit code this checks.
+        env['ANETBBS_PIPE_STDIO'] = '0'
 
-        node = os.environ.get('NODEJS_PATH', '/usr/bin/node')
+        if os.name == 'nt':
+            from .door_runner import _windows_node
+            node = os.environ.get('NODEJS_PATH') or _windows_node()
+        else:
+            node = os.environ.get('NODEJS_PATH', '/usr/bin/node')
         try:
             proc = subprocess.run(
                 [node, run_path],
-                cwd=tw2_dir, env=env,
+                cwd=tw2_dir, env=env, stdin=subprocess.DEVNULL,
                 capture_output=True, timeout=180, text=True,
+                encoding='utf-8', errors='replace',
             )
         except subprocess.TimeoutExpired:
             return False, 'headless maint timed out after 180s'

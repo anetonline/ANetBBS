@@ -183,9 +183,10 @@
             {% endif %}
             {% if host_is_windows %}
             <div class="col-12">
-                <small class="text-muted">On Windows, DOS doors run in DOSBox-X. Put the portable
-                DOSBox-X build in <code>tools\dosbox-x\</code> inside the BBS data folder, install it
-                under Program Files, or set <code>DOSBOX_X_PATH</code> to <code>dosbox-x.exe</code>.
+                <small class="text-muted">On Windows, DOS doors run in DOSBox-X, which ANetBBS Setup
+                downloads if you ticked it. Without that, put the portable DOSBox-X build in
+                <code>tools\dosbox-x\</code> inside the BBS data folder, install it under Program
+                Files, or set <code>DOSBOX_X_PATH</code> to <code>dosbox-x.exe</code>.
                 The BBS loads the bundled BNU FOSSIL driver on COM1 for you, so set the
                 door to COM1 (FOSSIL); the caller reaches it over a null-modem link.</small>
             </div>
@@ -367,8 +368,9 @@
     <div id="section_door_synchronet" class="game-type-section">
         <div class="section-header"><i class="bi bi-filetype-js"></i> Synchronet JS Settings</div>
         {% if host_is_windows %}
-        <div class="alert alert-warning py-2 mb-2">This door type isn't available on Windows yet,
-            so a game of this type can't start on this BBS.</div>
+        <div class="form-text mb-2">On Windows these games run on the Node.js that ANetBBS Setup
+            downloads (tick "Download Node.js" when you run Setup), or on Synchronet's own
+            jsexec.exe if it is in C:\sbbs\exec or the Exec Dir below.</div>
         {% endif %}
         <div class="row g-3 mb-2">
             <div class="col-md-6">

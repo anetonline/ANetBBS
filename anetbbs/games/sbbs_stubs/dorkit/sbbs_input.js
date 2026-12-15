@@ -32,6 +32,7 @@ if (typeof ai !== 'undefined' && typeof dk !== 'undefined'
 // immediately with whatever bytes are ready, or after 0.1 s waits 0 bytes.
 // This makes our per-iteration callback fast even when no input arrives.
 (function () {
+    if (typeof _anetPipeStdio !== 'undefined' && _anetPipeStdio) return;  // Windows: no stty
     var cp = (typeof _node_require === 'function')
         ? _node_require('child_process')
         : require('child_process');
@@ -54,7 +55,10 @@ if (typeof dk !== 'undefined' && dk.console
     var _readbuf = Buffer.alloc(1);
     dk.console.input_queue_callback.push(function () {
         try {
-            var n = _fs_lib.readSync(0, _readbuf, 0, 1, null);
+            // Windows: the same 0.1 s wait, on the shim's pipe reader.
+            var n = (typeof _anetPipeStdio !== 'undefined' && _anetPipeStdio)
+                ? _anetPipeStdinRead(_readbuf, 0, 1, 100)
+                : _fs_lib.readSync(0, _readbuf, 0, 1, null);
             if (n > 0 && typeof ai !== 'undefined') {
                 ai.add(String.fromCharCode(_readbuf[0]));
             }

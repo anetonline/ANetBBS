@@ -606,22 +606,26 @@ function DeletePlayer(player)
 	if (player === undefined)
 		return;
 
-	/* Delete player */
+	/* Delete player. ANetBBS: remember the sector before ReInit() resets
+	 * it, so the ship is removed from the sector it is really in. */
+	var oldSector=player.Sector;
 	player.ReInit();
 	player.UserNumber=0;
 	player.Alias="<Deleted>";
+	player.Sector=oldSector;
 	db.lock(Settings.DB,'sectors.'+player.Sector,LOCK_WRITE);
 	sector=db.read(Settings.DB,'sectors.'+player.Sector,LOCK_WRITE);
-	for(i=0; i<sector.Ships.length; i++) {
+	for(i=0; sector && sector.Ships && i<sector.Ships.length; i++) {
 		if(sector.Ships[i]==player.Record) {
 			sector.Ships.splice(i,1);
 			i--;
 		}
 	}
-	db.write(Settings.DB,'sectors.'+player.Sector,sector);
+	if(sector)
+		db.write(Settings.DB,'sectors.'+player.Sector,sector);
 	player.Sector=0;
 	player.Put();
-	db.unlock(Settings.DB,'sectors.'+player.Sector);
+	db.unlock(Settings.DB,'sectors.'+oldSector);
 	/* Set fighter owner to "Deleted Player" */
 	var i;
 	db.lock(Settings.DB,'sectors',LOCK_WRITE);
@@ -636,7 +640,7 @@ function DeletePlayer(player)
 	db.lock(Settings.DB,'updates',LOCK_WRITE);
 	var updates=db.read(Settings.DB,'updates');
 	for(i=0; i<updates.length; i++) {
-		if(updates[i].To==player.Record && !msg.Read) {
+		if(updates[i].To==player.Record && !updates[i].Read) {	/* ANetBBS: was msg (never set) */
 			updates.splice(i,1);
 			i--;
 		}
@@ -650,7 +654,7 @@ function DeletePlayer(player)
 	db.lock(Settings.DB,'radio',LOCK_WRITE);
 	var radio=db.read(Settings.DB,'radio');
 	for(i=0; i<radio.length; i++) {
-		if(radio[i].To==player.Record && !msg.Read) {
+		if(radio[i].To==player.Record && !radio[i].Read) {	/* ANetBBS: was msg (never set) */
 			radio.splice(i,1);
 			i--;
 		}
@@ -722,6 +726,7 @@ function LoadPlayer()
 	var playerNum=0;
 
 	for(var done=false; !done;) {
+		var deleted=false;
 		db.lock(Settings.DB,'players',LOCK_WRITE);
 		allplayers=db.read(Settings.DB,'players');
 		if(!allplayers) {
@@ -735,7 +740,15 @@ function LoadPlayer()
 			player=allplayers[i];
 			if(player.QWKID==system.qwk_id && player.UserNumber == user.number && (!file_exists(system.data_dir+format("user/%04d.tw2",player.UserNumber)))) {
 				db.unlock(Settings.DB,'players');
-				DeletePlayer(player);
+				/* ANetBBS: pass a Player record (as maint.js does), not the
+				 * raw db object, which has no ReInit()/Put(). Upstream bug:
+				 * a new player who left before their first turn could
+				 * never enter the game again. */
+				DeletePlayer(players.Get(i));
+				/* ...and scan again: the freed slot is now a new one. */
+				deleted=true;
+				player=undefined;
+				firstnew=undefined;
 				break;
 			}
 			if(player.UserNumber==0 && firstnew==undefined)
@@ -746,7 +759,8 @@ function LoadPlayer()
 				break;
 			}
 		}
-		done=true;
+		if(!deleted)
+			done=true;
 	}
 	if(player==undefined || player.UserNumber!=user.number) {
 		player=players.GetLocked(firstnew);

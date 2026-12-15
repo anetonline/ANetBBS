@@ -58,7 +58,9 @@ var _vm = _node_require('vm');
 // which never worked through the gunicorn-spawned PTY chain. DSR's
 // navigation+lightbar still work; image-view path is unsupported.)
 
-try {
+// Windows: stdin is a pipe from win_stdio_door.py, which is already raw
+// (no line buffering, no echo); there is no stty or /dev/tty to call.
+if (process.platform !== 'win32' && process.env.ANETBBS_PIPE_STDIO !== '1') try {
     var _cp_init = _node_require('child_process');
     // -icanon -echo  : raw mode (no line buffering, no local echo)
     // -icrnl         : DON'T translate CR→NL so Enter delivers \r as the
@@ -166,14 +168,100 @@ if (typeof Array.prototype.toSource !== 'function') {
 // explicitly, synchronously, at every blocking stdin-read call site in
 // this file (see _readKey, _readLine, Queue.prototype.read/poll) to
 // guarantee anything buffered lands before any read can block.
+// === Windows: stdin/stdout are pipes (win_stdio_door.py), not a terminal ===
+// Node writes to a pipe on Windows in the background, so a screen queued
+// before a blocking readSync() would never be sent: write synchronously
+// instead. And there is no stty for timed reads: a worker thread reads
+// stdin into a shared ring buffer, and the main thread waits on it with
+// Atomics.wait(timeout). ANETBBS_PIPE_STDIO=1 selects the same path
+// elsewhere (tests).
+// ANETBBS_PIPE_STDIO=0 turns it off: a run with no caller (headless TW2
+// maintenance) keeps Node's own exit, and with it the exit code.
+var _PIPE_STDIO = process.env.ANETBBS_PIPE_STDIO === '0' ? false
+    : (process.platform === 'win32' || process.env.ANETBBS_PIPE_STDIO === '1');
+var _pipeIn = null;
+if (_PIPE_STDIO) {
+    var _wt = _node_require('worker_threads');
+    var _pipeCtl = new Int32Array(new SharedArrayBuffer(12));   // [write, read, eof]
+    var _pipeData = new Uint8Array(new SharedArrayBuffer(65536));
+    var _pipeWorker = new _wt.Worker(
+        "const { workerData } = require('worker_threads'); const fs = require('fs');" +
+        "const ctl = new Int32Array(workerData.ctl), data = new Uint8Array(workerData.data);" +
+        "const N = data.length, b = Buffer.alloc(4096);" +
+        "for (;;) { let n = 0;" +
+        "  try { n = fs.readSync(0, b, 0, b.length, null); }" +
+        "  catch (e) { if (e.code === 'EAGAIN') { Atomics.wait(ctl, 2, 0, 20); continue; } n = 0; }" +
+        "  if (n <= 0) { Atomics.store(ctl, 2, 1); Atomics.add(ctl, 0, 0); Atomics.notify(ctl, 0); break; }" +
+        "  for (let i = 0; i < n; i++) {" +
+        "    let w = Atomics.load(ctl, 0);" +
+        "    while ((w + 1) % N === Atomics.load(ctl, 1)) Atomics.wait(ctl, 1, Atomics.load(ctl, 1), 50);" +
+        "    data[w] = b[i]; Atomics.store(ctl, 0, (w + 1) % N); }" +
+        "  Atomics.notify(ctl, 0); }",
+        { eval: true, workerData: { ctl: _pipeCtl.buffer, data: _pipeData.buffer } });
+    _pipeWorker.unref();
+    _pipeIn = { ctl: _pipeCtl, data: _pipeData };
+    // Node's process.exit() waits for worker threads, and the reader above
+    // sits in a blocking read until the caller's next keystroke, so a door
+    // calling exit() would hang there. Run the exit hooks, send what's
+    // left, then end the process directly. (Ending without exit() is fine:
+    // the worker is unref'd.) The door's exit code is not kept; nothing in
+    // ANetBBS uses a JS door's exit code. Async stdin reads hang exit()
+    // the same way, so they are no way around this.
+    var _pipeExiting = false;
+    process.exit = function (code) {
+        if (_pipeExiting) return;
+        _pipeExiting = true;
+        if (typeof code === 'number') process.exitCode = code;
+        try { process.emit('exit', process.exitCode || 0); } catch (_) {}
+        try { _flushStdoutNow(); } catch (_) {}
+        process.kill(process.pid, 'SIGKILL');
+    };
+}
+// Read up to len bytes of caller input into buf at off. timeoutMs: undefined
+// or null waits for input; a number waits at most that long. Returns the
+// byte count, 0 on timeout or hang-up. Only used when _PIPE_STDIO.
+function _pipeStdinRead(buf, off, len, timeoutMs) {
+    var ctl = _pipeIn.ctl, data = _pipeIn.data, N = data.length;
+    var r = Atomics.load(ctl, 1), w = Atomics.load(ctl, 0);
+    if (w === r) {
+        if (Atomics.load(ctl, 2)) return 0;
+        Atomics.wait(ctl, 0, w, (timeoutMs === undefined || timeoutMs === null) ? Infinity : Math.max(0, timeoutMs));
+        w = Atomics.load(ctl, 0);
+        if (w === r) return 0;
+    }
+    var n = 0;
+    while (n < len && r !== w) { buf[off + n] = data[r]; r = (r + 1) % N; n++; }
+    Atomics.store(ctl, 1, r);
+    Atomics.notify(ctl, 1);
+    return n;
+}
+// For scripts run through load() (dorkit's sbbs_input.js), which see only
+// globals.
+global._anetPipeStdio = _PIPE_STDIO;
+global._anetPipeStdinRead = _pipeStdinRead;
+
 var _stdoutPending = [];
 var _stdoutFlushScheduled = false;
+function _writeAllSync(buf) {
+    var off = 0;
+    while (off < buf.length) {
+        try { off += _fs.writeSync(1, buf, off, buf.length - off); }
+        catch (e) { if (e.code === 'EAGAIN') continue; return; }
+    }
+}
 function _flushStdoutNow() {
     _stdoutFlushScheduled = false;
     if (_stdoutPending.length === 0) return;
     var chunks = _stdoutPending;
     _stdoutPending = [];
     var buf = (chunks.length === 1) ? chunks[0][0] : Buffer.concat(chunks.map(function (c) { return c[0]; }));
+    if (_PIPE_STDIO) {
+        _writeAllSync(buf);
+        for (var i = 0; i < chunks.length; i++) {
+            if (chunks[i][1]) { try { chunks[i][1](); } catch (_) {} }
+        }
+        return;
+    }
     var origWriteFn = _stdoutPatchedOrigWrite;
     origWriteFn(buf, function () {
         for (var i = 0; i < chunks.length; i++) {
@@ -231,6 +319,10 @@ function _readKey(timeoutMs) {
     _flushStdoutNow();
     try {
         var buf = Buffer.alloc(1);
+        if (_PIPE_STDIO) {
+            var pn = _pipeStdinRead(buf, 0, 1, (timeoutMs && timeoutMs > 0) ? timeoutMs : null);
+            return pn > 0 ? buf.toString('binary') : '';
+        }
         if (timeoutMs && timeoutMs > 0) {
             var cp = _node_require('child_process');
             var ds = Math.max(1, Math.round(timeoutMs / 100));
@@ -307,7 +399,11 @@ function _readLine(maxlen, initial) {
         try {
             var b = Buffer.alloc(1);
             _flushStdoutNow();
-            _fs.readSync(0, b, 0, 1);
+            if (_PIPE_STDIO) {
+                if (_pipeStdinRead(b, 0, 1, null) <= 0) break;   // hung up
+            } else {
+                _fs.readSync(0, b, 0, 1);
+            }
             var ch = b.toString('utf8');
             if (ch === '\r' || ch === '\n') {
                 process.stdout.write('\r\n');
@@ -1321,7 +1417,7 @@ Queue.prototype.read = function () {
         try {
             var b = Buffer.alloc(1);
             _flushStdoutNow();
-            var n = _fs.readSync(0, b, 0, 1, null);
+            var n = _PIPE_STDIO ? _pipeStdinRead(b, 0, 1, null) : _fs.readSync(0, b, 0, 1, null);
             if (n > 0) {
                 return String.fromCharCode(b[0]);
             }
@@ -3924,6 +4020,7 @@ def write_compat_script(game, user, node_number, bbs_name='ANetBBS'):
         suffix='_synchronet_compat.js',
         delete=False,
         prefix='anetbbs_',
+        encoding='utf-8',  # the shim has non-ASCII text; Windows defaults to cp1252
     )
     tmp.write(script)
     tmp.close()

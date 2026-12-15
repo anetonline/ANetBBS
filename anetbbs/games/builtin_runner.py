@@ -29,9 +29,13 @@ Key design decisions
 import asyncio
 import os
 import sys
-import termios
 import threading
-import tty
+
+try:
+    import termios
+    import tty
+except ImportError:  # Windows: stdin is a pipe from win_stdio_door, already raw
+    termios = tty = None
 
 
 class _StdioSession:
@@ -174,11 +178,12 @@ def main():
 
     # Raw mode: single keypresses reach the game without waiting for Enter.
     old_tc = None
-    try:
-        old_tc = termios.tcgetattr(0)
-        tty.setraw(0)
-    except Exception:
-        pass
+    if termios is not None:
+        try:
+            old_tc = termios.tcgetattr(0)
+            tty.setraw(0)
+        except Exception:
+            pass
 
     from flask import Flask
     from anetbbs.config import get_config

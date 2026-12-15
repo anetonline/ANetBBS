@@ -29,14 +29,18 @@ if not IS_WINDOWS:
     import termios
 
 # Door types Windows can run today: a native Win32/Win64 program that
-# reads DOOR32.SYS and talks over the socket it names, and a DOS door
-# run in DOSBox-X (its COM1 dials the same TCP bridge as on Linux).
-WINDOWS_DOOR_TYPES = ('door_native', 'door_dos')
+# reads DOOR32.SYS and talks over the socket it names; a DOS door run in
+# DOSBox-X (its COM1 dials the same TCP bridge as on Linux); and doors
+# that talk over stdin/stdout (Synchronet JS, built-in Python games), run
+# behind win_stdio_door.py's pipe relay.
+WINDOWS_STDIO_DOOR_TYPES = ('door_synchronet', 'builtin_python')
+WINDOWS_DOOR_TYPES = ('door_native', 'door_dos') + WINDOWS_STDIO_DOOR_TYPES
 # Door types this launcher refuses on Windows. dosemu2 exists only on
-# Linux; Mystic Python/.mps and Synchronet JS doors have no Windows
-# launcher yet. The game form labels these so a sysop knows up front.
+# Linux; Mystic Python/.mps doors rely on the Linux terminal's line editing
+# (or on Mystic itself) and have no Windows launcher yet. The game form
+# labels these so a sysop knows up front.
 WINDOWS_LINUX_ONLY_DOOR_TYPES = ('door_dosemu',)
-WINDOWS_NOT_YET_DOOR_TYPES = ('door_mystic', 'door_mystic_mps', 'door_synchronet')
+WINDOWS_NOT_YET_DOOR_TYPES = ('door_mystic', 'door_mystic_mps')
 
 logger = logging.getLogger(__name__)
 
@@ -321,6 +325,10 @@ def _find_jsexec(game):
     sbbs_exec = os.environ.get('SBBSEXEC') or os.environ.get('SBBS_EXEC')
     if sbbs_exec:
         candidates.append(os.path.join(sbbs_exec, 'jsexec') if os.path.isdir(sbbs_exec) else sbbs_exec)
+    if IS_WINDOWS:
+        if exec_dir:
+            candidates.append(os.path.join(exec_dir, 'jsexec.exe'))
+        candidates.append(r'C:\sbbs\exec\jsexec.exe')
     candidates.extend([
         '/sbbs/exec/jsexec',
         '/opt/synchronet/exec/jsexec',
@@ -697,12 +705,15 @@ def _build_command(game, node_number, bbs_name='ANetBBS', user=None,
             return [jsexec, script], cwd
 
         # Fallback: Node.js + compat shim
-        node_path = os.environ.get('NODEJS_PATH', '/usr/bin/node')
+        node_path = os.environ.get('NODEJS_PATH') or (
+            _windows_node() if IS_WINDOWS else '/usr/bin/node')
         if not os.path.isfile(node_path):
             raise FileNotFoundError(
                 f'Neither jsexec (set SBBS_JSEXEC env or install Synchronet) '
                 f'nor Node.js found at {node_path!r}. '
-                'Install nodejs (apt install nodejs) or set NODEJS_PATH env var.'
+                + ('Run ANetBBS Setup again with "Download Node.js" ticked, '
+                   'or set NODEJS_PATH.' if IS_WINDOWS else
+                   'Install nodejs (apt install nodejs) or set NODEJS_PATH env var.')
             )
         from .synchronet_compat import write_compat_script
         compat_path = write_compat_script(game, user, node_number, bbs_name)
@@ -713,7 +724,7 @@ def _build_command(game, node_number, bbs_name='ANetBBS', user=None,
         import json
         import tempfile
         try:
-            with open(compat_path, 'r') as f:
+            with open(compat_path, 'r', encoding='utf-8') as f:
                 compat_src = f.read()
             if not os.path.isfile(script):
                 raise FileNotFoundError(f'Synchronet script not found: {script!r}')
@@ -804,7 +815,8 @@ def _build_command(game, node_number, bbs_name='ANetBBS', user=None,
             "}\n"
         )
         tmp = tempfile.NamedTemporaryFile(mode='w', suffix='_synchronet_run.js',
-                                          prefix='anetbbs_', delete=False)
+                                          prefix='anetbbs_', delete=False,
+                                          encoding='utf-8')
         tmp.write(combined)
         tmp.close()
         if temp_files_out is not None:
@@ -879,14 +891,45 @@ def _build_command(game, node_number, bbs_name='ANetBBS', user=None,
         _module = getattr(game, 'web_game_module', '') or ''
         if not _module:
             raise ValueError('builtin_python game has no web_game_module set')
+        if IS_WINDOWS:
+            import tempfile as _tempfile
+            return [_sys.executable, _runner, _module], _tempfile.gettempdir()
         return [_sys.executable, _runner, _module], '/tmp'  # nosec B108 -- subprocess cwd scratch default
 
     raise ValueError(f'Unsupported door game_type: {game.game_type!r}')
 
 
+def _windows_stdio_relay(cmd, handle, onlcr):
+    """Wrap a stdin/stdout door's command in win_stdio_door.py's relay.
+
+    The relay is started like a DOOR32 door with the caller's socket handle.
+    onlcr: the door relies on a Linux terminal turning "\\n" into "\\r\\n"
+    (Synchronet JS doors under the Node shim leave output processing on).
+    """
+    import sys as _sys
+    python = os.path.join(os.path.dirname(_sys.executable), 'python.exe')
+    if not os.path.isfile(python):
+        python = _sys.executable
+    relay = [python, '-m', 'anetbbs.games.win_stdio_door', '--socket', str(handle)]
+    if onlcr:
+        relay.append('--onlcr')
+    return relay + ['--'] + list(cmd)
+
+
+def _windows_node():
+    """Node.js on Windows: the copy setup downloaded, else one on PATH."""
+    import shutil
+    bundled = os.path.join(_install_root_for_logs(), 'node', 'node.exe')
+    if os.path.isfile(bundled):
+        return bundled
+    return shutil.which('node') or bundled
+
+
 def _windows_dosbox_x():
     """Where DOSBox-X usually lives on Windows, since it is rarely on PATH."""
     candidates = [os.environ.get('DOSBOX_X_PATH')]
+    # The copy setup downloads into the install folder.
+    candidates.append(os.path.join(_install_root_for_logs(), 'dosbox-x', 'dosbox-x.exe'))
     try:
         from .node_paths import temp_root
         data_dir = os.path.dirname(temp_root().rstrip('\\/'))
@@ -993,7 +1036,8 @@ def _build_dos_command(game, node_number, cwd, token_ctx=None,
             _tried.append(cand)
     if not dosbox and IS_WINDOWS:
         raise FileNotFoundError(
-            'DOSBox-X was not found. Install it from https://dosbox-x.com/ '
+            'DOSBox-X was not found. Run ANetBBS Setup again with "Download '
+            'DOSBox-X" ticked, or install it from https://dosbox-x.com/ '
             '(the installer puts it in Program Files), or unpack the portable '
             'version so that dosbox-x.exe is in the tools\\dosbox-x folder of '
             'the ANetBBS data directory, or set DOSBOX_X_PATH to its full path.')
@@ -1668,7 +1712,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
             release_node(game.id, node)
             return None
         try:
-            if game.game_type == 'door_native':
+            if game.game_type == 'door_native' or game.game_type in WINDOWS_STDIO_DOOR_TYPES:
                 from .win_door import make_passthru_pair
                 win_pair = make_passthru_pair()
                 # %h on a command line is the door's socket, as Synchronet's %H.
@@ -1776,6 +1820,9 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
                            _dsys_exc)
 
     if IS_WINDOWS:
+        if game.game_type in WINDOWS_STDIO_DOOR_TYPES and win_pair:
+            cmd = _windows_stdio_relay(cmd, win_pair[1].fileno(),
+                                       onlcr=game.game_type == 'door_synchronet')
         return _launch_door_windows(
             game, user, gs, node, cmd, cwd, drop_path, minutes_remaining,
             bbs_name, win_pair, _door_temp_files, socketio_emit_fn,

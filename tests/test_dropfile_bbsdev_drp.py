@@ -8,6 +8,7 @@ verified against the spec's own 19-line table, the same
 real-consumer-verification discipline used for the existing
 DOOR.SYS/DORINFO1.DEF/DOOR32.SYS/CHAIN.TXT/SFDOORS.DAT generators.
 """
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -50,6 +51,27 @@ class BbsdevDrpTests(unittest.TestCase):
         self.assertEqual(lines[0], '1.0')     # Line 1: format version
         self.assertEqual(lines[1], 'stdio')   # Line 2: comm type
         self.assertEqual(lines[2], '')        # Line 3: comm params (empty for stdio)
+
+    def test_windows_socket_handle_is_the_socket_comm_type(self):
+        # On Windows a native door gets an inherited socket handle, not a
+        # PTY: with comm_handle the file says "socket" and gives the handle
+        # (bbsdev.drp spec; OpenDoors' reader sets COM_SOCKET from it).
+        # Writing "stdio" there left ANetDRAW unable to start on Windows.
+        import tempfile
+        from anetbbs.games.dropfile import generate_bbsdev_drp, write_drop_file
+        lines = generate_bbsdev_drp(self._user(), node_number=1, comm_handle=716).split('\r\n')
+        self.assertEqual(lines[1:3], ['socket', '716'])
+        self.assertEqual(len(lines), 20)
+
+        class _Game:
+            slug = 'anetdraw'
+            drop_file_type = 'bbsdev.drp'
+            working_directory = None
+        with tempfile.TemporaryDirectory() as d:
+            _Game.drop_file_path = os.path.join(d, 'BBSDEV.DRP')
+            path = write_drop_file(self._user(), _Game, 1, comm_handle=716)
+            with open(path, encoding='utf-8', newline='') as f:
+                self.assertEqual(f.read().split('\r\n')[1:3], ['socket', '716'])
 
     def test_user_alias_and_unique_key(self):
         from anetbbs.games.dropfile import generate_bbsdev_drp
