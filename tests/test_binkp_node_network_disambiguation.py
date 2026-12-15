@@ -29,6 +29,7 @@ Reuses the real-frame session-simulator pattern from
 test_binkp_downstream_node_import_network_id.py.
 """
 import asyncio
+import os
 import struct
 import sys
 import unittest
@@ -346,6 +347,54 @@ class NetworkDisambiguationTests(unittest.TestCase):
         self.assertEqual(captured['import_calls'], [5],
                          'explicit node.network_id must be used directly, not '
                          're-derived from the (here-ambiguous) hub_identity_id heuristic')
+
+    def test_log_names_the_resolved_network_not_the_identity(self):
+        # Found testing a TestNet hub: the seeded hub identity is named
+        # 'ANotherNetwork', and the session log said
+        # "authenticated as 99:99/2@testnet (ANotherNetwork)".
+        identity = _FakeHubIdentity(id=1, name='ANotherNetwork')
+        networks = [
+            _FakeEchomailNetwork(id=5, name='ANotherNetwork', our_address='1200:1/1',
+                                 hub_address='1200:1/1', hub_identity_id=1),
+            _FakeEchomailNetwork(id=6, name='TestNet', our_address='99:99/1',
+                                 hub_address='99:99/1', hub_identity_id=1),
+        ]
+        node = _FakeBinkPNode(id=9, ftn_address='99:99/2', password='secret',
+                              name='Node 2', hub_identity=identity, network_id=6)
+        with self.assertLogs('anetbbs.echomail.binkp_server', level='INFO') as logs:
+            self._run(networks=networks, nodes=[node],
+                      remote_addr='99:99/2', remote_pwd='secret')
+        auth = [line for line in logs.output if 'authenticated as' in line]
+        self.assertTrue(auth, logs.output)
+        self.assertIn('(TestNet)', auth[0])
+
+    def _announced(self, env_value):
+        identity = _FakeHubIdentity(id=1, name='ANotherNetwork')
+        networks = [_FakeEchomailNetwork(id=6, name='TestNet', our_address='99:99/1',
+                                         hub_address='99:99/1', hub_identity_id=1)]
+        networks[0].is_active = True
+        node = _FakeBinkPNode(id=9, ftn_address='99:99/2', password='secret',
+                              name='Node 2', hub_identity=identity, network_id=6)
+        env = {k: v for k, v in os.environ.items() if k != 'BINKP_OUR_ADDRESS'}
+        if env_value is not None:
+            env['BINKP_OUR_ADDRESS'] = env_value
+        with patch.dict(os.environ, env, clear=True), \
+             self.assertLogs('anetbbs.echomail.binkp_server', level='INFO') as logs:
+            self._run(networks=networks, nodes=[node],
+                      remote_addr='99:99/2', remote_pwd='secret')
+        lines = [line for line in logs.output if 'announcing AKAs' in line]
+        self.assertTrue(lines, logs.output)
+        return lines[0]
+
+    def test_placeholder_address_is_not_announced(self):
+        # Both test BBSes announced "99:99/n@testnet 1:1/1": 1:1/1 is only
+        # the listener's fallback when BINKP_OUR_ADDRESS is unset.
+        line = self._announced(None)
+        self.assertIn('99:99/1', line)
+        self.assertNotIn('1:1/1', line)
+
+    def test_address_set_by_the_sysop_is_still_announced(self):
+        self.assertIn('1:1/1', self._announced('1:1/1'))
 
 
 if __name__ == '__main__':

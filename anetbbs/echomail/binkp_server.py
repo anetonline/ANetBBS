@@ -607,7 +607,13 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
     # while this bare "1:114/30" is a different string, silently
     # re-introducing the exact same duplicate-token bug this whole fix
     # is for.
-    if our_address and not any(
+    #
+    # The built-in fallback (1:1/1 when BINKP_OUR_ADDRESS is unset) is not
+    # a real address: announce it only when the sysop set the variable or
+    # there is nothing else to send. Found testing two BBSes on a test
+    # network: both announced "99:99/n@testnet 1:1/1".
+    explicit_default = bool((os.environ.get('BINKP_OUR_ADDRESS') or '').strip())
+    if our_address and (explicit_default or not akas) and not any(
             existing == our_address or existing.split('@', 1)[0] == our_address
             for existing in akas):
         akas.append(our_address)
@@ -918,7 +924,11 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
                     # the received .pkt file), but the message inside
                     # it never made it into any EchoArea.
                     net_id = identity_net.id
-                    net_name = identity.name
+                    # The network the session resolved to, not the hub
+                    # identity's name: the seeded identity is called
+                    # 'ANotherNetwork', so a TestNet node was logged as
+                    # "99:99/2@testnet (ANotherNetwork)".
+                    net_name = identity_net.name
                     if (identity_net.our_address or '').strip():
                         matched_our_address = identity_net.our_address.strip()
                 elif identity.binkp_zone and identity.binkp_net:
