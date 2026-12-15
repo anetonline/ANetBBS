@@ -198,6 +198,40 @@ begin
   ReachPage.SelectedValueIndex := 0;
 end;
 
+var
+  TasksAdjusted: Boolean;
+
+// An upgrade already has the tools a previous setup downloaded: start
+// their boxes unchecked, and say so, so updating ANetBBS doesn't download
+// them again unless the sysop wants the latest version.
+procedure MarkInstalled(TaskName, ExePath, ToolName: String);
+var
+  I: Integer;
+begin
+  if not FileExists(AddBackslash(WizardDirValue) + ExePath) then
+    Exit;
+  WizardSelectTasks('!' + TaskName);
+  for I := 0 to WizardForm.TasksList.Items.Count - 1 do
+    if Pos('Download ' + ToolName + ' ', WizardForm.TasksList.ItemCaption[I]) = 1 then
+      WizardForm.TasksList.ItemCaption[I] := 'Update ' + ToolName +
+        ' (already installed: tick to download the latest version)';
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  // Only the first visit: going Back and Next again keeps the sysop's ticks.
+  if (CurPageID = wpSelectTasks) and (not TasksAdjusted) then
+  begin
+    TasksAdjusted := True;
+    if IsUpgrade then
+    begin
+      MarkInstalled('nodejs', 'node\node.exe', 'Node.js');
+      MarkInstalled('dosboxx', 'dosbox-x\dosbox-x.exe', 'DOSBox-X');
+      MarkInstalled('sexyz', 'sexyz\sexyz.exe', 'SEXYZ');
+    end;
+  end;
+end;
+
 function HasAnswersFile: Boolean;
 begin
   Result := ExpandConstant('{param:ANSWERS|}') <> '';
