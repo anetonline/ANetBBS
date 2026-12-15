@@ -166,6 +166,10 @@ class _SocketTransfer:
 # files", and the receiver's reply to it.
 _ZFIN_MARK = b'\x18B08'
 _ZFIN_REPLY = b'**\x18B0800000000022d\r\n'
+# A YMODEM end-of-batch block: block 0 (SOH 00 FF) carrying no file name,
+# 128 zero bytes. How long the caller gets to ACK it before we do.
+_YMODEM_END_BLOCK = b'\x01\x00\xff' + bytes(128)
+_END_ACK_GRACE = 2.0
 
 
 class _Spotter:
@@ -367,16 +371,39 @@ async def send_file(session, filepath: str, protocol: str = 'zmodem') -> bool:
         await _negotiate_binary(session, True)
 
     transfer_done = asyncio.Event()
+    # SEXYZ 3.5's YMODEM receiver -- and so, likely, SyncTERM's, which
+    # shares Synchronet's transfer code -- never ACKs the sender's
+    # end-of-batch block (its receive_files() only flushes, though its
+    # error text says "Error sending ACK for YMODEM termination block").
+    # Our SEXYZ sender then waits out 6 x 10 s for it after the caller
+    # already has the whole file. When the caller stays quiet past
+    # _END_ACK_GRACE, the relay gives SEXYZ that ACK itself.
+    end_block = _Spotter(_YMODEM_END_BLOCK)
+    caller_acked = asyncio.Event()
+    nudge = None
+
+    async def _ack_end_block():
+        await asyncio.sleep(_END_ACK_GRACE)
+        if not caller_acked.is_set() and proc.returncode is None:
+            logger.debug("xfer send: caller did not ACK the YMODEM end block; ACKing for it")
+            proc.stdin.write(bytes([0x06]))
+            await proc.stdin.drain()
 
     async def _proc_to_session():
         """Forward sz stdout → writer, doubling IAC for a telnet peer."""
+        nonlocal nudge
+        watch = IS_WINDOWS and protocol == 'ymodem'
         try:
             while True:
                 chunk = await proc.stdout.read(4096)
                 if not chunk:
                     break
+                if watch and nudge is None:
+                    end_block.feed(chunk)
                 session.writer.write(_telnet_escape(chunk) if is_telnet else chunk)
                 await session._drain_protected()
+                if watch and nudge is None and end_block.seen:
+                    nudge = asyncio.ensure_future(_ack_end_block())
         except Exception as exc:
             logger.debug("xfer send proc→session: %s", exc)
         finally:
@@ -412,6 +439,8 @@ async def send_file(session, filepath: str, protocol: str = 'zmodem') -> bool:
                     if not chunk:
                         break
                     clean = unesc.feed(chunk) if unesc is not None else chunk
+                    if clean and end_block.seen and 0x06 in clean:
+                        caller_acked.set()
                     if clean:
                         try:
                             proc.stdin.write(clean)
@@ -443,9 +472,7 @@ async def send_file(session, filepath: str, protocol: str = 'zmodem') -> bool:
     try:
         await asyncio.wait_for(proc.wait(), timeout=300)
         # The program has exited; pass on what it wrote last before the
-        # pumps are cancelled. Without this the final bytes could be lost:
-        # a Windows YMODEM upload ended with sexyz's ACK of the end-of-batch
-        # block never reaching the caller, whose sender then waited for it.
+        # pumps are cancelled.
         await asyncio.wait({t_out}, timeout=5)
     except asyncio.TimeoutError:
         proc.kill()
@@ -453,6 +480,8 @@ async def send_file(session, filepath: str, protocol: str = 'zmodem') -> bool:
         t_out.cancel(); t_in.cancel()
         return False
     finally:
+        if nudge is not None:
+            nudge.cancel()
         t_out.cancel(); t_in.cancel()
         try:
             proc.stdin.close()

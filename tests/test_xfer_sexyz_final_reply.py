@@ -2,7 +2,11 @@
 last reply reaching the caller, who then waits for it although the file
 is saved. The relay sends that reply itself: the ZMODEM ZFIN answering the
 caller's ZFIN (lost in about one upload in five in a loop on Windows), and
-the YMODEM ACK for the end-of-batch block (never sent)."""
+the YMODEM ACK for the end-of-batch block (never sent).
+
+The same YMODEM bug in the caller's program (SEXYZ, and likely SyncTERM,
+which shares its code) left our SEXYZ sender waiting 60 s after a
+download; the relay ACKs the end block for a caller that stays quiet."""
 import asyncio
 import unittest
 from unittest import mock
@@ -120,6 +124,79 @@ class SexyzFinalReplyTests(unittest.TestCase):
     def test_not_on_linux(self):
         sent = _run('zmodem', ZRINIT, [CALLER_ZFIN], windows=False)
         self.assertNotIn(b'\x18B08', sent)
+
+
+YMODEM_END = b'\x01\x00\xff' + bytes(128) + b'\x00\x00'
+
+
+class _FakeSender:
+    """A SEXYZ sender that has sent its YMODEM end block and waits for
+    the ACK, exiting when one arrives (or after 5 s, as if timed out)."""
+
+    def __init__(self):
+        self.stdout = asyncio.StreamReader()
+        self.stdout.feed_data(b'\x04' + YMODEM_END)
+        self._acked = asyncio.Event()
+        self.acks = 0
+        self.returncode = None
+        sender = self
+
+        class _In:
+            def write(self, data):
+                sender.acks += data.count(b'\x06')
+                if sender.acks:
+                    sender._acked.set()
+
+            async def drain(self):
+                pass
+
+            def close(self):
+                pass
+        self.stdin = _In()
+
+    async def wait(self):
+        try:
+            await asyncio.wait_for(self._acked.wait(), 5)
+            self.returncode = 0
+        except asyncio.TimeoutError:
+            self.returncode = 1
+        self.stdout.feed_eof()
+        return self.returncode
+
+    def kill(self):
+        pass
+
+
+def _download(caller_sends, windows=True):
+    async def go():
+        session = _Session(caller_sends)
+        fake = _FakeSender()
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        with mock.patch.object(xfer, 'IS_WINDOWS', windows), \
+                mock.patch.object(xfer, '_END_ACK_GRACE', 0.3), \
+                mock.patch.object(xfer, '_launch', mock.AsyncMock(return_value=fake)), \
+                mock.patch.object(xfer, '_tool_path', return_value='sexyz'):
+            ok = await xfer.send_file(session, 'x.bin', 'ymodem')
+        return ok, fake.acks, loop.time() - start
+    return asyncio.run(go())
+
+
+class YmodemDownloadEndAckTests(unittest.TestCase):
+    def test_silent_caller_is_acked_for(self):
+        ok, acks, took = _download([])
+        self.assertTrue(ok)
+        self.assertEqual(acks, 1)
+        self.assertLess(took, 3)
+
+    def test_caller_that_acks_gets_no_second_ack(self):
+        ok, acks, _ = _download([b'\x06'])
+        self.assertTrue(ok)
+        self.assertEqual(acks, 1)
+
+    def test_not_on_linux(self):
+        ok, acks, _ = _download([], windows=False)
+        self.assertEqual(acks, 0)
 
 
 if __name__ == '__main__':
