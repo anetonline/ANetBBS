@@ -160,6 +160,7 @@ begin
   BoardPage.Add('BBS name:', False);
   BoardPage.Add('One-line description:', False);
   BoardPage.Add('Address callers use (host name or IP):', False);
+  BoardPage.Add('Location (city, state/region, country):', False);
   BoardPage.Values[0] := 'My ANetBBS';
   BoardPage.Values[1] := 'An ANetBBS bulletin board';
   BoardPage.Values[2] := 'localhost';
@@ -432,6 +433,7 @@ begin
     '"bbs_name":"' + JsonEscape(BoardPage.Values[0]) + '",' +
     '"bbs_description":"' + JsonEscape(BoardPage.Values[1]) + '",' +
     '"domain":"' + JsonEscape(BoardPage.Values[2]) + '",' +
+    '"bbs_location":"' + JsonEscape(BoardPage.Values[3]) + '",' +
     '"sysop_name":"' + JsonEscape(SysopPage.Values[0]) + '",' +
     '"sysop_user":"' + JsonEscape(Trim(SysopPage.Values[1])) + '",' +
     '"sysop_password":"' + JsonEscape(SysopPage.Values[2]) + '",' +

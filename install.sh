@@ -467,6 +467,10 @@ echo ""
 echo -e "${BOLD}  ── BBS Settings ──${NC}"
 ask BBS_NAME        "BBS Name"              "$DEF_BBS_NAME"
 ask BBS_DESC        "BBS Description"       "$DEF_BBS_DESC"
+# Shown in BBS directories, the nodelist, BinkP's LOC line and inter-BBS
+# messages. Free text; blank is allowed and can be set later in
+# Admin -> Settings.
+ask BBS_LOCATION    "BBS Location (e.g. city, state/region, country)" ""
 echo ""
 
 echo -e "${BOLD}  ── System Settings ──${NC}"
@@ -585,6 +589,7 @@ echo -e "${BOLD}${CYAN}└──────────────────
 echo -e "  Mode:            ${BOLD}${INSTALL_MODE}${NC}"
 echo -e "  BBS Name:        ${BOLD}$BBS_NAME${NC}"
 echo -e "  Description:     ${BOLD}$BBS_DESC${NC}"
+echo -e "  Location:        ${BOLD}${BBS_LOCATION:-(not set)}${NC}"
 echo -e "  System User:     ${BOLD}$SERVICE_USER${NC}"
 echo -e "  Install Dir:     ${BOLD}$INSTALL_DIR${NC}"
 echo -e "  Admin User:      ${BOLD}$ADMIN_USER${NC}"
@@ -1513,6 +1518,7 @@ TRUST_PROXY_HEADERS=$([[ "$ENABLE_NGINX" == "y" ]] && echo true || echo false)
 # Application
 BBS_NAME=$BBS_NAME
 BBS_DESCRIPTION=$BBS_DESC
+BBS_LOCATION=$BBS_LOCATION
 BBS_DOMAIN=$BBS_DOMAIN
 SYSOP_NAME=$SYSOP_NAME
 

@@ -31,6 +31,7 @@ DATA_DIRS = ['data', 'data/uploads', 'data/avatars', 'data/games', 'data/dos-gam
 
 DEFAULTS = {
     'bbs_name': 'My ANetBBS', 'bbs_description': 'An ANetBBS bulletin board',
+    'bbs_location': '',
     'sysop_name': 'Sysop', 'sysop_user': 'sysop', 'sysop_password': '',
     'domain': 'localhost',
     'telnet_port': 2233, 'ssh_port': 2234, 'web_port': 5000,
@@ -79,6 +80,7 @@ def env_text(install_dir, a):
         'TRUST_PROXY_HEADERS=false',
         f'BBS_NAME={name}',
         f'BBS_DESCRIPTION={desc}',
+        f'BBS_LOCATION={_one_line(a.get("bbs_location", ""))}',
         f'BBS_DOMAIN={_one_line(a["domain"])}',
         f'SYSOP_NAME={_one_line(a["sysop_name"])}',
         'MSP_ENABLED=false',

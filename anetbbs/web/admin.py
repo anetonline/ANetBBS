@@ -1345,6 +1345,7 @@ EDITABLE_SETTINGS = [
     # (key, label, type, requires_restart)
     ('BBS_NAME', 'BBS Name', 'text', False),
     ('BBS_DESCRIPTION', 'BBS Description', 'text', False),
+    ('BBS_LOCATION', 'Location (city, state/region, country)', 'text', False),
     ('BBS_DOMAIN', 'Public domain (e.g. bbs.example.com)', 'text', False),
     ('BBS_NODES', 'Number of nodes (1-100)', 'text', True),
     ('PERSONAL_PAGES_ENABLED', 'Personal Web Pages (true/false)', 'text', True),

@@ -919,6 +919,10 @@ fi
 # banning). install.sh writes this correctly for fresh installs; an
 # existing install upgrading through this path has always been silent
 # about it until now -- loud and manual beats silent and wrong here.
+if [[ -z "${EXISTING_ENV[BBS_LOCATION]:-}" || "${EXISTING_ENV[BBS_LOCATION]:-}" == "Earth" ]]; then
+    info "Your BBS location is not set. It shows in BBS directories, the nodelist and BinkP; set it in Admin -> Settings."
+fi
+
 if [[ -z "${EXISTING_ENV[TRUST_PROXY_HEADERS]+x}" ]]; then
     warn "TRUST_PROXY_HEADERS is not set in .env. If this install sits behind nginx or another reverse proxy, visitor IPs (bans, audit logs) will show as the proxy's own address until you add TRUST_PROXY_HEADERS=true and restart. If Flask is exposed directly with no proxy in front, leave this unset."
 fi
