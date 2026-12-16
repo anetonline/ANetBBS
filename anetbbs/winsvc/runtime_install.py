@@ -7,24 +7,40 @@ with (tools/windows/build-windows.ps1 pins them), and unpacks Python into
 <install>\\python.new. It then runs this file, standard library only and
 with `python -I`, because it runs before any ANetBBS file is copied:
 
+  python\\python.exe -I runtime_install.py check-python --install-dir D
+        --requirements FILE --python-version X.Y.Z [--log FILE]
+      exit 0 when the installed Python is already the one this release
+      pins and its libraries satisfy this requirements.txt (as `pip install
+      -r` on Linux finds them), are consistent (`pip check`) and load: an
+      update then keeps python\\ as it is. Exit 3: Setup builds a new one.
+
   python.new\\python.exe -I runtime_install.py python --install-dir D
         --requirements FILE [--log FILE] [--status FILE]
-      installs the libraries into python.new, checks they load and closes
-      whatever still runs from the old python\\ (the Control Center tray),
-      so Setup can swap the folders.
+      installs the libraries into python.new and checks they load. The BBS
+      can still be running: Setup stops it only to swap the folders.
 
   python\\python.exe -I runtime_install.py tools --install-dir D
         [--node ZIP] [--dosbox ZIP] [--sexyz ZIP] [--vcredist EXE]
-        [--clamav ZIP] [--log FILE] [--status FILE]
-      unpacks each tool given into <tool>.new and swaps it in.
+        [--clamav ZIP] [--stage] [--log FILE] [--status FILE]
+      unpacks each tool given into <tool>.new and swaps it in; with
+      --stage only unpacks it (the BBS can still be running).
+
+  python\\python.exe -I runtime_install.py swap-tools --install-dir D NAME...
+      swaps in each <NAME>.new that --stage left (with the BBS stopped).
 
   python\\python.exe -I runtime_install.py stop --install-dir D NAME...
-      closes every program running from <install>\\NAME\\ (the uninstaller).
+      closes every program running from <install>\\NAME\\ (the uninstaller,
+      and Setup before it swaps folders or copies files).
+
+Each tool folder put in place records the SHA-256 of its download
+(TOOL_STAMP), so an update downloads only the tools that changed.
 
 Exit codes: 0 done; 1 failed (nothing was replaced); 2 Python is ready but
-an optional tool failed (the status file says which).
+an optional tool failed (the status file says which); 3 (check-python) the
+installed Python needs building.
 """
 import argparse
+import hashlib
 import os
 import shutil
 import subprocess
@@ -33,6 +49,15 @@ import time
 import zipfile
 
 LIBRARY_CHECK = 'import eventlet, asyncssh, flask, sqlalchemy'
+TOOL_STAMP = 'anetbbs-download.sha256'        # in node\\, dosbox-x\\, sexyz\\, clamav\\
+
+
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 class Steps:
@@ -188,23 +213,56 @@ def prune(folder, unneeded):
                 os.remove(path)
 
 
-def install_from_zip(install_dir, name, zip_path, exe, prefer=None, steps=None, unneeded=()):
-    """Unpack zip_path and swap in the folder that holds exe as <install_dir>\\<name>."""
+def stage_from_zip(install_dir, name, zip_path, exe, prefer=None, unneeded=()):
+    """Unpack zip_path into <install_dir>\\<name>.new: the folder that holds exe."""
     work = _fresh(os.path.join(install_dir, name + '.unpack'))
+    new = os.path.join(install_dir, name + '.new')
     try:
         with zipfile.ZipFile(zip_path) as z:
             z.extractall(work)
         found = _find(work, exe, prefer)
         if not found:
             raise RuntimeError(f'{exe} not found in the download')
-        new = os.path.join(install_dir, name + '.new')
         _remove(new)
         os.rename(os.path.dirname(found), new)
         if unneeded:
             prune(new, unneeded)
-        swap_in(install_dir, name, steps)
+        # Setup compares this with the pinned download's SHA-256 next time.
+        with open(os.path.join(new, TOOL_STAMP), 'w', encoding='ascii') as f:
+            f.write(sha256_of(zip_path) + '\n')
+    except BaseException:
+        shutil.rmtree(new, ignore_errors=True)
+        raise
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    return new
+
+
+def install_from_zip(install_dir, name, zip_path, exe, prefer=None, steps=None, unneeded=()):
+    """Unpack zip_path and swap in the folder that holds exe as <install_dir>\\<name>."""
+    stage_from_zip(install_dir, name, zip_path, exe, prefer, unneeded)
+    swap_in(install_dir, name, steps)
+
+
+TOOL_FOLDERS = ('node', 'dosbox-x', 'sexyz', 'clamav')
+
+
+def swap_tools(install_dir, names, steps):
+    """Swap in each <name>.new present; returns the list of failures."""
+    failed = []
+    for name in names:
+        if name not in TOOL_FOLDERS:
+            failed.append(f'{name}: not a tool folder')
+            continue
+        if not os.path.isdir(os.path.join(install_dir, name + '.new')):
+            continue
+        try:
+            swap_in(install_dir, name, steps)
+            steps.say(f'{name} put in place')
+        except Exception as exc:
+            failed.append(f'{name}: {exc}')
+            steps.say(f'WARNING: {name} not put in place: {exc}')
+    return failed
 
 
 # ── the two stages ──────────────────────────────────────────────────────
@@ -224,8 +282,64 @@ def prepare_python(install_dir, requirements, steps):
         f.write('..\\..\\..\n')
     if steps.run([py, '-c', LIBRARY_CHECK + "; print('libraries ok')"]):
         raise RuntimeError('the new Python cannot load its libraries')
-    stop_programs(install_dir, 'python', steps)
-    steps.say(f'Python {sys.version.split()[0]} ready')
+    steps.say(f'Python {_python_version()} ready')
+
+
+def _python_version():
+    return '.'.join(str(n) for n in sys.version_info[:3])
+
+
+def unmet_requirements(requirements):
+    """The lines of requirements.txt the running Python's installed
+    libraries don't satisfy (missing, too old, or not checkable)."""
+    from importlib import metadata
+    from pip._vendor.packaging.requirements import InvalidRequirement, Requirement
+    unmet = []
+    with open(requirements, encoding='utf-8') as f:
+        for line in f:
+            line = line.split('#', 1)[0].strip()
+            if not line:
+                continue
+            if line.startswith('-'):          # an option (-r, --hash...): can't vouch for it
+                unmet.append(line)
+                continue
+            try:
+                req = Requirement(line)
+            except InvalidRequirement:
+                unmet.append(line)
+                continue
+            if req.marker is not None and not req.marker.evaluate():
+                continue                       # not for this platform
+            try:
+                have = metadata.version(req.name)
+            except metadata.PackageNotFoundError:
+                unmet.append(f'{line} (not installed)')
+                continue
+            if req.specifier and not req.specifier.contains(have, prereleases=True):
+                unmet.append(f'{line} (installed {have})')
+    return unmet
+
+
+def python_is_current(requirements, python_version, steps):
+    """Runs on the installed python\\: is it the pinned Python, with
+    libraries that satisfy requirements.txt, agree with each other and load?"""
+    if _python_version() != python_version:
+        steps.say(f'Python {python_version} replaces the installed {_python_version()}')
+        return False
+    unmet = unmet_requirements(requirements)
+    if unmet:
+        steps.say('The libraries need installing: ' + '; '.join(unmet[:5]) +
+                  (f' and {len(unmet) - 5} more' if len(unmet) > 5 else ''))
+        return False
+    py = sys.executable
+    if steps.run([py, '-m', 'pip', 'check', '--disable-pip-version-check']):
+        steps.say('pip check found a problem with the installed libraries: installing them again')
+        return False
+    if steps.run([py, '-c', LIBRARY_CHECK]):
+        steps.say('The installed libraries do not load: installing them again')
+        return False
+    steps.say(f'Python {python_version} and its libraries are up to date: keeping them')
+    return True
 
 
 def install_vcredist(exe, steps):
@@ -240,8 +354,16 @@ def install_vcredist(exe, steps):
 
 
 def install_tools(install_dir, a, steps):
-    """Each tool given; returns the list of failures (the rest still install)."""
+    """Each tool given; returns the list of failures (the rest still install).
+    With a.stage each is only unpacked into <tool>.new, for swap-tools."""
     failed = []
+    stage = getattr(a, 'stage', False)
+
+    def put(name, zip_path, exe, prefer=None, unneeded=()):
+        if stage:
+            stage_from_zip(install_dir, name, zip_path, exe, prefer, unneeded)
+        else:
+            install_from_zip(install_dir, name, zip_path, exe, prefer, steps, unneeded)
 
     def tool(label, fn):
         try:
@@ -253,30 +375,30 @@ def install_tools(install_dir, a, steps):
             steps.say(f'WARNING: {label} not installed: {exc}')
 
     if a.node:
-        tool('Node.js', lambda: install_from_zip(install_dir, 'node', a.node, 'node.exe', steps=steps))
+        tool('Node.js', lambda: put('node', a.node, 'node.exe'))
     if a.dosbox:
-        tool('DOSBox-X', lambda: install_from_zip(install_dir, 'dosbox-x', a.dosbox, 'dosbox-x.exe',
-                                                  prefer='\\x64\\', steps=steps))
+        tool('DOSBox-X', lambda: put('dosbox-x', a.dosbox, 'dosbox-x.exe', prefer='\\x64\\'))
     if a.sexyz:
         def sexyz():
             if a.vcredist:
                 install_vcredist(a.vcredist, steps)
-            install_from_zip(install_dir, 'sexyz', a.sexyz, 'sexyz.exe', steps=steps)
+            put('sexyz', a.sexyz, 'sexyz.exe')
         tool('SEXYZ', sexyz)
     if a.clamav:
-        tool('ClamAV', lambda: install_from_zip(install_dir, 'clamav', a.clamav, 'clamscan.exe',
-                                                steps=steps, unneeded=CLAMAV_UNNEEDED))
+        tool('ClamAV', lambda: put('clamav', a.clamav, 'clamscan.exe', unneeded=CLAMAV_UNNEEDED))
     return failed
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog='runtime_install.py')
-    ap.add_argument('command', choices=('python', 'tools', 'stop'))
+    ap.add_argument('command', choices=('python', 'check-python', 'tools', 'swap-tools', 'stop'))
     ap.add_argument('names', nargs='*')
     ap.add_argument('--install-dir', required=True)
     ap.add_argument('--requirements')
-    for opt in ('--node', '--dosbox', '--sexyz', '--vcredist', '--clamav', '--log', '--status'):
+    for opt in ('--node', '--dosbox', '--sexyz', '--vcredist', '--clamav', '--log', '--status',
+                '--python-version'):
         ap.add_argument(opt)
+    ap.add_argument('--stage', action='store_true')
     a = ap.parse_args(argv)
     install_dir = os.path.abspath(a.install_dir)
     steps = Steps(a.log, a.status)
@@ -285,13 +407,24 @@ def main(argv=None):
         for name in a.names:
             stop_programs(install_dir, name)
         return 0
+    if a.command == 'check-python':
+        if not (a.requirements and a.python_version):
+            ap.error('check-python needs --requirements and --python-version')
+        try:
+            return 0 if python_is_current(a.requirements, a.python_version, steps) else 3
+        except Exception as exc:   # anything odd: build it, as before
+            steps.say(f'Checking the installed Python failed ({exc}): installing it')
+            return 3
     try:
         if a.command == 'python':
             if not a.requirements:
                 ap.error('python needs --requirements')
             prepare_python(install_dir, a.requirements, steps)
             return 0
-        failed = install_tools(install_dir, a, steps)
+        if a.command == 'swap-tools':
+            failed = swap_tools(install_dir, a.names, steps)
+        else:
+            failed = install_tools(install_dir, a, steps)
     except Exception as exc:
         steps.say(f'ERROR: {exc}')
         return 1

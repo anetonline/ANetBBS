@@ -83,8 +83,9 @@ Name: "trayatlogin"; Description: "Open the ANetBBS Control Center in the tray w
 Filename: "{app}\python\python.exe"; Parameters: "-m anetbbs.winsvc setup --answers ""{tmp}\answers.json""{code:EnableParams}"; WorkingDir: "{app}"; StatusMsg: "Setting up the database, firewall and service..."; Flags: runhidden waituntilterminated
 Filename: "{app}\python\pythonw.exe"; Parameters: "-m anetbbs.winsvc.tray"; WorkingDir: "{app}"; Description: "Open the ANetBBS Control Center"; Flags: postinstall nowait skipifsilent
 ; An update started from the Control Center runs silently and closes the
-; tray first; this brings the tray back for the sysop who started it.
-Filename: "{app}\python\pythonw.exe"; Parameters: "-m anetbbs.winsvc.tray --minimized"; WorkingDir: "{app}"; Flags: nowait runasoriginaluser; Check: RelaunchTray
+; tray first; this brings the tray and its window back for the sysop who
+; started it (the tray closes the old, disconnected window first).
+Filename: "{app}\python\pythonw.exe"; Parameters: "-m anetbbs.winsvc.tray"; WorkingDir: "{app}"; Flags: nowait runasoriginaluser; Check: RelaunchTray
 
 [UninstallRun]
 Filename: "{app}\python\python.exe"; Parameters: "-m anetbbs.winsvc remove"; WorkingDir: "{app}"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveService"
@@ -126,11 +127,17 @@ begin
   Sleep(1000);
 end;
 
-// [Run]: switch on the program of a tool installed this time.
+var
+  // Was ClamAV there before this run? (set by Prepare)
+  ClamAVBefore: Boolean;
+
+// [Run]: switch on the program of a tool installed for the first time by
+// this run; an update leaves it as the sysop set it (on or off).
 function EnableParams(Param: String): String;
 begin
   Result := '';
-  if WizardIsTaskSelected('clamav') and FileExists(ExpandConstant('{app}\clamav\clamscan.exe')) then
+  if WizardIsTaskSelected('clamav') and (not ClamAVBefore) and
+     FileExists(ExpandConstant('{app}\clamav\clamscan.exe')) then
     Result := ' --enable clamav';
 end;
 
@@ -208,6 +215,7 @@ begin
   ServicesPage.Add('MRC multi-relay chat');
   ServicesPage.Add('Finger (port 79)');
   ServicesPage.Add('Internet mail receiver (SMTP, port 25)');
+  ServicesPage.Add('Inter-BBS instant messages (MSP, port 18, and SYSTAT, port 11)');
 
   ReachPage := CreateInputOptionPage(ServicesPage.ID, 'Who can connect',
     'ANetBBS opens its ports in Windows Firewall for you.',
@@ -225,20 +233,23 @@ end;
 var
   TasksAdjusted: Boolean;
 
-// An upgrade already has the tools a previous setup downloaded: start
-// their boxes unchecked, and say so, so updating ANetBBS doesn't download
-// them again unless the sysop wants the latest version.
+// An upgrade keeps the tools a previous setup installed up to date by
+// itself (ToolNeeded: downloaded only when the pinned version changed), so
+// their boxes show ticked, greyed out, and say so.
 procedure MarkInstalled(TaskName, ExePath, ToolName, Version: String);
 var
   I: Integer;
 begin
   if not FileExists(AddBackslash(WizardDirValue) + ExePath) then
     Exit;
-  WizardSelectTasks('!' + TaskName);
+  WizardSelectTasks(TaskName);
   for I := 0 to WizardForm.TasksList.Items.Count - 1 do
     if Pos('Download ' + ToolName + ' ', WizardForm.TasksList.ItemCaption[I]) = 1 then
-      WizardForm.TasksList.ItemCaption[I] := 'Update ' + ToolName + ' to ' + Version +
-        ' (already installed: tick to replace it)';
+    begin
+      WizardForm.TasksList.ItemCaption[I] := ToolName + ' ' + Version +
+        ' (installed: Setup keeps it up to date, downloading only a new version)';
+      WizardForm.TasksList.ItemEnabled[I] := False;
+    end;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
@@ -359,21 +370,43 @@ begin
   end;
 end;
 
-// Download the optional tools that were ticked; Params gets the
-// runtime_install.py arguments for each one that arrived, Warn the others.
-procedure FetchTools(var Params, Warn: String);
+// True when <Dir>\<Folder> was installed from exactly this download
+// (runtime_install.py records its SHA-256 there): nothing to download.
+function ToolCurrent(Dir, Folder, Sha256: String): Boolean;
+var
+  Have: AnsiString;
+begin
+  Result := LoadStringFromFile(Dir + '\' + Folder + '\anetbbs-download.sha256', Have) and
+            (Lowercase(Trim(String(Have))) = Lowercase(Sha256));
+end;
+
+// A tool is wanted when its box is ticked, or on an upgrade when it is
+// installed already (an installed tool is kept up to date even if its box
+// was unticked on a later run); it is downloaded only when what is
+// installed differs from the pinned download.
+function ToolNeeded(Dir, Task, Folder, Sha256: String): Boolean;
+begin
+  Result := (WizardIsTaskSelected(Task) or (IsUpgrade and DirExists(Dir + '\' + Folder))) and
+            not ToolCurrent(Dir, Folder, Sha256);
+  if not Result and DirExists(Dir + '\' + Folder) and ToolCurrent(Dir, Folder, Sha256) then
+    Log(Folder + ' is up to date: not downloading it');
+end;
+
+// Download the tools that need it; Params gets the runtime_install.py
+// arguments for each one that arrived, Warn the others.
+procedure FetchTools(Dir: String; var Params, Warn: String);
 var
   Err: String;
 begin
-  if WizardIsTaskSelected('nodejs') then
+  if ToolNeeded(Dir, 'nodejs', 'node', '{#NodeSha256}') then
     if Fetch('{#NodeUrl}', 'node.zip', '{#NodeSha256}', Err) then
       Params := Params + ' --node "' + ExpandConstant('{tmp}\node.zip') + '"'
     else Warn := Warn + 'Node.js: ' + Err + #13#10;
-  if WizardIsTaskSelected('dosboxx') then
+  if ToolNeeded(Dir, 'dosboxx', 'dosbox-x', '{#DosBoxSha256}') then
     if Fetch('{#DosBoxUrl}', 'dosbox-x.zip', '{#DosBoxSha256}', Err) then
       Params := Params + ' --dosbox "' + ExpandConstant('{tmp}\dosbox-x.zip') + '"'
     else Warn := Warn + 'DOSBox-X: ' + Err + #13#10;
-  if WizardIsTaskSelected('sexyz') then
+  if ToolNeeded(Dir, 'sexyz', 'sexyz', '{#SexyzSha256}') then
   begin
     if Fetch('{#SexyzUrl}', 'sexyz.zip', '{#SexyzSha256}', Err) then
     begin
@@ -386,7 +419,7 @@ begin
     end
     else Warn := Warn + 'SEXYZ: ' + Err + #13#10;
   end;
-  if WizardIsTaskSelected('clamav') then
+  if ToolNeeded(Dir, 'clamav', 'clamav', '{#ClamAVSha256}') then
     if Fetch('{#ClamAVUrl}', 'clamav.zip', '{#ClamAVSha256}', Err) then
       Params := Params + ' --clamav "' + ExpandConstant('{tmp}\clamav.zip') + '"'
     else Warn := Warn + 'ClamAV: ' + Err + #13#10;
@@ -397,10 +430,26 @@ begin
   Result := (not DirExists(Path)) or DelTree(Path, True, True, True);
 end;
 
-// Python: unpack the NuGet package into python.new, install the libraries
-// there (runtime_install.py on the new Python itself), then swap folders.
-// Returns '' or what went wrong; the old python\ stays on any failure.
-function InstallPython(Dir, LogFile, StatusFile: String; Page: TOutputMarqueeProgressWizardPage): String;
+// Is the installed Python already the pinned one, with this release's
+// libraries (runtime_install.py check-python)? Then an update keeps it and
+// downloads no Python at all.
+function PythonCurrent(Dir, LogFile: String): Boolean;
+var
+  Code: Integer;
+begin
+  Result := IsUpgrade and FileExists(Dir + '\python\python.exe') and
+    Exec(Dir + '\python\python.exe',
+      '-I "' + ExpandConstant('{tmp}\runtime_install.py') + '" check-python --install-dir "' + Dir + '"' +
+      ' --requirements "' + ExpandConstant('{tmp}\requirements.txt') + '"' +
+      ' --python-version {#PythonVersion} --log "' + LogFile + '"',
+      Dir, SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
+// Python: unpack the NuGet package into python.new and install the
+// libraries there (runtime_install.py on the new Python itself). The BBS
+// keeps running meanwhile: nothing in use is touched until SwapPython.
+// Returns '' or what went wrong; python.new is removed on any failure.
+function BuildPython(Dir, LogFile, StatusFile: String; Page: TOutputMarqueeProgressWizardPage): String;
 var
   Code: Integer;
 begin
@@ -423,7 +472,7 @@ begin
   RemoveDir(Dir + '\python.unpack');
 
   Page.SetText('Installing the Python libraries ANetBBS uses',
-    'This takes a few minutes.');
+    'This takes a few minutes. The BBS stays on the air until it is done.');
   if not Exec(Dir + '\python.new\python.exe',
       '-I "' + ExpandConstant('{tmp}\runtime_install.py') + '" python --install-dir "' + Dir + '"' +
       ' --requirements "' + ExpandConstant('{tmp}\requirements.txt') + '"' +
@@ -433,9 +482,14 @@ begin
     Result := ReadStatus(StatusFile);
     if Result = '' then Result := 'Installing the Python libraries failed.';
     RemoveDir(Dir + '\python.new');
-    Exit;
   end;
+end;
 
+// With the BBS stopped: put python.new in place of python\. Returns '' or
+// what went wrong; the old python\ stays on any failure.
+function SwapPython(Dir: String): String;
+begin
+  Result := '';
   RemoveDir(Dir + '\python.old');
   if DirExists(Dir + '\python') and not RenameFile(Dir + '\python', Dir + '\python.old') then
   begin
@@ -452,35 +506,60 @@ begin
   RemoveDir(Dir + '\python.old');
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+// Close everything still running from python\ (the service's programs, the
+// Control Center tray), so its files can be replaced.
+procedure StopPrograms(Dir: String);
 var
   Code: Integer;
-  BackedUp: Boolean;
-  Dir, Status, StatusFile, LogFile, Err, Params, Warn: String;
+  Py: String;
+begin
+  Py := Dir + '\python.new\python.exe';
+  if not FileExists(Py) then Py := Dir + '\python\python.exe';
+  if FileExists(Py) and DirExists(Dir + '\python') then
+    Exec(Py, '-I "' + ExpandConstant('{tmp}\runtime_install.py') + '" stop --install-dir "' + Dir + '" python node dosbox-x sexyz clamav',
+         Dir, SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+// Run runtime_install.py with Args on the newest Python there is (the
+// one just built if any); a failure is added to Warn, the BBS goes on.
+procedure RunTools(Dir, Args, LogFile, StatusFile, Failed: String; var Warn: String);
+var
+  Code: Integer;
+  Py, Status: String;
+begin
+  Py := Dir + '\python.new\python.exe';
+  if not FileExists(Py) then Py := Dir + '\python\python.exe';
+  if not Exec(Py, '-I "' + ExpandConstant('{tmp}\runtime_install.py') + '" ' + Args +
+      ' --install-dir "' + Dir + '" --log "' + LogFile + '" --status "' + StatusFile + '"',
+      Dir, SW_HIDE, ewWaitUntilTerminated, Code) then
+    Code := -1;
+  if Code <> 0 then
+  begin
+    Status := ReadStatus(StatusFile);
+    if Status = '' then Status := Failed;
+    Warn := Warn + Status + #13#10;
+  end;
+end;
+
+procedure StartService;
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{sys}\sc.exe'), 'start ANetBBS', '', SW_HIDE, ewNoWait, Code);
+end;
+
+// Order, so the BBS is off the air as briefly as possible: download what
+// changed and build a new Python while the BBS still runs; then stop it,
+// back up, swap folders, and let Setup copy the program files.
+function Prepare: String;
+var
+  Code: Integer;
+  BackedUp, KeepPython: Boolean;
+  Dir, StatusFile, LogFile, Params, Warn, Err: String;
   Page: TOutputMarqueeProgressWizardPage;
 begin
   Result := '';
-  // Stop the running service so its files can be replaced.
-  Exec(ExpandConstant('{sys}\sc.exe'), 'stop ANetBBS', '', SW_HIDE, ewWaitUntilTerminated, Code);
-  Sleep(3000);
-
-  // Upgrade: back up .env and the database first, as update.sh does on
-  // Linux (data\backups\anetbbs-backup-<time>, listed in Admin -> Backups).
-  // It runs on the installed Python, which the download below replaces;
-  // with none there (a reinstall after uninstalling, which keeps data\
-  // and .env), it runs after the download, still before any file is copied.
   Dir := RemoveBackslash(WizardDirValue);
-  BackedUp := False;
-  if IsUpgrade and FileExists(Dir + '\python\python.exe') then
-  begin
-    Result := RunBackup(Dir);
-    if Result <> '' then Exit;
-    BackedUp := True;
-  end;
-
-  // Download Python and the chosen extras (Setup checks each against the
-  // SHA-256 it was built with) and install them before copying anything,
-  // so a failed download stops setup with an install untouched.
   ForceDirectories(Dir + '\logs');
   LogFile := Dir + '\logs\setup-downloads.log';
   StatusFile := ExpandConstant('{tmp}\status.txt');
@@ -488,55 +567,96 @@ begin
   ExtractTemporaryFile('requirements.txt');
   Params := '';
   Warn := '';
+  ClamAVBefore := FileExists(Dir + '\clamav\clamscan.exe');
+
+  // 1. What needs downloading (each checked against its pinned SHA-256).
+  KeepPython := PythonCurrent(Dir, LogFile);
   DownloadPage.Show;
   try
-    if Fetch('{#PythonUrl}', 'python.zip', '{#PythonSha256}', Err) then
-      FetchTools(Params, Warn)
-    else
-      Result := 'Python {#PythonVersion}: ' + Err;
+    if not KeepPython then
+      if not Fetch('{#PythonUrl}', 'python.zip', '{#PythonSha256}', Err) then
+        Result := 'Python {#PythonVersion}: ' + Err;
+    if Result = '' then
+      FetchTools(Dir, Params, Warn);
   finally
     DownloadPage.Hide;
   end;
 
-  if Result = '' then
-  begin
-    Page := CreateOutputMarqueeProgressPage('Installing',
-      'Setup is installing Python, the libraries ANetBBS uses and the extras you chose.');
-    Page.Show;
-    try
-      Page.Animate;
-      Result := InstallPython(Dir, LogFile, StatusFile, Page);
-      if (Result = '') and (Params <> '') then
-      begin
-        Page.SetText('Installing the extras you chose', '');
-        if not Exec(Dir + '\python\python.exe',
-            '-I "' + ExpandConstant('{tmp}\runtime_install.py') + '" tools --install-dir "' + Dir + '"' +
-            Params + ' --log "' + LogFile + '" --status "' + StatusFile + '"',
-            Dir, SW_HIDE, ewWaitUntilTerminated, Code) then
-          Code := -1;
-        if Code <> 0 then
-        begin
-          Status := ReadStatus(StatusFile);
-          if Status = '' then Status := 'Installing the extras failed.';
-          Warn := Warn + Status + #13#10;
-        end;
-      end;
-    finally
-      Page.Hide;
+  Page := CreateOutputMarqueeProgressPage('Installing',
+    'Setup is installing ANetBBS and what it needs to run.');
+  Page.Show;
+  try
+    Page.Animate;
+    // 2. A new Python, built beside the running one, and the extras
+    // unpacked beside theirs (<tool>.new), while the BBS stays on the air.
+    if (Result = '') and not KeepPython then
+      Result := BuildPython(Dir, LogFile, StatusFile, Page);
+    if (Result = '') and (Params <> '') then
+    begin
+      Page.SetText('Unpacking the extras', 'The BBS stays on the air until it is done.');
+      RunTools(Dir, 'tools --stage' + Params, LogFile, StatusFile, 'Unpacking the extras failed.', Warn);
     end;
+    if Result <> '' then
+    begin
+      Log('Setup stopped: ' + Result);
+      RemoveDir(Dir + '\node.new');
+      RemoveDir(Dir + '\dosbox-x.new');
+      RemoveDir(Dir + '\sexyz.new');
+      RemoveDir(Dir + '\clamav.new');
+      Result := 'Setup could not download or install what ANetBBS needs to run.' + #13#10#13#10 +
+        Result + #13#10#13#10 +
+        'Check the internet connection and run Setup again. Nothing was changed, ' +
+        'and the BBS kept running.' + #13#10 + 'Details: ' + LogFile;
+      Exit;
+    end;
+
+    // 3. Off the air from here: stop the service and whatever else runs
+    // from python\ (the tray), back up, swap in the new Python and tools.
+    Page.SetText('Stopping the BBS', '');
+    Exec(ExpandConstant('{sys}\sc.exe'), 'stop ANetBBS', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Sleep(3000);
+    StopPrograms(Dir);
+
+    // Upgrade: back up .env and the database first, as update.sh does on
+    // Linux (data\backups\anetbbs-backup-<time>, listed in Admin -> Backups).
+    // It runs on the installed Python; with none there (a reinstall after
+    // uninstalling, which keeps data\ and .env) it runs on the new one,
+    // still before any file is copied.
+    BackedUp := False;
+    if IsUpgrade and FileExists(Dir + '\python\python.exe') then
+    begin
+      Page.SetText('Backing up the settings and database', '');
+      Result := RunBackup(Dir);
+      if Result <> '' then
+      begin
+        RemoveDir(Dir + '\python.new');
+        Exit;
+      end;
+      BackedUp := True;
+    end;
+
+    if not KeepPython then
+    begin
+      Page.SetText('Putting Python {#PythonVersion} in place', '');
+      Result := SwapPython(Dir);
+      if Result <> '' then
+      begin
+        Log('Setup stopped: ' + Result);
+        StartService;
+        Exit;
+      end;
+    end;
+
+    if Params <> '' then
+    begin
+      Page.SetText('Putting the extras in place', '');
+      RunTools(Dir, 'swap-tools node dosbox-x sexyz clamav', LogFile, StatusFile,
+               'Putting the extras in place failed.', Warn);
+    end;
+  finally
+    Page.Hide;
   end;
 
-  if Result <> '' then
-  begin
-    Log('Setup stopped: ' + Result);
-    Result := 'Setup could not download or install what ANetBBS needs to run.' + #13#10#13#10 +
-      Result + #13#10#13#10 +
-      'Check the internet connection and run Setup again. Nothing was changed.' + #13#10 +
-      'Details: ' + LogFile;
-    // An upgrade stopped the BBS above: start it again on the old version.
-    Exec(ExpandConstant('{sys}\sc.exe'), 'start ANetBBS', '', SW_HIDE, ewNoWait, Code);
-    Exit;
-  end;
   if Warn <> '' then
   begin
     // Python is ready; an optional tool failed. Go on without it.
@@ -548,6 +668,20 @@ begin
   end;
   if IsUpgrade and (not BackedUp) then
     Result := RunBackup(Dir);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
+  Dir: String;
+begin
+  Result := Prepare;
+  // An update from the Control Center closed the tray when it started:
+  // if Setup stops here, bring the tray and its window back.
+  Dir := RemoveBackslash(WizardDirValue);
+  if (Result <> '') and RelaunchTray and FileExists(Dir + '\python\pythonw.exe') then
+    ExecAsOriginalUser(Dir + '\python\pythonw.exe', '-m anetbbs.winsvc.tray', Dir,
+                       SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
 procedure SaveUtf8(Path, Text: String);
@@ -596,6 +730,7 @@ begin
     '"ssh_port":' + IntToStr(StrToInt(Trim(PortsPage.Values[1]))) + ',' +
     '"web_port":' + IntToStr(StrToInt(Trim(PortsPage.Values[2]))) + ',' +
     '"programs":[' + Programs + '],' +
+    '"msp":' + JsonBool(ServicesPage.Values[4]) + ',' +
     '"reach":"' + Reach + '"' +
     '}';
   // {tmp} is this installer's private folder, removed when setup ends;

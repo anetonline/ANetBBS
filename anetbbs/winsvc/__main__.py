@@ -66,7 +66,9 @@ def main(argv=None):
         from .setup import setup
         answers = rest[rest.index('--answers') + 1] if '--answers' in rest else None
         enable = [rest[i + 1] for i, v in enumerate(rest[:-1]) if v == '--enable']
-        return setup(answers_path=answers, service='--no-service' not in rest, enable=enable)
+        from .setup import setup_logger
+        return setup(answers_path=answers, service='--no-service' not in rest, enable=enable,
+                     log=setup_logger())
 
     if cmd in ('restart', 'enable', 'disable', 'logs'):
         from .client import call, SupervisorUnavailable

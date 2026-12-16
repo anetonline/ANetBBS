@@ -60,6 +60,7 @@ jobs:
             'tests/test_control_listener_flags.py'
             'tests/test_winsvc_backup.py'
             'tests/test_winsvc_runtime_install.py'
+            'tests/test_winsvc_update_speed.py'
             'tests/test_door_dos_dropfile_reaches_door.py'
             'tests/test_sqlite_db_backup.py'
             'tests/test_backups_admin_root.py'

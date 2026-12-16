@@ -18,6 +18,7 @@ import os
 import re
 import secrets
 import subprocess
+import time
 from pathlib import Path
 
 from . import programs as P
@@ -37,6 +38,7 @@ DEFAULTS = {
     'telnet_port': 2233, 'ssh_port': 2234, 'web_port': 5000,
     'telnet': True, 'ssh': True,
     'programs': ['web', 'terminal'],
+    'msp': False,   # MSP (inter-BBS instant messages) and SYSTAT, in the web process
     # 'reach' ('lan' or 'internet') has no default here: without one,
     # apply_firewall keeps the saved choice (local network on a new install).
 }
@@ -46,6 +48,11 @@ FIREWALL_PREFIX = 'ANetBBS '
 
 def _bool(v):
     return 'true' if v else 'false'
+
+
+def _flag(v):
+    """An answers-file switch: true, or a string meaning true ("false" is off)."""
+    return v is True or str(v).strip().lower() in ('true', '1', 'yes')
 
 
 def _one_line(v):
@@ -83,8 +90,8 @@ def env_text(install_dir, a):
         f'BBS_LOCATION={_one_line(a.get("bbs_location", ""))}',
         f'BBS_DOMAIN={_one_line(a["domain"])}',
         f'SYSOP_NAME={_one_line(a["sysop_name"])}',
-        'MSP_ENABLED=false',
-        'SYSTAT_ENABLED=false',
+        f'MSP_ENABLED={_bool(_flag(a.get("msp")))}',
+        f'SYSTAT_ENABLED={_bool(_flag(a.get("msp")))}',
         'LOG_LEVEL=INFO',
         'GAMES_ENABLED=true',
         'GAMES_MAX_NODES=10',
@@ -463,14 +470,39 @@ def install_launchers(install_dir, log=print):
     return True
 
 
+def setup_logger(install_dir=None):
+    """print, and also append to logs\\setup.log with the time and how long
+    each step took: Setup runs this hidden and keeps none of its output."""
+    path = Path(install_dir or P.INSTALL_DIR) / 'logs' / 'setup.log'
+    last = [time.monotonic()]
+
+    def log(msg):
+        now = time.monotonic()
+        line = f'{time.strftime("%Y-%m-%d %H:%M:%S")} {msg} ({now - last[0]:.1f} s)'
+        last[0] = now
+        print(line, flush=True)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, 'a', encoding='utf-8') as f:
+                f.write(line + '\n')
+        except OSError:
+            pass
+    log('Setup step started')
+    return log
+
+
 def setup(install_dir=None, answers_path=None, service=True, log=print, enable=()):
+    """First install: everything, then start the service. Upgrade (an .env
+    was there): only what must happen with the BBS stopped, then start it,
+    then the slow steps that don't need it stopped (the sysop launchers,
+    the folder permissions, the firewall rules), so it is back on the air
+    sooner. A first install keeps the folder locked down before the BBS
+    ever runs."""
     install_dir = str(install_dir or P.INSTALL_DIR)
     a = load_answers(answers_path)
     make_dirs(install_dir)
-    if write_env_if_missing(install_dir, a):
-        log('Wrote .env')
-    else:
-        log('Kept the existing .env')
+    first = write_env_if_missing(install_dir, a)
+    log('Wrote .env' if first else 'Kept the existing .env')
     if write_mrc_config_if_missing(install_dir):
         log('Wrote the MRC bridge settings (mrc\\bridge\\config.json)')
     if not P.settings_path(install_dir).exists():
@@ -480,30 +512,49 @@ def setup(install_dir=None, answers_path=None, service=True, log=print, enable=(
     if wanted:
         P.save_enabled(sorted(set(P.load_enabled(install_dir)) | set(wanted)), install_dir)
         log('Switched on: ' + ', '.join(wanted))
-    if os.name == 'nt':
+    nt = os.name == 'nt'
+    if nt and first:
         install_launchers(install_dir, log)
     result = create_sysop(install_dir, a['sysop_user'], a['sysop_password'], a['domain'])
     log(f'Sysop account {a["sysop_user"]}: {result.lower()}')
-    if os.name == 'nt':
-        from .supervisor import _current_user_sid
-        sid = _current_user_sid()
-        if sid:
-            P.add_operator(sid, install_dir)
-        if service:
-            from . import scm
-            scm.stop()                      # an upgrade: let go of the files first
-            scm.install(install_dir=install_dir)   # creates NT SERVICE\\ANetBBS
-            scm.grant_operators(P.load_operators(install_dir))
-            secure_acls(install_dir)
-            log('Folder permissions set')
-        reach = a.get('reach') if a.get('reach') in ('lan', 'internet') else None
+    if not nt:
+        return 0
+    from .supervisor import _current_user_sid
+    sid = _current_user_sid()
+    if sid:
+        P.add_operator(sid, install_dir)
+    reach = a.get('reach') if a.get('reach') in ('lan', 'internet') else None
+
+    def permissions():
+        secure_acls(install_dir)
+        log('Folder permissions set')
+
+    def firewall():
         apply_firewall(install_dir, reach)   # None on an upgrade: keep the saved choice
         log('Windows Firewall rules set')
+
+    ok = True
+    if service:
+        from . import scm
+        scm.stop()                      # an upgrade: let go of the files first
+        scm.install(install_dir=install_dir)   # creates NT SERVICE\\ANetBBS
+        scm.grant_operators(P.load_operators(install_dir))
+        log('Service registered')
+        if first:
+            permissions()
+            firewall()
+        ok = scm.start()
+        log('Service started' if ok else 'The service did not start; see logs\\service.log')
+    elif first:
+        firewall()
+    if not first:
+        # The BBS keeps its own access throughout: its account is in the
+        # permissions being set, and new files already inherit them.
+        install_launchers(install_dir, log)
         if service:
-            ok = scm.start()
-            log('Service started' if ok else 'The service did not start; see logs\\service.log')
-            return 0 if ok else 1
-    return 0
+            permissions()
+        firewall()
+    return 0 if ok else 1
 
 
 def remove(install_dir=None, log=print):

@@ -106,8 +106,9 @@ doesn't, delete the download and don't run it.
    - your board's name and description;
    - the sysop account (name and a password of at least 8 characters);
    - the ports (telnet 2233, SSH 2234 and web 5000 by default);
-   - which extra services to run (the MRC bridge, finger, BinkP mail
-     and the internet mail server are off unless you tick them);
+   - which extra services to run (the MRC bridge, finger, BinkP mail,
+     the internet mail server and inter-BBS instant messages, MSP and
+     SYSTAT, are off unless you tick them);
    - who may reach the BBS: **your local network only** (the default),
      or **the whole internet**;
    - whether to download Node.js, DOSBox-X and SEXYZ (all ticked by
@@ -139,8 +140,8 @@ service status the Control Center needs.
 /ANSWERS=C:\path\answers.json`, where the JSON file holds any of
 `bbs_name`, `bbs_description`, `domain`, `sysop_name`, `sysop_user`,
 `sysop_password`, `telnet_port`, `ssh_port`, `web_port`, `programs`
-(for example `["web","terminal","binkp"]`) and `reach` (`lan` or
-`internet`). Delete the file afterwards: it holds the password. Without
+(for example `["web","terminal","binkp"]`), `msp` (`true` turns on MSP
+and SYSTAT) and `reach` (`lan` or `internet`). Delete the file afterwards: it holds the password. Without
 `/ANSWERS` and a password, the first start creates the sysop account
 `admin` with a random password in `data\admin_password.txt`, as on
 Linux.
@@ -148,7 +149,17 @@ Linux.
 **Upgrading:** run the newer setup over the old one. It keeps `.env`,
 the database and all board data, skips the questions and restarts the
 service. Or use **Check for updates** in the Control Center (see
-below). Before replacing anything, Setup backs up `.env` and the
+below). Setup downloads only what changed: it keeps the installed
+Python when it is already the version the new release uses and its
+libraries meet `requirements.txt` (as `update.sh`'s `pip install -r`
+does on Linux), and keeps Node.js, DOSBox-X, SEXYZ and ClamAV when they
+are already the pinned downloads; an installed one shows ticked and
+greyed out, because Setup keeps it up to date by itself. When a new
+Python is needed, Setup builds it beside the old one while the BBS
+stays on the air. The BBS is stopped only to swap folders and copy the
+program files (usually under a minute); Setup starts it again before
+it resets the folder permissions, the sysop command launchers and the
+firewall rules. Before replacing anything, Setup backs up `.env` and the
 database to `data\backups\anetbbs-backup-<date and time>`, as
 `update.sh` does on Linux, and keeps the three newest. If the backup
 fails, Setup stops and leaves the BBS as it was.
@@ -241,8 +252,10 @@ Only then does it start the installer. Windows shows its yellow
 administrator prompt (*Publisher: Unknown*, as above); click **Yes**.
 The blue SmartScreen box doesn't appear for updates, because they are
 downloaded by the Control Center and not by a web browser.
-The BBS restarts by itself, and the tray icon comes back when the
-update is done. Pre-releases and older versions are never offered.
+The Control Center window says the update is running; the BBS
+restarts by itself, and when the update is done the tray icon and a new
+Control Center window come back, and the old window closes.
+Pre-releases and older versions are never offered.
 
 ### Firewall
 

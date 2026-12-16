@@ -341,6 +341,32 @@ class SetupHelperTests(unittest.TestCase):
         self.assertEqual(setup.firewall_rules(env, ['web', 'terminal']),
                          [('Web', 'TCP', '5000'), ('Telnet', 'TCP', '2233'), ('SSH', 'TCP', '2234')])
 
+    def test_msp_box_turns_on_msp_and_systat_and_opens_their_ports(self):
+        from anetbbs.winsvc import setup
+
+        def env_for(**kw):
+            env = {}
+            for line in setup.env_text('C:\\ANetBBS', self._answers(programs=['web'], **kw)).splitlines():
+                if '=' in line and not line.startswith('#'):
+                    k, v = line.split('=', 1)
+                    env[k] = v
+            return env
+        on = env_for(msp=True)
+        self.assertEqual((on['MSP_ENABLED'], on['SYSTAT_ENABLED']), ('true', 'true'))
+        self.assertEqual(setup.firewall_rules(on, ['web']),
+                         [('Web', 'TCP', '5000'), ('MSP', 'TCP', '18'), ('SYSTAT', 'UDP', '11')])
+        for off in ({}, {'msp': False}, {'msp': 'false'}):
+            env = env_for(**off)
+            self.assertEqual((env['MSP_ENABLED'], env['SYSTAT_ENABLED']), ('false', 'false'), off)
+        self.assertEqual(env_for(msp='true')['MSP_ENABLED'], 'true')
+
+    def test_installer_asks_about_msp_unticked(self):
+        iss = (Path(__file__).resolve().parents[1] / 'tools/windows/installer.iss').read_text(encoding='utf-8')
+        self.assertIn("ServicesPage.Add('Inter-BBS instant messages (MSP, port 18, and SYSTAT, port 11)');", iss)
+        self.assertIn("'\"msp\":' + JsonBool(ServicesPage.Values[4])", iss)
+        # CreateInputOptionPage boxes start unticked; nothing ticks this one.
+        self.assertNotIn('ServicesPage.Values[4] := True', iss)
+
     def test_reach_is_saved_and_kept_by_upgrades(self):
         from anetbbs.winsvc import setup
         d = tempfile.mkdtemp()

@@ -22,6 +22,7 @@ import hmac
 import json
 import mimetypes
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -57,6 +58,7 @@ WEB_ADMIN = {
 class Backend:
     def __init__(self):
         self._lock = threading.Lock()
+        self._fw_lock = threading.Lock()   # one firewall read at a time
         self.last = {}
 
     @staticmethod
@@ -86,6 +88,7 @@ class Backend:
 
     _fw_cache = (0.0, None)
     FW_CHECK_SECONDS = 30
+    FW_RETRY_SECONDS = 10
 
     @staticmethod
     def read_firewall_rules():
@@ -121,17 +124,27 @@ class Backend:
 
     def firewall_check(self, wanted):
         """Compare the rules the BBS needs (from the service) with the real
-        ones. {'ok', 'reach', 'missing': [...], 'extra': [...]} or None."""
+        ones. {'ok', 'reach', 'missing': [...], 'extra': [...]} or None.
+
+        Reading the rules runs PowerShell, which can take many seconds, and
+        both the tray's timer and the open window ask every few seconds: so
+        only one read runs at a time (the others use the last result), and
+        a failed read is remembered too, not retried on every call."""
         if not wanted:
             return None
-        now = time.time()
         stamp, have = self._fw_cache
-        ttl = self.FW_CHECK_SECONDS
-        if have is not None and not compare_firewall(wanted, have)['ok']:
-            ttl = 10   # being fixed, probably: notice soon
-        if have is None or now - stamp > ttl:
-            have = self.read_firewall_rules()
-            self._fw_cache = (now, have)
+        if have is None:
+            ttl = self.FW_RETRY_SECONDS if stamp else 0
+        elif not compare_firewall(wanted, have)['ok']:
+            ttl = self.FW_RETRY_SECONDS   # being fixed, probably: notice soon
+        else:
+            ttl = self.FW_CHECK_SECONDS
+        if time.time() - stamp >= ttl and self._fw_lock.acquire(blocking=False):
+            try:
+                have = self.read_firewall_rules()
+                self._fw_cache = (time.time(), have)
+            finally:
+                self._fw_lock.release()
         if have is None:
             return None
         return compare_firewall(wanted, have)
@@ -394,6 +407,11 @@ def default_browser():
     return None
 
 
+def window_profile(exe_name):
+    """The browser profile folder the Control Center's app window uses."""
+    return APPDATA / ('window' if exe_name == 'msedge.exe' else 'window-' + exe_name[:-4])
+
+
 def open_app_window(url, browser=None):
     """Show `url` in the sysop's default browser: as a frameless app window
     with its own profile when that browser supports one (Chrome, Edge,
@@ -401,7 +419,7 @@ def open_app_window(url, browser=None):
     browser = browser if browser is not None else default_browser()
     name = (browser or '').replace('\\', '/').rsplit('/', 1)[-1].lower()
     if name in APP_WINDOW_BROWSERS:
-        profile = APPDATA / ('window' if name == 'msedge.exe' else 'window-' + name[:-4])
+        profile = window_profile(name)
         profile.mkdir(parents=True, exist_ok=True)
         subprocess.Popen([browser, f'--app={url}', f'--user-data-dir={profile}',
                           '--window-size=1440,920', '--no-first-run', '--no-default-browser-check'],
@@ -409,6 +427,107 @@ def open_app_window(url, browser=None):
     else:
         import webbrowser
         webbrowser.open(url)
+
+
+def is_window_browser(exe_name, command_line):
+    """True for the main process of a browser showing a Control Center app
+    window: it runs with that window's own profile (helper processes carry
+    --type=; the sysop's everyday browser uses its usual profile)."""
+    exe_name = exe_name.lower()
+    if exe_name not in APP_WINDOW_BROWSERS or '--type=' in command_line:
+        return False
+    profile = re.escape(str(window_profile(exe_name)))
+    return re.search(r'--user-data-dir="?' + profile + r'(?=["\s\\/]|$)',
+                     command_line, re.IGNORECASE) is not None
+
+
+def _browser_processes():
+    """(pid, exe name, command line) of the app-window browsers running (Windows)."""
+    import ctypes
+    from ctypes import wintypes as W
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    ntdll = ctypes.WinDLL('ntdll')
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [('dwSize', W.DWORD), ('cntUsage', W.DWORD), ('th32ProcessID', W.DWORD),
+                    ('th32DefaultHeapID', ctypes.c_void_p), ('th32ModuleID', W.DWORD),
+                    ('cntThreads', W.DWORD), ('th32ParentProcessID', W.DWORD),
+                    ('pcPriClassBase', W.LONG), ('dwFlags', W.DWORD), ('szExeFile', W.WCHAR * 260)]
+
+    class UNICODE_STRING(ctypes.Structure):
+        _fields_ = [('Length', W.USHORT), ('MaximumLength', W.USHORT), ('Buffer', ctypes.c_void_p)]
+
+    k32.CreateToolhelp32Snapshot.restype = W.HANDLE
+    k32.OpenProcess.restype = W.HANDLE
+    ntdll.NtQueryInformationProcess.argtypes = [W.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                                W.ULONG, ctypes.POINTER(W.ULONG)]
+    snap = k32.CreateToolhelp32Snapshot(0x2, 0)   # TH32CS_SNAPPROCESS
+    if snap in (None, W.HANDLE(-1).value):
+        return []
+    found = []
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(entry)
+        ok = k32.Process32FirstW(snap, ctypes.byref(entry))
+        while ok:
+            name = entry.szExeFile.lower()
+            if name in APP_WINDOW_BROWSERS:
+                h = k32.OpenProcess(0x1000, False, entry.th32ProcessID)   # QUERY_LIMITED_INFORMATION
+                if h:
+                    try:
+                        buf = ctypes.create_string_buffer(65536)
+                        size = W.ULONG(0)
+                        # 60 = ProcessCommandLineInformation (Windows 8.1 and later)
+                        if ntdll.NtQueryInformationProcess(h, 60, buf, len(buf), ctypes.byref(size)) == 0:
+                            us = UNICODE_STRING.from_buffer(buf)
+                            if us.Buffer:
+                                found.append((entry.th32ProcessID, name,
+                                              ctypes.wstring_at(us.Buffer, us.Length // 2)))
+                    finally:
+                        k32.CloseHandle(h)
+            ok = k32.Process32NextW(snap, ctypes.byref(entry))
+    finally:
+        k32.CloseHandle(snap)
+    return found
+
+
+def close_stale_windows(timeout=8.0):
+    """Close Control Center windows left from a tray that has gone (an
+    update closes the tray; its window can't reach the new one, which has
+    its own port and key). Called only when no other tray runs, so every
+    such window is stale. Each closes as if its X was clicked; one still
+    there after `timeout` seconds is ended."""
+    if os.name != 'nt':
+        return 0
+    import ctypes
+    from ctypes import wintypes as W
+    pids = [pid for pid, name, cmd in _browser_processes() if is_window_browser(name, cmd)]
+    if not pids:
+        return 0
+    u32, k32 = ctypes.WinDLL('user32'), ctypes.WinDLL('kernel32')
+    k32.OpenProcess.restype = W.HANDLE
+    WNDENUMPROC = ctypes.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
+
+    def close(hwnd, _):
+        pid = W.DWORD()
+        u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value in pids:
+            u32.PostMessageW(hwnd, 0x0010, 0, 0)   # WM_CLOSE
+        return True
+    u32.EnumWindows(WNDENUMPROC(close), 0)
+    deadline = time.monotonic() + timeout
+    for pid in pids:
+        h = k32.OpenProcess(0x0001 | 0x00100000, False, pid)   # TERMINATE | SYNCHRONIZE
+        if not h:
+            continue
+        try:
+            left = max(0, int((deadline - time.monotonic()) * 1000))
+            if k32.WaitForSingleObject(h, left) != 0:   # not WAIT_OBJECT_0: still running
+                k32.TerminateProcess(h, 1)
+                k32.WaitForSingleObject(h, 3000)
+        finally:
+            k32.CloseHandle(h)
+    return len(pids)
 
 
 def open_web_admin(backend, page='admin', suffix=''):
@@ -463,6 +582,7 @@ class TrayIcon:
         from ctypes import wintypes as W
         self.ct, self.W = ctypes, W
         self.server, self.backend = server, backend
+        self._refreshing = threading.Lock()
         self.u32 = ctypes.WinDLL('user32', use_last_error=True)
         self.sh = ctypes.WinDLL('shell32', use_last_error=True)
         k32 = ctypes.WinDLL('kernel32')
@@ -555,30 +675,39 @@ class TrayIcon:
         self.sh.Shell_NotifyIconW(1, self.ct.byref(nid))
 
     def _refresh_async(self):
+        # The timer fires every 5 s; a refresh can take longer (it reads
+        # the firewall), so don't start another while one is running.
+        if not self._refreshing.acquire(blocking=False):
+            return
+
         def work():
             try:
-                st = self.backend.state()
+                self._refresh(self.backend.state())
             except Exception:
-                return
-            prev, self.state = self.state, st['service']
-            if prev == 'RUNNING' and self.state not in ('RUNNING', 'STOP_PENDING') and not self._quiet:
-                self.pending_balloon = ('ANetBBS stopped', 'The BBS service is no longer running.')
-            fw = st.get('firewall')
-            if fw and not fw['ok'] and self._fw_ok is not False:
-                self.pending_balloon = ('ANetBBS: firewall needs updating',
-                                        'A service you run has no open port yet. '
-                                        'Open the Control Center and choose Update firewall.')
-            if fw:
-                self._fw_ok = fw['ok']
-            for p in st.get('programs', []):
-                if p['state'] == 'FATAL' and p['name'] not in self.fatal_seen:
-                    self.fatal_seen.add(p['name'])
-                    self.pending_balloon = ('ANetBBS: a service keeps failing',
-                                            f"{p['description']} could not start. Open the Control Center for its log.")
-                elif p['state'] != 'FATAL':
-                    self.fatal_seen.discard(p['name'])
-            self.u32.PostMessageW(self.hwnd, self.WM_REFRESHED, 0, 0)
+                pass
+            finally:
+                self._refreshing.release()
         threading.Thread(target=work, daemon=True).start()
+
+    def _refresh(self, st):
+        prev, self.state = self.state, st['service']
+        if prev == 'RUNNING' and self.state not in ('RUNNING', 'STOP_PENDING') and not self._quiet:
+            self.pending_balloon = ('ANetBBS stopped', 'The BBS service is no longer running.')
+        fw = st.get('firewall')
+        if fw and not fw['ok'] and self._fw_ok is not False:
+            self.pending_balloon = ('ANetBBS: firewall needs updating',
+                                    'A service you run has no open port yet. '
+                                    'Open the Control Center and choose Update firewall.')
+        if fw:
+            self._fw_ok = fw['ok']
+        for p in st.get('programs', []):
+            if p['state'] == 'FATAL' and p['name'] not in self.fatal_seen:
+                self.fatal_seen.add(p['name'])
+                self.pending_balloon = ('ANetBBS: a service keeps failing',
+                                        f"{p['description']} could not start. Open the Control Center for its log.")
+            elif p['state'] != 'FATAL':
+                self.fatal_seen.discard(p['name'])
+        self.u32.PostMessageW(self.hwnd, self.WM_REFRESHED, 0, 0)
 
     _quiet = False
     _fw_ok = None
@@ -680,6 +809,13 @@ def main(argv=None):
         return 0
     server = ControlServer(backend)
     _write_instance(server)
+    # No other tray runs, so any Control Center window still open belongs
+    # to one that has gone (after an update): close it before opening ours,
+    # or the browser would hand our window to that old process.
+    try:
+        close_stale_windows()
+    except Exception:   # never keep the tray from starting
+        pass
     if '--minimized' not in args:
         open_app_window(server.open_url())
     if os.name != 'nt' or '--no-tray' in args:

@@ -467,10 +467,42 @@ $('upd-check').addEventListener('click', async () => {
 $('upd-install').addEventListener('click', async () => {
   $('upd-install').disabled = true;
   $('upd-text').textContent = 'Downloading and checking the update…';
-  const r = await post('/api/update/install');
+  let r;
+  try {
+    r = await post('/api/update/install');
+  } catch (e) {
+    r = { ok: false, message: `Could not start the update: ${e.message}` };
+  }
   $('upd-text').textContent = r.message;
-  toast(r.message, !r.ok);
-  if (!r.ok) $('upd-install').disabled = false;
+  if (r.ok) {
+    // Setup closes the tray app that serves this window, so it can't
+    // update itself from here on: say so, and let the tray Setup starts
+    // when it is done close it and open a new one.
+    updating = true;
+    showGone('Updating ANetBBS',
+      `${r.message}. The Control Center opens again by itself when the update is done; ` +
+      'this window closes then. It usually takes a minute or two, longer when Setup has ' +
+      'to install a new Python.');
+  } else {
+    toast(r.message, true);
+    $('upd-install').disabled = false;
+  }
+});
+
+// The tray app behind this window has gone (closed from its menu, or by
+// an update); it can't come back on this address, so the window is done.
+let updating = false;
+let failures = 0;
+function showGone(title, text) {
+  $('gone-title').textContent = title;
+  $('gone-text').textContent = text;
+  $('gone').hidden = false;
+  $('gone-close').focus();
+}
+$('gone-close').addEventListener('click', () => {
+  window.close();
+  // A browser tab the page didn't open itself may refuse to close.
+  setTimeout(() => { $('gone-text').textContent = 'Close this tab or window yourself.'; }, 500);
 });
 
 // ── polling ──
@@ -479,8 +511,20 @@ async function refresh() {
   clearTimeout(timer);
   try {
     state = await getJSON('/api/state');
+    failures = 0;
+    if (!updating) $('gone').hidden = true;   // it was only a hiccup
   } catch (e) {
-    toast('The Control Center lost its connection to the tray app. Reopen it from the tray icon.', true);
+    failures += 1;
+    if (!updating && failures >= 2) {
+      showGone('The Control Center has closed',
+        'The ANetBBS tray app behind this window is no longer running, so this window ' +
+        "can't show or change anything. Open the Control Center again from the Start menu " +
+        'or the tray icon.');
+    }
+  }
+  if (updating || failures >= 2) {
+    timer = setTimeout(refresh, 15000);
+    return;
   }
   if (state && LINKS[page]) show(page);
   render();

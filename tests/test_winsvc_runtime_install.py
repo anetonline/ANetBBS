@@ -102,7 +102,7 @@ class RuntimeInstallTests(unittest.TestCase):
             'clamav-1.5.5.win.x64/sigtool.exe': 'x', 'clamav-1.5.5.win.x64/clambc.exe': 'x'})
         RI.install_from_zip(str(self.inst), 'clamav', z, 'clamscan.exe', unneeded=RI.CLAMAV_UNNEEDED)
         left = sorted(os.listdir(self.inst / 'clamav'))
-        self.assertEqual(left, ['certs', 'clamscan.exe', 'freshclam.exe', 'libclamav.dll'])
+        self.assertEqual(left, [RI.TOOL_STAMP, 'certs', 'clamscan.exe', 'freshclam.exe', 'libclamav.dll'])
 
     def test_tools_exit_2_names_the_failed_tool_and_installs_the_rest(self):
         good = _zip(self.dir / 'clam.zip', {'clamav-1.5.1.win.x64/clamscan.exe': 'c',
@@ -203,7 +203,10 @@ class BundledClamAVScanTests(unittest.TestCase):
 class SetupEnableTests(unittest.TestCase):
     def test_setup_command_passes_enable(self):
         from anetbbs.winsvc import __main__ as M
-        with mock.patch('anetbbs.winsvc.setup.setup', return_value=0) as s:
+        # setup_logger writes logs\\setup.log in the install folder: here,
+        # the source tree.
+        with mock.patch('anetbbs.winsvc.setup.setup', return_value=0) as s, \
+                mock.patch('anetbbs.winsvc.setup.setup_logger', return_value=lambda *_: None):
             M.main(['setup', '--answers', 'a.json', '--enable', 'clamav'])
         self.assertEqual(s.call_args.kwargs['enable'], ['clamav'])
         self.assertEqual(s.call_args.kwargs['answers_path'], 'a.json')
