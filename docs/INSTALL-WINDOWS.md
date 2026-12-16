@@ -281,7 +281,7 @@ internet you still need to forward the ports on your router.
 | Door type | On Windows |
 |---|---|
 | Native Win32/Win64 DOOR32 doors (`door_native`) | Yes: the door gets the caller's connection as a real Windows socket handle in `DOOR32.SYS`, like Synchronet and Mystic on Windows. Works for telnet, SSH and rlogin callers. |
-| DOS doors (`door_dos`) | Yes, through [DOSBox-X](https://dosbox-x.com/) with the usual FOSSIL / nullmodem bridge. Setup downloads DOSBox-X if you tick it; it runs hidden, with no window on the desktop. |
+| DOS doors (`door_dos`) | Yes, through [DOSBox-X](https://dosbox-x.com/) with the usual FOSSIL / nullmodem bridge. Setup downloads DOSBox-X if you tick it; it runs hidden, with no window on the desktop. Inside DOSBox the game folder is `C:`, the FOSSIL driver `D:` and the node's own folder, where the drop file goes, `E:` (so `%f` becomes `E:\DOOR.SYS`); see [14 — Door games](14-door-games.md). |
 | Synchronet JavaScript doors (LORD, TW2, BotWars and others) | Yes, with the Node.js Setup downloads |
 | ANetDRAW (bundled) | Yes |
 | ANetSIMS | Linux only |

@@ -487,7 +487,7 @@ class SynchronetShimPipeStdioTests(unittest.TestCase):
         """ANETBBS_PIPE_STDIO=0 (headless TW2 maintenance): Node's own exit,
         so the exit code reaches the caller. With the pipe layer, Windows
         reported 1 for a clean exit(0) and the maintenance looked failed."""
-        import shutil, subprocess, json
+        import shutil, subprocess
         from types import SimpleNamespace
         node = shutil.which('node')
         if not node:
@@ -703,8 +703,25 @@ class SysopConsoleOnWindowsTests(unittest.TestCase):
         self.assertIsNone(self.run_cmd('whoison'))
 
 
+def _console_addon_present():
+    import importlib.util
+    return importlib.util.find_spec('anetbbs.addons.console') is not None
+
+
+# The add-on source is excluded from the Docker image (.dockerignore), like
+# tests/test_console_addon_data.py; the checkout and Windows CI have it.
+@unittest.skipUnless(_console_addon_present(), 'Console add-on not installed')
 class ConsoleAddonServicesOnWindowsTests(unittest.TestCase):
     """The Console add-on's Services tab reads the supervisor on Windows."""
+
+    def setUp(self):
+        # Import the Windows service modules before os.name is patched:
+        # programs.py builds a pathlib path at import time, and a first
+        # import under os.name == 'nt' makes a WindowsPath, which Linux
+        # can't create (the result then depended on test order).
+        import importlib
+        for name in ('anetbbs.winsvc.client', 'anetbbs.winsvc.programs'):
+            importlib.import_module(name)
 
     def test_rows_come_from_the_supervisor(self):
         from anetbbs.addons.console import data

@@ -154,3 +154,21 @@ for pickle.js, and should not be read as one.
 If you are one of the credited authors above (or represent them) and
 want to clarify licensing terms for this door, please contact
 ANetBBS.
+
+
+SEXYZ (Synchronet External X/Y/ZMODEM), Windows version only
+----------------------------------------------------------------------
+On Windows, terminal callers' ZMODEM, YMODEM and XMODEM transfers run
+through SEXYZ, Synchronet's external file transfer program, in place
+of lrzsz (which has no Windows build). SEXYZ is not part of the
+ANetBBS release: when the sysop ticks it, the Windows Setup downloads
+the official archive (sexyz35.zip) from synchro.net and checks its
+SHA-256 before installing it. ANetBBS runs it unmodified.
+
+  - SEXYZ: Copyright Rob Swindell, http://www.synchro.net/copyright.html
+  - License: GNU General Public License, version 2 or (at your option)
+    any later version, per the header of its source (src/sbbs3/sexyz.c)
+  - Its ZMODEM code is based on zmtx/zmrx v1.02, (C) Mattheij Computer
+    Service 1994, by Jacques Mattheij (rights since transferred to
+    Stephen Hurd, as recorded in that same source file)
+  - Source: https://gitlab.synchro.net/main/sbbs
