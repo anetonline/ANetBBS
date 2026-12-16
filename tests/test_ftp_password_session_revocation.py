@@ -40,6 +40,16 @@ def ftp_server(tmp_path):
     Handler.authorizer = AnetbbsAuthorizer(
         app, str(root), str(root), str(root), anon_enabled=True,
         qwk_root=str(tmp_path / 'qwk'))
+    # eventlet.monkey_patch() (anetbbs.web_app, imported by earlier test
+    # modules in the same process) deletes select.epoll/kqueue/kevent.
+    # pyftpdlib's epoll loop bound select.epoll at import, so Linux
+    # worked by import order, but its kqueue loop (FreeBSD) looks up
+    # select.kqueue/kevent while running and failed. The real BBS process
+    # never loads eventlet; give this test's loop the unpatched module.
+    import pyftpdlib.ioloop
+    from eventlet.patcher import original
+    select_patch = patch.object(pyftpdlib.ioloop, 'select', original('select'))
+    select_patch.start()
     loop = IOLoop()
     server = FTPServer(('127.0.0.1', 0), Handler, ioloop=loop)
     server.max_cons = 256
@@ -55,7 +65,6 @@ def ftp_server(tmp_path):
     # ~56 minutes before being killed, when this file ran in the same CI
     # batch as test_ftp_case_mismatch_crash.py, which imports
     # anetbbs.web_app). Same fix as the SSH door-cleanup regression test.
-    from eventlet.patcher import original
     threading = original('threading')
     thread = threading.Thread(target=server.serve_forever, kwargs={
         'timeout': 0.02, 'blocking': True, 'handle_exit': False}, daemon=True)
@@ -68,6 +77,7 @@ def ftp_server(tmp_path):
     thread.join(timeout=3)
     assert not thread.is_alive()
     loop.close()
+    select_patch.stop()
     with app.app_context():
         db.session.remove()
         db.engine.dispose()
