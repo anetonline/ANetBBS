@@ -26,7 +26,37 @@ GAME = textwrap.dedent('''
 ''')
 
 
+def _eventlet_patched():
+    """True once another test file has imported anetbbs.web_app, which runs
+    eventlet.monkey_patch(). os.read and threading are green then, and on
+    Windows eventlet's hub can't wait on a pipe: the read below never
+    returned and its kill timer never fired (the Windows CI job hit its
+    time limit). The real web relay reads the runner from its own process,
+    so the test runs in a clean child Python instead, like the supervisor
+    tests in test_winsvc_supervisor.py."""
+    try:
+        import eventlet.patcher
+    except ImportError:
+        return False
+    return eventlet.patcher.is_monkey_patched('thread')
+
+
+class CleanInterpreterRun(unittest.TestCase):
+    def test_runner_test_in_a_clean_python(self):
+        if not _eventlet_patched():
+            self.skipTest('this session is clean: the test below ran directly')
+        r = subprocess.run([sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
+                            '-k', 'BuiltinRunnerStdinTests', __file__],
+                           capture_output=True, text=True, timeout=300, cwd=str(ROOT))
+        self.assertEqual(r.returncode, 0, r.stdout[-6000:] + r.stderr[-2000:])
+        self.assertIn('1 passed', r.stdout)
+
+
 class BuiltinRunnerStdinTests(unittest.TestCase):
+    def setUp(self):
+        if _eventlet_patched():
+            self.skipTest('run in a clean Python by CleanInterpreterRun')
+
     def test_game_reads_keys_and_a_line(self):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, 'probe_game_mod.py').write_text(GAME, encoding='utf-8')
