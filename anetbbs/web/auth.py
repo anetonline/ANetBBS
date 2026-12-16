@@ -558,11 +558,11 @@ def login():
     # IP ban check — refuse the login attempt entirely.
     if _ip_is_banned(ip):
         flash(_t('auth.ip_banned', 'Your IP has been banned. Contact the sysop if you believe this is a mistake.'), 'danger')
-        return redirect(url_for('auth.login'))
+        abort(403)
     # Country block check.
     if _ip_country_blocked(ip):
         flash(_t('auth.region_blocked', 'Access from your region is not permitted.'), 'danger')
-        return redirect(url_for('auth.login'))
+        abort(403)
 
     form = LoginForm()
     if form.validate_on_submit():

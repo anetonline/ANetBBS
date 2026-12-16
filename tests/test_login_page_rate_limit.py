@@ -172,35 +172,67 @@ def test_wrong_credentials_still_reach_the_configured_limit_and_auto_ban(app, th
     _assert_logged_out(client)
 
 
-@pytest.mark.parametrize('cidr,duration', [
-    (IP, None), ('198.51.100.0/24', timedelta(hours=1)),
-])
-def test_existing_ip_or_cidr_ban_still_blocks_even_correct_credentials(app, cidr, duration):
+@pytest.mark.parametrize('block_kind', ['ip', 'cidr', 'country'])
+@pytest.mark.parametrize('full_bucket', [False, True])
+def test_blocked_login_finishes_with_localized_denial_without_spending_quota(
+        app, block_kind, full_bucket):
+    from anetbbs.features.rate_limit import _buckets as bucket_store, deque
     from anetbbs.models import IpBan, db
-    with app.app_context():
-        db.session.add(IpBan(cidr=cidr, reason='Synthetic existing ban',
-                             expires_at=datetime.utcnow() + duration if duration else None))
-        db.session.commit()
+
+    client = _client(app)
+    with client.session_transaction() as session:
+        session['language'] = 'es'
+    # Obtain a real CSRF token before enabling the block. The subsequent
+    # credential submissions must reach the ban gate, not CSRF rejection.
+    action, data = _form(client)
+    if block_kind != 'country':
+        with app.app_context():
+            db.session.add(IpBan(
+                cidr=IP if block_kind == 'ip' else '198.51.100.0/24',
+                reason='Synthetic existing ban',
+                expires_at=(datetime.utcnow() + timedelta(hours=1)
+                            if block_kind == 'cidr' else None)))
+            db.session.commit()
+    if full_bucket:
+        bucket_store[BUCKET] = deque([time.time() - 1, time.time()])
     before_bans = _bans(app)
     before_quota = _buckets()
-    client = _client(app)
-    # Existing ban handling redirects to login; do not follow that redirect loop.
-    assert client.get('/auth/login').status_code == 302
-    # CSRF runs before the route; obtain a real token using an unbanned IP.
-    unbanned = app.test_client()
-    unbanned.environ_base['REMOTE_ADDR'] = '203.0.113.38'
-    action, data = _form(unbanned)
-    data.update(username=USERNAME, password=PASSWORD)
-    with mock.patch('anetbbs.models.User.check_password') as verify:
-        response = unbanned.post(action, data=data,
-                                 environ_overrides={'REMOTE_ADDR': IP})
-    assert response.status_code == 302
-    assert response.location == '/auth/login'
+    message = ('No se permite el acceso desde tu región.'
+               if block_kind == 'country' else
+               'Tu dirección IP ha sido bloqueada. Contacta con el administrador '
+               'si crees que es un error.')
+
+    # Simulate the country decision locally; no GeoIP HTTP request is made.
+    with mock.patch('anetbbs.web.auth._ip_country_blocked',
+                    return_value=block_kind == 'country') as country_check, \
+            mock.patch('anetbbs.models.User.check_password') as verify, \
+            mock.patch('anetbbs.web.auth.check_password_hash') as verify_dummy:
+        for method in ('GET', 'HEAD'):
+            response = client.open(action, method=method, follow_redirects=True)
+            assert response.status_code == 403
+            assert response.history == ()
+            assert 'Location' not in response.headers
+            if method == 'GET':
+                assert message in BeautifulSoup(response.data, 'html.parser').get_text()
+            else:
+                assert response.data == b''
+        for password in (PASSWORD, 'wrong-password'):
+            response = client.post(
+                action, data={**data, 'username': USERNAME, 'password': password},
+                follow_redirects=True)
+            assert response.status_code == 403
+            assert response.history == ()
+            assert 'Location' not in response.headers
+            assert message in BeautifulSoup(response.data, 'html.parser').get_text()
+        if block_kind == 'country':
+            assert country_check.call_args_list == [mock.call(IP)] * 4
+        else:
+            country_check.assert_not_called()
     verify.assert_not_called()
+    verify_dummy.assert_not_called()
     assert _bans(app) == before_bans
     assert _buckets() == before_quota
     _assert_logged_out(client)
-    _assert_logged_out(unbanned)
 
 
 def test_expired_ban_does_not_prevent_valid_login_or_erase_its_destination(app):
