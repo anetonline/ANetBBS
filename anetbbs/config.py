@@ -7,7 +7,8 @@ import os
 from datetime import timedelta
 from pathlib import Path
 from dotenv import load_dotenv
-from .core.web_terminal_policy import web_terminal_mode
+
+from anetbbs.core.web_terminal_policy import web_terminal_mode
 
 # Base directory
 BASE_DIR = Path(__file__).parent.parent
