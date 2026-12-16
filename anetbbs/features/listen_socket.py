@@ -9,8 +9,9 @@ of a safe server bind is SO_EXCLUSIVEADDRUSE, which refuses a port that
 is already taken on the same address.
 
 It does not stop a bind to 127.0.0.1:N while another program listens on
-0.0.0.0:N; Windows allows that whatever the options. A listener that just
-needs some free port should bind port 0 on Windows (see DosBridge.start).
+0.0.0.0:N; Windows allows that whatever the options, and FreeBSD (BSD
+SO_REUSEADDR) allows it too, where Linux refuses. A listener that just
+needs some free port should bind port 0 off Linux (see DosBridge.start).
 """
 import os
 import socket
