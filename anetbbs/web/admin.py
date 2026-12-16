@@ -1528,6 +1528,7 @@ def settings():
     """System settings view AND editor — POST writes back to .env."""
     from flask import current_app, request, flash, redirect, url_for
     from ..core.web_terminal_policy import MODES, web_terminal_mode, local_destination
+    from dotenv import dotenv_values
 
     env_path = os.path.abspath(_env_path())
     needs_restart = False
@@ -1642,7 +1643,11 @@ def settings():
         'external': translate('terminal.mode.external', 'This BBS and external servers'),
     }
     effective_mode = web_terminal_mode(current_app.config)
-    saved_config = dict(current_app.config, **env_values)
+    # Match startup's dotenv quoting/interpolation for this policy; the generic
+    # raw-value editor otherwise preserves quotes literally for display.
+    saved_config = dict(current_app.config)
+    saved_config.update({key: value for key, value in dotenv_values(env_path).items()
+                         if value is not None})
     saved_mode = web_terminal_mode(saved_config)
     local_host, local_port = local_destination(current_app.config)
     terminal_policy = {

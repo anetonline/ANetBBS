@@ -224,6 +224,17 @@ def test_invalid_mode_rejects_whole_settings_write(admin_app):
     assert response.status_code == 302 and path.read_bytes() == before
 
 
+def test_saved_policy_uses_startups_dotenv_quoting_rules(admin_app):
+    app, sysop, _, path = admin_app
+    app.config.update(WEB_TERMINAL_MODE='', WEB_TERMINAL_ENABLED=True)
+    path.write_text('WEB_TERMINAL_ENABLED="true"\nWEB_TERMINAL_MODE=\n')
+    html = sysop.get('/admin/settings').get_data(as_text=True)
+    assert 'id="anetterm-saved-mode" data-mode="external"' in html
+    path.write_text('WEB_TERMINAL_MODE="local"\n')
+    html = sysop.get('/admin/settings').get_data(as_text=True)
+    assert 'id="anetterm-saved-mode" data-mode="local"' in html
+
+
 def test_normal_account_cannot_save_or_view_policy(admin_app):
     _, _, member, path = admin_app
     before = path.read_bytes()
