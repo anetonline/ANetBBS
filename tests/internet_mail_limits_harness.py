@@ -23,6 +23,24 @@ WORKER = Path(__file__).resolve().parent / 'internet_mail_concurrency_worker.py'
 MAIL_DOMAIN = 'bbs.limits.test'
 
 
+def loopback_source(ip):
+    """`ip` if this host can send from it, else 127.0.0.1.
+
+    Linux answers on all of 127.0.0.0/8, so tests use extra loopback
+    source addresses to keep the server's per-IP session count (cap
+    MAX_SESSIONS_PER_IP = 10) separate. FreeBSD only has 127.0.0.1 unless
+    an admin adds aliases; there everything shares 127.0.0.1, which stays
+    under the cap for these tests (at most 8 sessions plus the probe)."""
+    s = socket.socket()
+    try:
+        s.bind((ip, 0))
+        return ip
+    except OSError:
+        return '127.0.0.1'
+    finally:
+        s.close()
+
+
 def free_port():
     s = socket.socket()
     s.bind(('127.0.0.1', 0))
@@ -173,7 +191,8 @@ def run_with_server(client_coro_fn):
     os.environ['SMTP_LISTEN_PORT'] = str(port)
 
     async def connect(local_ip='127.0.0.1'):
-        r, w = await asyncio.open_connection('127.0.0.1', port, local_addr=(local_ip, 0))
+        r, w = await asyncio.open_connection('127.0.0.1', port,
+                                             local_addr=(loopback_source(local_ip), 0))
         c = SmtpClient(r, w)
         greeting = await c.reply()
         assert greeting.startswith('220'), greeting
@@ -191,7 +210,7 @@ def run_with_server(client_coro_fn):
                         # probe from another loopback source address so the
                         # per-IP session cap is untouched for the test
                         _r, _w = await asyncio.open_connection(
-                            '127.0.0.1', port, local_addr=('127.0.0.3', 0))
+                            '127.0.0.1', port, local_addr=(loopback_source('127.0.0.3'), 0))
                         await asyncio.wait_for(_r.readline(), 2)
                         _w.close()
                         await _w.wait_closed()
