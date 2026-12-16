@@ -150,6 +150,10 @@ def test_ansi_wire_never_prints_into_last_physical_column_or_scrolls(size):
             x+=1
 
 
+from tests.platform_skips import linux_only  # noqa: E402
+
+
+@linux_only   # tools/build_lightbar_doors_addon.sh: GNU tar --sort, sha256sum; releases build on Linux
 def test_addon_archive_is_separate_reproducible_and_contains_only_renderer_files(tmp_path):
     from pathlib import Path
     import hashlib,os,subprocess,tarfile

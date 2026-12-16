@@ -3,7 +3,7 @@
 ANetBBS runs on Linux, Windows and FreeBSD from one codebase, but each
 OS installs, upgrades and supervises it with its own scripts:
 install.sh / update.sh, the root-owned helpers in deploy/ and the
-release builder are Linux (systemd) only; FreeBSD has its own install
+release build tools (build-release.sh, tools/build_*.sh) are Linux only; FreeBSD has its own install
 and update scripts with their own tests. Tests that exist to check one
 of those Linux-only scripts are decorated @linux_only, so they still run
 on every Linux and Docker CI run and are skipped, not failed, on FreeBSD.
@@ -17,4 +17,4 @@ import unittest
 IS_LINUX = sys.platform.startswith('linux')
 
 linux_only = unittest.skipUnless(
-    IS_LINUX, 'checks a Linux-only install/upgrade script; other systems have their own')
+    IS_LINUX, 'checks a Linux-only install, upgrade or release-build script')
