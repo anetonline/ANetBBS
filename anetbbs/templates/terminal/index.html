@@ -16,12 +16,17 @@
 {% block content %}
 <div class="bbs-header">
     <h1><i class="bi bi-terminal-fill"></i> Web Terminal</h1>
+    {% if terminal_mode == 'local' %}
+    <p>{{ t('terminal.local_description', 'Connect to this BBS from your browser.') }}</p>
+    {% else %}
     <p>Call any telnet BBS from your browser. Speaks telnet, draws CP437 ANSI
        in the IBM VGA font, and shows sixel, SyncTERM PPM and JPEG XL graphics.
        Shift+PgUp browses scrollback.</p>
+    {% endif %}
 </div>
 
 <div class="term-config">
+    {% if terminal_mode != 'local' %}
     <div>
         <label class="form-label" for="cfg_host">Host</label>
         <input id="cfg_host" type="text" class="form-control form-control-sm"
@@ -43,16 +48,19 @@
         <input id="cfg_ssl" class="form-check-input" type="checkbox">
         <label for="cfg_ssl" class="form-check-label" style="font-size:0.85rem;">SSL</label>
     </div>
+    {% endif %}
     <button id="btnConnect" class="btn btn-success btn-sm">
-        <i class="bi bi-plug"></i> Connect
+        <i class="bi bi-plug"></i> {{ t('ui.connect', 'Connect') }}
     </button>
     <button id="btnDisconnect" class="btn btn-danger btn-sm" disabled>
-        <i class="bi bi-x-circle"></i> Disconnect
+        <i class="bi bi-x-circle"></i> {{ t('ui.disconnect', 'Disconnect') }}
     </button>
+    {% if terminal_mode != 'local' %}
     <span class="ms-auto small text-muted">
         Quick:
         <a href="#" data-quick="bbs.a-net.online:1337">a-net</a>
     </span>
+    {% endif %}
 </div>
 
 <div id="term-toolbar"></div>
@@ -71,6 +79,7 @@
 {% include "_anetterm_assets.html" %}
 <script>
 (function () {
+    var localOnly = {{ (terminal_mode == 'local') | tojson }};
     var connected = false;
     var sock = null;
     var term = null;
@@ -97,7 +106,7 @@
         sock.on('term_connected', function (d) {
             connected = true;
             term.reset();
-            status.textContent = 'connected to ' + d.host + ':' + d.port +
+            status.textContent = localOnly ? {{ t('terminal.local_connected', 'Connected to this BBS') | tojson }} : 'connected to ' + d.host + ':' + d.port +
                 (d.use_ssl ? ' (SSL)' : '') + (d.protocol === 'raw' ? ' (raw)' : '');
             document.getElementById('btnConnect').disabled = true;
             document.getElementById('btnDisconnect').disabled = false;
@@ -120,6 +129,10 @@
 
     document.getElementById('btnConnect').addEventListener('click', function () {
         if (!sock) return;
+        if (localOnly) {
+            sock.emit('term_open', {});
+            return;
+        }
         var host = document.getElementById('cfg_host').value.trim();
         var port = parseInt(document.getElementById('cfg_port').value, 10) || 23;
         sock.emit('term_open', {

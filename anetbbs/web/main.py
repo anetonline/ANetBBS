@@ -14,6 +14,7 @@ from ..models import (db, Board, Post, Message, UserSession, User,
                        ShoutboxPost, SysopBroadcast, EchomailMessage,
                        EchoArea, FileArea, FileUpload)
 from ..features.access_control import evaluate_access
+from ..core.web_terminal_policy import web_terminal_mode
 
 main_bp = Blueprint('main', __name__)
 
@@ -177,7 +178,9 @@ def tools_hub(section):
     cfg = TOOLS_HUB_SECTIONS.get(section)
     if not cfg:
         abort(404)
-    tools = cfg['tools']
+    tools = [tool for tool in cfg['tools']
+             if tool[0] != 'web_terminal.index'
+             or web_terminal_mode(current_app.config) != 'off']
     if not current_user.is_authenticated:
         tools = [t for t in tools if not t[5]]
     cfg = dict(cfg, tools=tools)

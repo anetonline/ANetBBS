@@ -23,17 +23,24 @@ import socket
 import ssl as ssl_module
 import threading
 
-from flask import Blueprint, render_template, request
+from flask import Blueprint, render_template, request, current_app, abort
 from flask_login import login_required, current_user
 from flask_socketio import emit
 
 from ..core.net_safety import resolve_safe_destination as _resolve_safe_destination_impl
+from ..core.web_terminal_policy import web_terminal_mode, local_destination
 from .telnet_client import TelnetNegotiator, escape_iac
 
 
 logger = logging.getLogger(__name__)
 
 term_bp = Blueprint('web_terminal', __name__, url_prefix='/terminal')
+
+
+@term_bp.before_request
+def _terminal_feature_gate():
+    if web_terminal_mode(current_app.config) == 'off':
+        abort(404)
 
 
 # Per-socketio-sid outbound terminal state
@@ -107,11 +114,12 @@ class _TermSession:
     # from pushing an unbounded blob at the remote host.
     MAX_INPUT = 65536
 
-    def __init__(self, sid, host, port, use_ssl=False, telnet=True):
+    def __init__(self, sid, host, port, use_ssl=False, telnet=True, local_only=False):
         self.sid = sid
         self.host = host
         self.port = port
         self.use_ssl = use_ssl
+        self.local_only = local_only
         self.sock = None
         self.connected = False
         self.telnet = TelnetNegotiator() if telnet else None
@@ -130,7 +138,13 @@ class _TermSession:
         # to connect to, so this doesn't re-resolve self.host itself
         # (which would reopen a DNS-rebinding gap between the check
         # and the connect).
-        family, sockaddr, error = _resolve_safe_destination(self.host, self.port)
+        if self.local_only:
+            # The SysOp chose this port, never the browser. Preserve the shared
+            # address checks, permitting only this configured port on loopback.
+            family, sockaddr, error = _resolve_safe_destination_impl(
+                self.host, self.port, own_ports=lambda: {self.port})
+        else:
+            family, sockaddr, error = _resolve_safe_destination(self.host, self.port)
         if error:
             self._emit('term_error', {'message': error})
             return False
@@ -270,6 +284,9 @@ def index():
     process's BBSSession) still applies, so a user who isn't also
     logged into the web UI in that browser hits a login prompt first.
     """
+    mode = web_terminal_mode(current_app.config)
+    if mode == 'local':
+        return render_template('terminal/index.html', terminal_mode=mode)
     # `or`, not a get() default: update.sh adds .env.example's empty
     # BBS_PUBLIC_HOST= to existing installs, and an empty value must
     # still fall back to localhost.
@@ -285,6 +302,7 @@ def index():
         except ValueError:
             pass
     return render_template('terminal/index.html',
+                           terminal_mode=mode,
                            default_host=default_host,
                            default_port=default_port)
 
@@ -292,6 +310,8 @@ def index():
 def register_socketio_handlers(socketio):
     @socketio.on('connect', namespace='/term')
     def on_connect():
+        if web_terminal_mode(current_app.config) == 'off':
+            return False
         if not getattr(current_user, 'is_authenticated', False):
             return False
 
@@ -305,28 +325,45 @@ def register_socketio_handlers(socketio):
 
     @socketio.on('term_open', namespace='/term')
     def on_open(data):
+        mode = web_terminal_mode(current_app.config)
+        if mode == 'off':
+            return False
         if not getattr(current_user, 'is_authenticated', False):
             return False
         sid = request.sid
-        host = (data.get('host') or 'localhost').strip()
-        try:
-            port = int(data.get('port') or 23)
-        except (TypeError, ValueError):
-            return False
+        if mode == 'local':
+            # No client-supplied host, port, TLS or raw-TCP flag is consulted.
+            try:
+                host, port = local_destination(current_app.config)
+            except (TypeError, ValueError):
+                return False
+            use_ssl, telnet = False, True
+        else:
+            if not isinstance(data, dict):
+                return False
+            host = data.get('host') or 'localhost'
+            if not isinstance(host, str):
+                return False
+            host = host.strip()
+            try:
+                port = int(data.get('port') or 23)
+            except (TypeError, ValueError):
+                return False
+            use_ssl = bool(data.get('use_ssl'))
+            telnet = (data.get('protocol') or 'telnet') != 'raw'
         # A BBS terminal, not a general TCP relay (audit L-7): refuse mail,
         # database, and other well-known service ports. Sysops can widen or
         # narrow this with WEB_TERMINAL_BLOCKED_PORTS.
         if not (1 <= port <= 65535) or port in _blocked_ports():
             emit('term_error', {'message': f'Port {port} is not allowed for the web terminal.'})
             return False
-        use_ssl = bool(data.get('use_ssl'))
-        telnet = (data.get('protocol') or 'telnet') != 'raw'
         with _lock:
             existing = _sessions.get(sid)
         if existing:
             existing.close()
 
-        sess = _TermSession(sid, host, port, use_ssl, telnet=telnet)
+        sess = _TermSession(sid, host, port, use_ssl, telnet=telnet,
+                            local_only=mode == 'local')
         if not sess.open():
             return
         with _lock:

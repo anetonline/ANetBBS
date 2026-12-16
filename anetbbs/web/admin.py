@@ -1365,6 +1365,7 @@ EDITABLE_SETTINGS = [
     ('LOG_LEVEL', 'Log Level (DEBUG/INFO/WARNING/ERROR)', 'text', False),
     ('TELNET_ENABLED', 'Telnet Enabled (true/false)', 'text', True),
     ('TELNET_PORT', 'Telnet Port', 'text', True),
+    ('WEB_TERMINAL_MODE', 'ANetTerm mode', 'select', True),
     ('SSH_ENABLED', 'SSH Enabled (true/false)', 'text', True),
     ('SSH_PORT', 'SSH Port', 'text', True),
     ('RLOGIN_ENABLED', 'rlogin Enabled (true/false)', 'text', True),
@@ -1526,17 +1527,22 @@ def _tail_lines(path, count, window_bytes=262144):
 def settings():
     """System settings view AND editor — POST writes back to .env."""
     from flask import current_app, request, flash, redirect, url_for
+    from ..core.web_terminal_policy import MODES, web_terminal_mode, local_destination
 
     env_path = os.path.abspath(_env_path())
     needs_restart = False
 
     if request.method == 'POST':
         updates = {}
+        if ('WEB_TERMINAL_MODE' in request.form
+                and request.form['WEB_TERMINAL_MODE'] not in MODES):
+            flash(translate('terminal.mode.invalid', 'Choose a valid ANetTerm mode.'), 'danger')
+            return redirect(url_for('admin.settings'))
         for key, _, _, restart_flag in EDITABLE_SETTINGS:
             new_val = request.form.get(key, '')
             if new_val:
                 updates[key] = new_val
-                if restart_flag:
+                if restart_flag and key != 'WEB_TERMINAL_MODE':
                     needs_restart = True
 
         # InterBBS score-sharing fairness lock: different installs can
@@ -1568,6 +1574,11 @@ def settings():
                 _write_env_keys(env_path, updates)
                 # Update live config too (for non-restart-required keys)
                 for k, v in updates.items():
+                    # Every web worker must switch together, and existing TCP
+                    # sessions must end at that boundary. Persist now; read the
+                    # new policy only when the web processes restart.
+                    if k == 'WEB_TERMINAL_MODE':
+                        continue
                     if k in current_app.config:
                         current_app.config[k] = _coerce_like(current_app.config[k], v)
                 if casino_fairness_broken:
@@ -1584,6 +1595,10 @@ def settings():
                           'starting balance changed — re-enable it from Admin -> '
                           'Games -> InterBBS Scores once you\'re ready, which will '
                           'reset these back to the shared standard values.', 'warning')
+                if 'WEB_TERMINAL_MODE' in updates:
+                    flash(translate('terminal.mode.restart_notice',
+                        'ANetTerm settings saved. Restart all web processes or workers '
+                        'to apply the mode. Existing ANetTerm connections will close.'), 'warning')
                 if needs_restart:
                     # Telnet/SSH/rlogin/PETSCII all run in the single
                     # combined anetbbs.service process (main.py's
@@ -1597,7 +1612,7 @@ def settings():
                     # documented/default setup.
                     flash('Settings saved. Some changes require a service '
                           'restart: sudo systemctl restart anetbbs.service', 'warning')
-                else:
+                elif 'WEB_TERMINAL_MODE' not in updates:
                     flash('Settings saved.', 'success')
             except Exception as exc:
                 flash(f'Failed to save settings: {exc}', 'danger')
@@ -1621,14 +1636,30 @@ def settings():
 
     # Read CURRENT values from the .env file (so the form shows what's persisted)
     env_values = _read_env_file(env_path)
+    labels = {
+        'off': translate('terminal.mode.off', 'Disabled'),
+        'local': translate('terminal.mode.local', 'This BBS only'),
+        'external': translate('terminal.mode.external', 'This BBS and external servers'),
+    }
+    effective_mode = web_terminal_mode(current_app.config)
+    saved_config = dict(current_app.config, **env_values)
+    saved_mode = web_terminal_mode(saved_config)
+    local_host, local_port = local_destination(current_app.config)
+    terminal_policy = {
+        'saved_mode': saved_mode, 'effective_mode': effective_mode,
+        'saved_label': labels[saved_mode], 'effective_label': labels[effective_mode],
+        'pending_restart': saved_mode != effective_mode,
+        'local_host': local_host, 'local_port': local_port,
+    }
     editable = []
     for key, label, kind, restart_flag in EDITABLE_SETTINGS:
         editable.append({
             'key': key,
-            'label': label,
+            'label': translate('terminal.mode.label', label) if key == 'WEB_TERMINAL_MODE' else label,
             'kind': kind,
             'requires_restart': restart_flag,
-            'value': env_values.get(key, current_app.config.get(key, '')),
+            'value': saved_mode if key == 'WEB_TERMINAL_MODE' else env_values.get(key, current_app.config.get(key, '')),
+            'options': list(labels.items()) if key == 'WEB_TERMINAL_MODE' else [],
         })
 
     config_info = {
@@ -1649,6 +1680,7 @@ def settings():
     return render_template('admin/settings.html',
                            config_info=config_info,
                            log_lines=log_lines,
+                           terminal_policy=terminal_policy,
                            editable=editable)
 
 
