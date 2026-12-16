@@ -98,7 +98,8 @@
             <div class="upg-meta mt-2">
               {{ (upstream.size / 1024 / 1024) | round(1) }} MB &middot;
               published {{ upstream.published_at|eastern('%Y-%m-%d %H:%M %Z') }}<br>
-              {% if upstream.sha256 %}sha256 <code>{{ upstream.sha256[:16] }}…</code>{% endif %}
+              {% if upstream.sha256 %}sha256 <code>{{ upstream.sha256[:16] }}…</code><br>{% endif %}
+              {% if upstream.source %}from {{ upstream.source }}{% endif %}
             </div>
           {% else %}
             <div class="text-muted">No data — click "Re-check".</div>

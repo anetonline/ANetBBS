@@ -8,7 +8,7 @@ from datetime import timedelta
 from pathlib import Path
 from dotenv import load_dotenv
 
-from anetbbs.core.web_terminal_policy import web_terminal_mode
+from anetbbs.web_terminal_policy import web_terminal_mode
 
 # Base directory
 BASE_DIR = Path(__file__).parent.parent
@@ -224,6 +224,11 @@ class Config:
         'REGISTRY_MODE_ENABLED', 'false').lower() == 'true'
     REGISTRY_URL = os.environ.get(
         'REGISTRY_URL', 'https://bbs.a-net.fyi')
+    # Where the updaters look for new releases first: this GitHub
+    # repository's Releases (anetbbs/release_source.py), with the default
+    # hub above as the fallback. Ignored when REGISTRY_URL names your own
+    # server (that server is then the only source); blank turns GitHub off.
+    UPDATE_GITHUB_REPO = os.environ.get('UPDATE_GITHUB_REPO', 'anetonline/ANetBBS')
     REGISTRY_SELF_REGISTER = os.environ.get(
         'REGISTRY_SELF_REGISTER', 'false').lower() == 'true'
     # How long an entry can go without a heartbeat before SYSTAT probes
@@ -415,6 +420,10 @@ class Config:
     DOWNLOADS_EXTENSIONS = os.environ.get(
         'DOWNLOADS_EXTENSIONS',
         'tar.gz,tgz,zip,7z,bz2,xz,rar,iso,img,asc,sig,sha256,md5,txt,nfo,diz,exe')
+    # Optional: also list this GitHub repository's recent releases
+    # (owner/name, e.g. anetonline/ANetBBS) on /downloads/, with links to
+    # GitHub's own downloads. Blank (the default) shows local files only.
+    DOWNLOADS_GITHUB_REPO = os.environ.get('DOWNLOADS_GITHUB_REPO', '').strip()
 
     # File Bulletins — sysop drops .txt/.asc/.ans files into this directory
     # and they auto-appear (once enabled per-file at Admin -> Bulletins ->
@@ -805,6 +814,8 @@ class TestingConfig(Config):
     # in tests, like CSRF; tests/test_network_join_spam.py turns it on.
     JOIN_FORM_SPAM_CHECKS = False
     PUBLIC_BASE_URL = 'http://localhost'
+    # No GitHub release lookups from tests.
+    UPDATE_GITHUB_REPO = ''
 
     # Runtime paths never point into the source tree under test (L-18).
     _RUNTIME_DIR = _testing_runtime_dir()

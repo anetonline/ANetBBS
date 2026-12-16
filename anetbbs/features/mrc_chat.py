@@ -85,6 +85,23 @@ _BROADCAST_PREFIX = 'BROADCAST '
 SCROLLBACK_LINES   = 500        # local ring buffer
 PING_INTERVAL      = 60         # seconds between WS pings
 AWAY_AFTER         = 600        # seconds idle before IAMHERE AWAY
+INBOX_MAX          = 2000       # bridge events waiting to be drawn
+# Waits before each reconnect try after the bridge link drops: about
+# 10 s in all, inside the bridge's 12 s grace before it logs the caller off.
+RECONNECT_DELAYS   = (0.5, 1.5, 3, 5)
+
+
+def _ws_close_reason(ws) -> str:
+    """Why a WebSocket ended, for logs and the caller: close code and
+    error, if any."""
+    parts = [f'close code {ws.close_code}']
+    try:
+        exc = ws.exception()
+    except Exception:
+        exc = None
+    if exc is not None:
+        parts.append(f'{type(exc).__name__}: {exc}')
+    return ', '.join(parts)
 TICKER_TICK_SECONDS = 1.5       # ticker redraw/advance interval
 # Real bug found live: a message needing 2+ wire chunks (a decorated
 # display handle's prefix/suffix overhead can eat enough of the
@@ -408,6 +425,8 @@ class MRCChat(BaseChatSystem):
         self._ws               = None
         self._aiohttp_session  = None
         self._recv_task        = None
+        self._bridge_url       = None
+        self._inbox_dropped    = 0
         self._ping_task        = None
         self._connected        = False
         self._handle           = ''
@@ -639,6 +658,7 @@ class MRCChat(BaseChatSystem):
 
         self._handle = handle
         self._room   = (room or self.DEFAULT_ROOM).strip().lstrip('#').lower()
+        self._bridge_url = bridge_url
 
         await self.session.write(
             f'\r\n\x1b[36mConnecting to MRC bridge at {bridge_url} ...\x1b[0m\r\n')
@@ -656,10 +676,7 @@ class MRCChat(BaseChatSystem):
                 # default rather than a limit chosen for what this
                 # protocol actually needs -- chat events are plain text,
                 # never anywhere close to that size.
-                self._ws = await asyncio.wait_for(
-                    self._aiohttp_session.ws_connect(
-                        bridge_url, max_msg_size=262144,
-                        headers=_bridge_headers()), timeout=10)
+                self._ws = await self._open_ws(bridge_url, timeout=10)
             except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
                 # This message only ever reached the user's own terminal
                 # screen -- gone the instant the menu redraws, and
@@ -678,18 +695,7 @@ class MRCChat(BaseChatSystem):
             self._last_input_time = time.time()
             self._is_away = False
 
-            # cols/rows/seclevel: the bridge sends the hub TERMSIZE and
-            # BBSMETA for this caller, as uMRC's client does.
-            cols, rows = self._window_size()
-            await self._send_json({
-                'type': 'join_room',
-                'handle': self._handle,
-                'room': self._room,
-                'ip': self._caller_ip(),
-                'cols': cols,
-                'rows': rows,
-                'seclevel': self._security_level(),
-            })
+            await self._send_json(self._join_message())
 
             await self._enter_split_screen()
             # Lets core/session.py's _start_presence_alert_watchdog (the
@@ -1664,23 +1670,99 @@ class MRCChat(BaseChatSystem):
 
     # ── Receive loop ─────────────────────────────────────────────────────────
 
-    async def _recv_loop(self):
+    async def _open_ws(self, bridge_url, timeout):
+        # Real gap found in a security/performance audit: no
+        # explicit max_msg_size was set, leaving this connection
+        # to the MRC bridge relying on aiohttp's own 4 MiB
+        # default rather than a limit chosen for what this
+        # protocol actually needs -- chat events are plain text,
+        # never anywhere close to that size.
+        return await asyncio.wait_for(
+            self._aiohttp_session.ws_connect(
+                bridge_url, max_msg_size=262144,
+                headers=_bridge_headers()), timeout=timeout)
+
+    def _join_message(self):
+        # cols/rows/seclevel: the bridge sends the hub TERMSIZE and
+        # BBSMETA for this caller, as uMRC's client does.
+        cols, rows = self._window_size()
+        return {
+            'type': 'join_room',
+            'handle': self._handle,
+            'room': self._room,
+            'ip': self._caller_ip(),
+            'cols': cols,
+            'rows': rows,
+            'seclevel': self._security_level(),
+        }
+
+    async def _ws_reader(self, ws, inbox):
+        """Only receive() from the bridge, into inbox; None marks the end.
+        aiohttp answers the bridge's heartbeat pings inside receive(), so
+        this must never wait on anything else: when it did (drawing each
+        event on the caller's screen between receives), a slow terminal
+        delayed the pong and the bridge closed the connection."""
         import aiohttp
         try:
-            while self._connected and self._ws is not None:
-                msg = await self._ws.receive()
+            while True:
+                msg = await ws.receive()
                 if msg.type == aiohttp.WSMsgType.TEXT:
                     try:
-                        data = json.loads(msg.data)
-                    except (json.JSONDecodeError, ValueError):
-                        continue
-                    await self._handle_event(data)
+                        inbox.put_nowait(msg.data)
+                    except asyncio.QueueFull:
+                        self._inbox_dropped += 1
                 elif msg.type in (aiohttp.WSMsgType.CLOSED,
                                   aiohttp.WSMsgType.CLOSING,
                                   aiohttp.WSMsgType.CLOSE,
                                   aiohttp.WSMsgType.ERROR):
+                    break
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.debug('MRC terminal: bridge reader stopped', exc_info=True)
+        # The end marker must get through even with a full inbox.
+        while True:
+            try:
+                inbox.put_nowait(None)
+                return
+            except asyncio.QueueFull:
+                try:
+                    inbox.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+
+    async def _recv_loop(self):
+        try:
+            while self._connected and self._ws is not None:
+                ws = self._ws
+                inbox = asyncio.Queue(maxsize=INBOX_MAX)
+                reader = asyncio.create_task(self._ws_reader(ws, inbox))
+                try:
+                    while True:
+                        raw = await inbox.get()
+                        if raw is None:
+                            break
+                        if self._inbox_dropped:
+                            logger.warning('MRC terminal: %d bridge events skipped for %s '
+                                           '(caller\'s terminal fell behind)',
+                                           self._inbox_dropped, self._handle)
+                            self._inbox_dropped = 0
+                        try:
+                            data = json.loads(raw)
+                        except (json.JSONDecodeError, ValueError):
+                            continue
+                        await self._handle_event(data)
+                finally:
+                    if not reader.done():
+                        reader.cancel()
+                if not self._connected or self._ws is not ws:
+                    break     # /quit, or teardown already under way
+                reason = _ws_close_reason(ws)
+                logger.warning('MRC terminal: bridge closed the connection for %s in #%s (%s)',
+                               self._handle, self._room, reason)
+                if ws.close_code == 1008 or not await self._reconnect():
                     await self._emit(
-                        '\x1b[33m*** Bridge closed the connection.\x1b[0m')
+                        f'\x1b[33m*** Bridge closed the connection ({reason}).\x1b[0m')
                     self._connected = False
                     break
         except asyncio.CancelledError:
@@ -1688,6 +1770,33 @@ class MRCChat(BaseChatSystem):
         except Exception:
             logger.exception('MRC recv loop crashed')
             self._connected = False
+
+    async def _reconnect(self):
+        """After an unexpected close, connect again and rejoin within the
+        bridge's grace period (12 s by default), so the room never sees
+        this caller leave. True once rejoined."""
+        import aiohttp
+        await self._emit('\x1b[33m*** Lost the bridge connection; reconnecting...\x1b[0m')
+        for delay in RECONNECT_DELAYS:
+            await asyncio.sleep(delay)
+            if not self._connected:
+                return False
+            try:
+                ws = await self._open_ws(self._bridge_url, timeout=5)
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+                logger.info('MRC terminal: reconnect to %s failed: %s', self._bridge_url, exc)
+                continue
+            old, self._ws = self._ws, ws
+            if old is not None:
+                try:
+                    await old.close()
+                except Exception:
+                    pass
+            await self._send_json(self._join_message())
+            logger.info('MRC terminal: reconnected %s to #%s', self._handle, self._room)
+            await self._emit('\x1b[32m*** Reconnected.\x1b[0m')
+            return True
+        return False
 
     def _local_now(self) -> datetime:
         """Current time adjusted by the caller's /set tz offset. Base is
@@ -2859,7 +2968,9 @@ class MRCChat(BaseChatSystem):
         try:
             await self._ws.send_str(json.dumps(obj))
         except Exception:
-            self._connected = False
+            # A dying connection: _recv_loop sees it close and reconnects
+            # (or ends the chat), so nothing more to do here.
+            logger.debug('MRC terminal: send failed', exc_info=True)
 
     async def _send_dm(self, target: str, body: str):
         """Send a direct message and locally echo it. Shared by /msg

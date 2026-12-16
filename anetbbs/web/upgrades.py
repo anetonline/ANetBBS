@@ -315,52 +315,95 @@ def releases_latest():
 # === Sysop UI ================================================================
 
 # Cache the upstream check briefly so a sysop spamming F5 doesn't hammer
-# the federation hub. 30 seconds is fine — release cadence is days.
+# the update source. 30 seconds is fine for a registry (release cadence is
+# days); a GitHub answer is kept 5 minutes, since GitHub allows an address
+# only 60 unauthenticated API calls an hour. "Check now" always asks again.
 _UPSTREAM_TTL_SEC = 30
+_GITHUB_TTL_SEC = 300
 _upstream_lock = threading.Lock()
-_upstream_cache = {'ts': 0.0, 'url': '', 'data': None, 'error': None}
+_upstream_cache = {'ts': 0.0, 'url': '', 'data': None, 'error': None, 'ttl': _UPSTREAM_TTL_SEC}
+
+
+def _sources(cfg):
+    from ..release_source import sources
+    return sources(cfg.get('REGISTRY_URL'), cfg.get('UPDATE_GITHUB_REPO'))
 
 
 def _upstream_url(cfg) -> str:
-    base = (cfg.get('REGISTRY_URL') or '').rstrip('/')
-    return base + '/api/releases/latest'
+    """The sources tried, in order, for the sysop to read."""
+    return ', then '.join(s['label'] for s in _sources(cfg))
+
+
+def _github_text(url):
+    """A release's small .sha256 file (redirects stay on https)."""
+    resp = requests.get(url, timeout=10, headers={'User-Agent': 'ANetBBS/upgrades'})
+    if resp.status_code != 200 or not resp.url.startswith('https://'):
+        raise OSError(f'{resp.status_code}')
+    return resp.text[:4096]
+
+
+def _fetch_source(src, cfg):
+    """(data, error) from one source."""
+    from ..release_source import SourceProblem, github_payload
+    github = src['kind'] == 'github'
+    headers = {'User-Agent': 'ANetBBS/upgrades'}
+    if github:
+        headers['Accept'] = 'application/vnd.github+json'
+    try:
+        resp = requests.get(src['url'], timeout=10, headers=headers)
+        if resp.status_code == 404:
+            return None, 'no releases yet'
+        if resp.status_code != 200:
+            return None, f'returned {resp.status_code}'
+        data = resp.json()
+        if github:
+            data = github_payload(data, fetch_text=_github_text)
+    except requests.RequestException as exc:
+        return None, f'unreachable: {exc.__class__.__name__}'
+    except SourceProblem as exc:
+        return None, f'release metadata rejected: {exc}'
+    except ValueError as exc:
+        return None, f'sent non-JSON: {exc}'
+    problem = _release_metadata_problem(data)
+    if problem:
+        return None, f'release metadata rejected: {problem}'
+    data = dict(data, source=src['label'], source_kind=src['kind'])
+    if not github:
+        reg = cfg.get('REGISTRY_URL') or ''
+        data['url'] = _align_scheme(data.get('url'), reg)
+        if data.get('sig_url'):
+            data['sig_url'] = _align_scheme(data['sig_url'], reg)
+    return data, None
 
 
 def _fetch_upstream(cfg, force: bool = False):
-    """Return (data_or_none, error_or_none). Caches briefly."""
-    url = _upstream_url(cfg)
-    if not url.startswith(('http://', 'https://')):
-        return None, 'upstream not configured — set REGISTRY_URL in Admin → Settings'
+    """Return (data_or_none, error_or_none) from the first update source
+    that answers with a usable release (see anetbbs/release_source.py).
+    Caches briefly."""
+    srcs = _sources(cfg)
+    if not srcs:
+        return None, ('no update source configured — set REGISTRY_URL or '
+                      'UPDATE_GITHUB_REPO in Admin → Settings')
+    key = ' '.join(s['url'] for s in srcs)
     now = time.time()
     with _upstream_lock:
         if (not force
-                and _upstream_cache['url'] == url
-                and now - _upstream_cache['ts'] < _UPSTREAM_TTL_SEC):
+                and _upstream_cache['url'] == key
+                and now - _upstream_cache['ts'] < _upstream_cache.get('ttl', _UPSTREAM_TTL_SEC)):
             return _upstream_cache['data'], _upstream_cache['error']
-    try:
-        resp = requests.get(url, timeout=10,
-                            headers={'User-Agent': 'ANetBBS/upgrades'})
-        if resp.status_code == 404:
-            data, err = None, 'upstream has no releases yet'
-        elif resp.status_code != 200:
-            data, err = None, f'upstream returned {resp.status_code}'
-        else:
-            data, err = resp.json(), None
-            problem = _release_metadata_problem(data)
-            if problem:
-                data, err = None, f'upstream release metadata rejected: {problem}'
-            else:
-                reg = cfg.get('REGISTRY_URL') or ''
-                data = dict(data, url=_align_scheme(data.get('url'), reg))
-                if data.get('sig_url'):
-                    data['sig_url'] = _align_scheme(data['sig_url'], reg)
-    except requests.RequestException as exc:
-        data, err = None, f'upstream unreachable: {exc.__class__.__name__}'
-    except ValueError as exc:
-        data, err = None, f'upstream sent non-JSON: {exc}'
+    data, errors = None, []
+    for src in srcs:
+        data, err = _fetch_source(src, cfg)
+        if data is not None:
+            break
+        errors.append(f"{src['label']}: {err}")
+    err = None if data is not None else 'upstream ' + '; '.join(errors)
+    if data is not None and errors:
+        logger.info('upgrades: used %s (%s)', data['source'], '; '.join(errors))
+    ttl = _GITHUB_TTL_SEC if data is not None and data['source_kind'] == 'github' else _UPSTREAM_TTL_SEC
     with _upstream_lock:
-        _upstream_cache.update({'ts': now, 'url': url,
-                                'data': data, 'error': err})
+        _upstream_cache.update({'ts': now, 'url': key, 'data': data,
+                                'error': err, 'ttl': ttl})
     return data, err
 
 

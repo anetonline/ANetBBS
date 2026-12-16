@@ -12,7 +12,7 @@ from flask_login import LoginManager, UserMixin
 from jinja2 import ChoiceLoader, DictLoader
 import pytest
 
-from anetbbs.core.web_terminal_policy import web_terminal_mode
+from anetbbs.web_terminal_policy import web_terminal_mode
 
 
 @pytest.mark.parametrize(('legacy', 'mode', 'expected'), [
@@ -35,13 +35,14 @@ def test_legacy_defaults_and_explicit_modes(legacy, mode, expected):
 ])
 def test_real_startup_preserves_legacy_and_custom_telnet_port(tmp_path, legacy, mode, expected, enabled):
     repository = Path(__file__).resolve().parents[1]
-    assert not (repository / '.env').exists()
+    if (repository / '.env').exists():
+        pytest.skip('a local .env would override the synthetic startup settings')
     environment = dict(os.environ, WEB_TERMINAL_ENABLED=legacy,
                        WEB_TERMINAL_MODE=mode, WEB_TERMINAL_LOCAL_PORT='',
                        TELNET_PORT='2323', PYTHONDONTWRITEBYTECODE='1')
     code = ('import json,sys;sys.path.insert(0,sys.argv[1]);'
             'from anetbbs.config import Config;'
-            'from anetbbs.core.web_terminal_policy import web_terminal_mode;'
+            'from anetbbs.web_terminal_policy import web_terminal_mode;'
             'print(json.dumps([web_terminal_mode(vars(Config)),Config.WEB_TERMINAL_ENABLED,'
             'Config.WEB_TERMINAL_LOCAL_PORT]))')
     result = subprocess.check_output([sys.executable, '-B', '-c', code, str(repository)],

@@ -1904,7 +1904,25 @@ class BBSSession:
         """Anti-bot challenge — port scanners just connect and dump bytes.
         Real users press a key. Require ESC (0x1b) or '*' twice within a
         short window before continuing. Returns True if the user passed,
-        False on timeout / wrong input."""
+        False on timeout / wrong input. Logs one line either way, so a
+        sysop can tell scanners and monitors from callers."""
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        passed, why = await self._bot_gate_wait()
+        peer = None
+        try:
+            peer = self.writer.get_extra_info('peername')
+            if isinstance(peer, tuple):
+                peer = f'{peer[0]}:{peer[1]}'
+        except Exception:
+            pass
+        logger.info('bot gate %s for %s after %.1fs (%s)',
+                    'passed' if passed else 'failed', peer or 'unknown peer',
+                    loop.time() - started, why)
+        return passed
+
+    async def _bot_gate_wait(self):
+        """_bot_gate's challenge: (passed, why)."""
         try:
             from os import environ as _env
             timeout = int(_env.get('BOT_GATE_TIMEOUT', 30))
@@ -1929,9 +1947,9 @@ class BBSSession:
                     raw = await asyncio.wait_for(
                         self.read_raw(1), timeout=timeout)
                 except asyncio.TimeoutError:
-                    return False
+                    return False, f'no key in {timeout}s'
                 except CarrierLost:
-                    return False
+                    return False, 'caller hung up'
                 if not raw:
                     # A byte WAS received but was fully consumed as
                     # telnet negotiation -- keep waiting for a real
@@ -1941,11 +1959,11 @@ class BBSSession:
                     seen += 1
                     if seen >= 2:
                         await self.write("\r\n")
-                        return True
-            return False
-        except Exception:
+                        return True, 'keys pressed'
+            return False, 'no ESC or * in the first 64 bytes'
+        except Exception as exc:
             # Failsafe — don't lock real users out if anything goes wrong.
-            return True
+            return True, f'gate error, let through: {exc!r}'
 
     async def _play_screen_animation(self, marker):
         """Play one '@ANIMSTART@<frame>@FRAME@<frame>@...@ANIMEND@' block
@@ -1976,6 +1994,7 @@ class BBSSession:
         up = up_text.encode('latin-1')
         try:
             for frame in frames:
+                self._raise_if_peer_gone()
                 self.writer.write(up)
                 self.writer.write(frame.encode('latin-1'))
                 await self._drain_protected()
@@ -2184,6 +2203,12 @@ class BBSSession:
                         _chunk = max(1, int(_bps_sec / 20))
                         _delay = _chunk / _bps_sec
                         for _i in range(0, len(data), _chunk):
+                            # A caller (often a monitoring probe) that
+                            # hung up mid-screen: stop, rather than write
+                            # 20 chunks a second into a lost connection,
+                            # each of which asyncio logs as
+                            # "socket.send() raised exception."
+                            self._raise_if_peer_gone()
                             self.writer.write(data[_i:_i + _chunk])
                             await self._drain_protected()
                             if _i + _chunk < len(data):
@@ -3318,6 +3343,18 @@ class BBSSession:
         self._enhanced_menu_active = False
         self.writer.write(enhanced_protocol.encode_screen(cells, max_row).encode('utf-8'))
         await self._drain_protected()
+
+    def _raise_if_peer_gone(self):
+        """CarrierLost once the connection is closing or closed, for
+        loops that pace their own writes (baud-rate screens, animation)
+        and would otherwise keep writing to a caller who hung up."""
+        closing = getattr(self.writer, 'is_closing', None)
+        try:
+            gone = bool(closing()) if closing is not None else False
+        except Exception:
+            gone = False
+        if gone:
+            raise CarrierLost('connection closed during output')
 
     async def _drain_protected(self):
         """Timeout-protected drain() -- the exact same protection every

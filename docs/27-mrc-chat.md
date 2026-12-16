@@ -229,15 +229,28 @@ strings /opt/anetbbs/doors/umrc/umrc-client | grep -i stats
 
 (On the build tested 2026-09-21, this was lowercase `mrcstats.dat`.)
 
-**2. Add the full path to `mrc/bridge/config.json`**, pointing at that
-exact filename inside uMRC's own directory:
+**2. Have the bridge write it in the data directory.** The bridge's
+systemd unit may only write under `data/` and `logs/`
+(`ReadWritePaths=`), so a path inside the door's own directory fails
+with "Read-only file system". Set the path in the bridge's config file
+(`mrc/bridge/config.json`, or whichever file `MRC_BRIDGE_CONFIG` in the
+unit names):
 
 ```json
-"mrc_stats_file_path": "/opt/anetbbs/doors/umrc/mrcstats.dat"
+"mrc_stats_file_path": "/opt/anetbbs/data/mrcstats.dat"
 ```
 
-**3. Restart the bridge** (`sudo systemctl restart anetbbs-mrc-bridge`)
-and give it a couple of minutes.
+**3. Link it into uMRC's directory** under the exact name from step 1,
+so `umrc-client` finds it where it looks:
+
+```
+ln -sf /opt/anetbbs/data/mrcstats.dat /opt/anetbbs/doors/umrc/mrcstats.dat
+```
+
+**4. Restart the bridge** (`sudo systemctl restart anetbbs-mrc-bridge`)
+and give it a couple of minutes. If the file can't be written, the
+bridge logs one warning (not one every 20 seconds), and an info line
+once it is written again.
 
 **How the numbers get populated:** the bridge relays the real MRC
 hub's own `STATS:` reply -- a genuine network-wide count (BBSes,
@@ -254,7 +267,7 @@ now. Have someone (or yourself) actually join a chat room, wait ~2
 minutes, then check:
 
 ```
-cat /opt/anetbbs/doors/umrc/mrcstats.dat
+cat /opt/anetbbs/data/mrcstats.dat
 ```
 
 A real, working file looks like `176 14 51 2` -- BBSes, rooms, users,

@@ -23,6 +23,7 @@ import re
 import sqlite3
 import stat
 import subprocess
+import shutil
 import tempfile
 import textwrap
 import unittest
@@ -45,6 +46,7 @@ def _make_db(path, rows, wal=False):
 class RestoreDbDetached(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix='restore-db-test-'))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         t = self.tmp
         self.inst = t / 'inst'
         (self.inst / 'data' / 'backups').mkdir(parents=True)

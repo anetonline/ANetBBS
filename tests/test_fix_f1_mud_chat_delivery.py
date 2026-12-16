@@ -3,6 +3,7 @@
 Before the fix, say/yell/tell/emote were appended to a shared log that
 nothing ever read, and the log grew forever.
 """
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +15,7 @@ from anetbbs.features.mud import mp
 class MudChatDelivery(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix='mudchat-'))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         p = mock.patch.object(mp, 'SAVE_DIR', self.tmp)
         p.start()
         self.addCleanup(p.stop)

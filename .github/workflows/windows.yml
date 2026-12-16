@@ -57,6 +57,7 @@ jobs:
             'tests/test_winsvc_supervisor.py'
             'tests/test_winsvc_control_center.py'
             'tests/test_winsvc_updater.py'
+            'tests/test_release_source.py'
             'tests/test_control_listener_flags.py'
             'tests/test_winsvc_backup.py'
             'tests/test_winsvc_runtime_install.py'

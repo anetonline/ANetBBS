@@ -419,6 +419,9 @@ class Supervisor:
             'telnet': env.get('TELNET_ENABLED', 'true').lower() == 'true',
             'ssh': env.get('SSH_ENABLED', 'true').lower() == 'true',
             'registry_url': env.get('REGISTRY_URL') or 'https://bbs.a-net.fyi',
+            # Blank turns GitHub off, so only a missing key means the default.
+            'update_github_repo': (env['UPDATE_GITHUB_REPO'] if 'UPDATE_GITHUB_REPO' in env
+                                   else 'anetonline/ANetBBS'),
             'firewall': wanted_firewall(self.install_dir),
         }
 

@@ -31,6 +31,8 @@ import threading
 import time
 from datetime import datetime
 
+import requests
+
 from flask import (Blueprint, abort, current_app, render_template,
                    send_from_directory)
 from flask_login import current_user
@@ -167,6 +169,72 @@ def _cached_scan(cfg):
     return base, entries
 
 
+# GitHub releases (DOWNLOADS_GITHUB_REPO): asked at most once an hour
+# (GitHub allows 60 unauthenticated API calls an hour per address), and
+# a failure is remembered for 10 minutes so an outage isn't retried on
+# every page view.
+_GITHUB_TTL_SEC = 3600
+_GITHUB_FAIL_TTL_SEC = 600
+_GITHUB_SHOWN = 5
+_github_lock = threading.Lock()
+_github_cache: dict = {'ts': 0.0, 'repo': '', 'releases': [], 'ok': False}
+
+
+def _github_release_rows(data):
+    """Stable releases from GitHub's releases API, newest first, with
+    only https links to github.com."""
+    rows = []
+    for rel in data if isinstance(data, list) else []:
+        if not isinstance(rel, dict) or rel.get('draft') or rel.get('prerelease'):
+            continue
+        page = rel.get('html_url')
+        if not (isinstance(page, str) and page.startswith('https://github.com/')):
+            continue
+        assets = []
+        for a in rel.get('assets') or []:
+            url = a.get('browser_download_url') if isinstance(a, dict) else None
+            if isinstance(url, str) and url.startswith('https://github.com/'):
+                size = a.get('size')
+                assets.append({'name': str(a.get('name') or ''), 'url': url,
+                               'size_h': _fmt_size(size if isinstance(size, int) else None)})
+        rows.append({'tag': str(rel.get('tag_name') or ''),
+                     'title': str(rel.get('name') or rel.get('tag_name') or ''),
+                     'published': str(rel.get('published_at') or '')[:10],
+                     'url': page, 'assets': assets})
+        if len(rows) >= _GITHUB_SHOWN:
+            break
+    return rows
+
+
+def _github_releases(cfg):
+    """(repo, releases) for DOWNLOADS_GITHUB_REPO, or ('', []) when off."""
+    from ..release_source import github_repo_ok
+    repo = (cfg.get('DOWNLOADS_GITHUB_REPO') or '').strip()
+    if not github_repo_ok(repo):
+        return '', []
+    now = time.time()
+    with _github_lock:
+        c = dict(_github_cache)
+    ttl = _GITHUB_TTL_SEC if c['ok'] else _GITHUB_FAIL_TTL_SEC
+    if c['repo'] == repo and now - c['ts'] < ttl:
+        return repo, c['releases']
+    releases, ok = c['releases'] if c['repo'] == repo else [], False
+    try:
+        resp = requests.get(f'https://api.github.com/repos/{repo}/releases',
+                            params={'per_page': 20}, timeout=5,
+                            headers={'User-Agent': 'ANetBBS/downloads',
+                                     'Accept': 'application/vnd.github+json'})
+        if resp.status_code == 200:
+            releases, ok = _github_release_rows(resp.json()), True
+        else:
+            logger.warning('downloads: GitHub releases for %s: HTTP %s', repo, resp.status_code)
+    except (requests.RequestException, ValueError) as exc:
+        logger.warning('downloads: GitHub releases for %s: %s', repo, exc)
+    with _github_lock:
+        _github_cache.update({'ts': now, 'repo': repo, 'releases': releases, 'ok': ok})
+    return repo, releases
+
+
 def _fmt_size(n: int) -> str:
     if n is None:
         return '?'
@@ -201,10 +269,13 @@ def index():
     for e in entries:
         e['size_h'] = _fmt_size(e['size'])
     bbs_name = cfg.get('BBS_NAME', 'ANetBBS')
+    github_repo, github_releases = _github_releases(cfg)
     return render_template('downloads/index.html',
                            entries=entries,
                            base_dir=base or cfg.get('DOWNLOADS_DIR'),
-                           bbs_name=bbs_name)
+                           bbs_name=bbs_name,
+                           github_repo=github_repo,
+                           github_releases=github_releases)
 
 
 @downloads_bp.route('/<path:filename>')

@@ -29,7 +29,7 @@ from flask_login import login_required, current_user
 from flask_socketio import emit
 
 from ..core.net_safety import resolve_safe_destination as _resolve_safe_destination_impl
-from ..core.web_terminal_policy import web_terminal_mode, local_destination
+from ..web_terminal_policy import web_terminal_mode, local_destination
 from .telnet_client import TelnetNegotiator, escape_iac
 
 

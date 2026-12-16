@@ -61,11 +61,23 @@ wouldn't fix a broken Python package anyway).
 ## Auto-update (Admin UI)
 
 You can also upgrade from **Admin → Upgrades** in the web interface.
-The BBS checks the configured registry (`REGISTRY_URL`) for a new
-release and offers a one-click install. The click runs the root-owned
-helper `/usr/local/libexec/anetbbs/run_upgrade.sh` through sudo, in a
-detached systemd unit, so the upgrade survives the web service
-restarting. The helper:
+The BBS looks for a new release on the project's GitHub Releases page
+first and, if GitHub can't be reached, on the public hub
+(`https://bbs.a-net.fyi`). It then offers a one-click install. The page
+says which of the two answered.
+
+- `UPDATE_GITHUB_REPO` in `.env` names the GitHub repository
+  (`anetonline/ANetBBS` by default). Set it blank to never ask GitHub.
+- If `REGISTRY_URL` names your own server instead of the public hub,
+  that server is the only place the BBS looks.
+
+Releases on GitHub are signed with the same key, so the checks below are
+the same wherever the release comes from. An unsigned release is only
+ever accepted from the registry host, never from GitHub.
+
+The click runs the root-owned helper
+`/usr/local/libexec/anetbbs/run_upgrade.sh` through sudo, in a detached
+systemd unit, so the upgrade survives the web service restarting. The helper:
 
 1. Takes its settings from root-owned files only (`/etc/anetbbs.install`,
    `/etc/anetbbs/`, `/var/lib/anetbbs/release-state`), never from `.env`

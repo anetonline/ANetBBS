@@ -200,16 +200,22 @@ class Backend:
         board = (self.last or {}).get('board') or {}
         return board.get('registry_url') or None
 
+    def _github_repo(self):
+        from .updater import DEFAULT_GITHUB_REPO
+        board = (self.last or {}).get('board') or {}
+        return board.get('update_github_repo', DEFAULT_GITHUB_REPO)
+
     def update_check(self):
         from . import updater
         try:
-            info = updater.check(self._registry())
+            info = updater.check(self._registry(), github_repo=self._github_repo())
         except (updater.UpdateError, OSError) as exc:
             return {'ok': False, 'message': str(exc)}
         with self._lock:
             self._update_info = info
         return {'ok': True, 'current': info['current'], 'latest': info['latest'],
-                'newer': info['newer'], 'has_installer': bool(info['installer'])}
+                'newer': info['newer'], 'has_installer': bool(info['installer']),
+                'source': info.get('source') or ''}
 
     def update_install(self):
         """Download, verify and start the installer. True when it started."""

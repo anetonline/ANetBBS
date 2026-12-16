@@ -4,8 +4,10 @@
 The same release channel and the same checks as the Linux web upgrader
 (anetbbs/web/upgrades.py + deploy/run_upgrade.sh):
 
-* The registry's /api/releases/latest names the newest stable release;
-  its "windows" entry is the installer published beside the tarball.
+* The newest stable release comes from GitHub's Releases first, then
+  the registry's /api/releases/latest (anetbbs/release_source.py; a
+  custom REGISTRY_URL is the only source). Its "windows" entry is the
+  installer published beside the tarball.
 * Only a newer stable version is offered (no downgrades or pre-releases).
 * The download must match the published SHA-256.
 * When deploy\\release-signers lists a key, the installer must carry an
@@ -30,8 +32,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import programs as P
+from ..release_source import (DEFAULT_GITHUB_REPO, DEFAULT_HUB, SourceProblem,
+                              github_payload, sources)
 
-DEFAULT_REGISTRY = 'https://bbs.a-net.fyi'
+DEFAULT_REGISTRY = DEFAULT_HUB
 NAMESPACE = 'anetbbs-release'
 MAX_INSTALLER = 512 * 1024 * 1024
 _STABLE = re.compile(r'^v?(\d+)\.(\d+)\.(\d+)$')
@@ -68,27 +72,54 @@ def _url_ok(url, host_must_be=None):
     return True
 
 
+class _SafeRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect (GitHub's downloads always redirect) only to
+    https, or http on this machine, like the first address."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _url_ok(newurl):
+            raise UpdateError(f'refusing a redirect to {newurl}')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_SafeRedirects)
+
+
 def _get(url, limit, timeout=30):
+    if not _url_ok(url):
+        raise UpdateError(f'refusing to download {url}')
     req = urllib.request.Request(url, headers={'User-Agent': 'ANetBBS/windows-updater'})
-    with urllib.request.urlopen(req, timeout=timeout) as r:  # nosec B310 -- scheme checked by _url_ok
+    with _OPENER.open(req, timeout=timeout) as r:  # nosec B310 -- scheme checked by _url_ok, redirects too
         data = r.read(limit + 1)
     if len(data) > limit:
         raise UpdateError(f'{url} is larger than expected')
     return data
 
 
-def check(registry_url=None, install_dir=None, fetch=_get):
-    """What's available: {'current', 'latest', 'newer', 'installer' or None}."""
+def _latest(registry, github_repo, fetch):
+    """(release, source label) from the first source that answers well."""
+    errors = []
+    for src in sources(registry, github_repo):
+        try:
+            data = json.loads(fetch(src['url'], 1024 * 1024))
+            if src['kind'] == 'github':
+                data = github_payload(data, lambda u: fetch(u, 4096).decode('ascii', 'replace'))
+            elif not isinstance(data, dict):
+                raise SourceProblem('not a JSON object')
+            return data, src['label']
+        except (OSError, ValueError, UpdateError) as exc:   # SourceProblem is a ValueError
+            errors.append(f"{src['label']}: {exc}")
+    raise UpdateError('could not reach the update server (' + '; '.join(errors) + ')')
+
+
+def check(registry_url=None, install_dir=None, fetch=_get, github_repo=DEFAULT_GITHUB_REPO):
+    """What's available: {'current', 'latest', 'newer', 'installer' or None,
+    'registry', 'source'}."""
     registry = (registry_url or DEFAULT_REGISTRY).rstrip('/')
     if not _url_ok(registry):
         raise UpdateError('the update server address must start with https://')
     current = installed_version(install_dir)
-    try:
-        data = json.loads(fetch(registry + '/api/releases/latest', 256 * 1024))
-    except UpdateError:
-        raise
-    except (OSError, ValueError) as exc:
-        raise UpdateError(f'could not reach the update server ({exc})')
+    data, source = _latest(registry, github_repo, fetch)
     latest = str(data.get('version') or '')
     newer = bool(_stable(latest) and _stable(current) and _stable(latest) > _stable(current))
     # Only a newer stable release's installer matters (and gets checked).
@@ -107,8 +138,10 @@ def check(registry_url=None, install_dir=None, fetch=_get):
             problem = 'bad size'
         if problem:
             raise UpdateError(f'the update server described the Windows installer badly ({problem})')
+    # 'registry' stays the BBS update server even when GitHub answered:
+    # it is the only host an unsigned installer may come from.
     return {'current': current, 'latest': latest, 'newer': newer, 'installer': win,
-            'registry': registry}
+            'registry': registry, 'source': source}
 
 
 def _signers(install_dir):

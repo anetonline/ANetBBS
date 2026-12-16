@@ -168,6 +168,24 @@ class StatsReplyEndToEndTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(stats_path.read_text(), "176 14 50 2\n")
 
+    async def test_unwritable_path_warns_once_then_logs_recovery(self):
+        """A path the bridge can't write used to log a warning every 20 s
+        (seen live: a path outside the systemd unit's ReadWritePaths)."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            stats_path = tmp_path / "missing-dir" / "mrcstats.dat"
+            app = await _make_bridge(tmp_path, mrc_stats_file_path=str(stats_path))
+            with self.assertLogs("mrc_bridge", level="INFO") as logs:
+                for _ in range(5):
+                    await app._write_mrc_stats_file()
+                stats_path.parent.mkdir()
+                await app._write_mrc_stats_file()
+                await app._write_mrc_stats_file()
+            msgs = [r.getMessage() for r in logs.records]
+            self.assertEqual(sum("Failed to write MRC stats file" in m for m in msgs), 1, msgs)
+            self.assertEqual(sum("is being written again" in m for m in msgs), 1, msgs)
+            self.assertTrue(stats_path.exists())
+
     async def test_write_mrc_stats_file_is_noop_when_unconfigured(self):
         """mrc_stats_file_path empty (the default) -- no file, no
         error -- matching mrc_tcp_enabled's own opt-in stance."""

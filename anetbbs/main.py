@@ -58,11 +58,11 @@ def _build_log_handlers():
             f'logging to stdout only.\n')
     return handlers
 
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s',
-    handlers=_build_log_handlers(),
-)
+# Written from a background thread (anetbbs/log_queue.py): a stalled
+# disk or journald must never freeze every caller's session.
+from anetbbs import log_queue as _log_queue
+_log_queue.install(_build_log_handlers(), level=logging.INFO,
+                   fmt='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
 

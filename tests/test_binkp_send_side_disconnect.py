@@ -52,8 +52,10 @@ class SendSideDisconnectTests(unittest.TestCase):
 
         client._recv_frame_logged = _fake_recv
         # Never fall back to the cwd-relative data/binkp/inbound (audit L-18).
+        import shutil
         import tempfile
         client._inbound_dir = tempfile.mkdtemp(prefix='binkp-inbound-')
+        self.addCleanup(shutil.rmtree, client._inbound_dir, True)
         result = client._receive_messages(data_dir='/tmp')
         return sent, result
 

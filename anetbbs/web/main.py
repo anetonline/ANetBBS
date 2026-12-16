@@ -14,7 +14,7 @@ from ..models import (db, Board, Post, Message, UserSession, User,
                        ShoutboxPost, SysopBroadcast, EchomailMessage,
                        EchoArea, FileArea, FileUpload)
 from ..features.access_control import evaluate_access
-from ..core.web_terminal_policy import web_terminal_mode
+from ..web_terminal_policy import web_terminal_mode
 
 main_bp = Blueprint('main', __name__)
 

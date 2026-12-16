@@ -1527,7 +1527,7 @@ def _tail_lines(path, count, window_bytes=262144):
 def settings():
     """System settings view AND editor — POST writes back to .env."""
     from flask import current_app, request, flash, redirect, url_for
-    from ..core.web_terminal_policy import MODES, web_terminal_mode, local_destination
+    from ..web_terminal_policy import MODES, web_terminal_mode, local_destination
     from dotenv import dotenv_values
 
     env_path = os.path.abspath(_env_path())

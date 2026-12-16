@@ -1,57 +1,89 @@
-# ANetBBS v1.2.1 — Faster Windows updates, Control Center fixes
+# ANetBBS v1.2.2 — Updates from GitHub, steadier MRC chat, ANetTerm modes
 
-### Windows updates
+### Updates
 
-- Changed: a Windows update keeps the installed Python and its libraries
-  when the new release needs the same ones: the same Python version, with
-  libraries that meet `requirements.txt` and pass `pip check`, as
-  `update.sh`'s `pip install -r` does on Linux. Every update used to
-  download Python and reinstall all its libraries, which took about four
-  minutes with the BBS stopped.
-- Changed: when a new Python is needed, Setup builds it beside the
-  running one, and unpacks Node.js, DOSBox-X, SEXYZ and ClamAV the same
-  way, while the BBS stays on the air. The BBS is stopped only to swap
-  folders and copy the program files, and is started again before
-  Setup resets the folder permissions, the sysop command launchers and
-  the firewall rules. On a test machine the BBS was off the air for
-  under 30 seconds, down from about six and a half minutes.
-- Changed: Node.js, DOSBox-X, SEXYZ and ClamAV are downloaded only when
-  their pinned version changes. An installed one is kept up to date even
-  if its box was unticked on a later run, and on an upgrade its box now
-  shows ticked and greyed out. The first update from v1.2.0 downloads
-  them once more, before the BBS is stopped.
-- Fixed: an update could switch the ClamAV program back on after the
-  sysop had turned it off; it is now switched on only when Setup first
-  installs ClamAV.
-- New: Setup writes each step of its setup stage, and how long it took,
-  to `logs\setup.log`.
+- Changed: Admin → Upgrades and the Windows Control Center's **Check for
+  updates** look for new releases on the project's GitHub Releases page
+  first, and on the public hub (`bbs.a-net.fyi`) only if GitHub can't be
+  reached, so updates keep working while either one is down. Both say
+  which source answered.
+- New: `UPDATE_GITHUB_REPO` (default `anetonline/ANetBBS`) names the
+  GitHub repository; blank turns GitHub off. When `REGISTRY_URL` names
+  the sysop's own server, that server stays the only source.
+- The checks are unchanged: every download must match its published
+  SHA-256 and carry a valid release signature where a trusted key is
+  installed. An unsigned release is accepted only from the registry
+  host, never from GitHub.
+- Changed: the Windows updater follows a download redirect only to
+  https.
 
-### Control Center
+### Downloads page
 
-- Fixed: the Control Center window open during an update kept showing
-  "Installing" after the update was done, because it belonged to the
-  tray app Setup had closed. The window now says the update is running;
-  when Setup finishes, the new tray closes the old window and opens a
-  new one. A window whose tray app has gone for any other reason says so
-  and offers to close.
-- Fixed: the tray app started a new PowerShell firewall check every
-  5 seconds while earlier ones, which can take 8 seconds or more, were
-  still running. The processes piled up and kept Microsoft Defender
-  busy. Only one check runs at a time now, and a failed check is not
-  retried on every refresh.
-- Fixed: if Setup stopped part-way through an update started from the
-  Control Center, the tray app stayed closed; Setup now brings it back.
+- New: `DOWNLOADS_GITHUB_REPO` (blank by default) adds a GitHub
+  repository's five most recent stable releases to `/downloads/`, linking
+  to GitHub's own downloads. GitHub is asked at most once an hour; if it
+  can't be reached, the page shows the local files as before.
 
-### Setup
+### MRC chat
 
-- New: Setup's services page asks about inter-BBS instant messages
-  (MSP, port 18, and SYSTAT, port 11), unticked by default, as
-  `install.sh` does on Linux. Unattended installs take `"msp": true` in
-  the answers file.
+- Fixed: the terminal MRC client read the bridge's messages and drew
+  them on the caller's screen in the same loop, so the bridge's
+  heartbeat pings were answered only between screen updates. A slow
+  terminal could delay the answer past the bridge's deadline, and the
+  bridge closed the connection ("*** Bridge closed the connection.").
+  The client now reads from the bridge in a separate task.
+- New: when the bridge connection drops unexpectedly, the terminal
+  client reconnects and rejoins the room within the bridge's 12-second
+  grace period. A rejoin to the same room within that period is not
+  announced to the room again. A connection the bridge refuses (for
+  example a revoked BBS login) is not retried.
+- New: the client and the bridge log the WebSocket close code, and the
+  error if any (such as an unanswered heartbeat), when a connection ends.
+  The caller sees the close code too.
+- Fixed: a stats file path the bridge can't write (for example one
+  outside the bridge service's writable folders) logged a warning every
+  20 seconds. The bridge now logs it once, and once more when writing
+  works again. `docs/27-mrc-chat.md` now recommends a path under `data/`
+  with a link from uMRC's folder.
 
-### Other changes
+### Logging
 
-- Windows CI runs each test file in its own Python, so a test that hangs
-  on Windows' event loop no longer stops the whole run.
-- Linux installs have no changes in this release apart from the version
-  number.
+- Fixed: the BBS and the MRC bridge wrote each log line to the journal
+  and `bbs.log` directly. When the disk stalled (for example during a VM
+  snapshot backup), journald stopped reading, and the next log line
+  stopped every caller's session until the disk came back; the bridge
+  dropped its WebSocket clients at the same time. Log lines are now
+  written by a background thread. If a stall lasts long enough to fill
+  its queue, further lines are dropped and the number dropped is logged
+  afterwards.
+
+### Connections
+
+- Fixed: a caller who hung up during a screen shown at a simulated baud
+  rate (`@BPS:n@`) or an inline animation kept being sent the rest of it,
+  and asyncio logged "socket.send() raised exception." for every piece:
+  thousands of lines an hour from monitoring probes. The screen now stops
+  when the connection closes.
+- New: the "press ESC twice" bot check logs one line per connection:
+  passed or failed, after how long, and why.
+
+### ANetTerm web terminal (PR #61, contributed by komete4)
+
+- New: Admin → Settings sets the web terminal's mode: off, this BBS
+  only (`local`), or this BBS and external servers (`external`). In
+  local mode the server picks the Telnet destination and ignores the
+  browser's host, port and SSL fields. An existing install keeps its
+  previous behavior until a mode is chosen. See `docs/43-web-terminal.md`.
+- Fixed: when the remote end closed a web terminal connection in a way
+  the web server reports as end-of-file, the session's reader stopped
+  with an error instead of ending the session normally.
+- Fixed: an older web terminal session that had been replaced could
+  tell the browser's newer session that it was disconnected.
+
+### Sign-in (PR #62, contributed by komete4)
+
+- Fixed: opening the sign-in page counted as a login attempt, so
+  reloading it could use up the login rate limit. Only submitted sign-ins
+  count now.
+- Fixed: a banned or country-blocked address got a redirect loop from the
+  sign-in page; it now gets a 403 page with the reason.

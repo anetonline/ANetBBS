@@ -52,9 +52,12 @@ from .bbs_auth import (access_level_for_identifier, bind_bbs_cookie_auth,
 # identify/leave/rejoin transcript when static source/spec analysis
 # alone isn't enough to root-cause a live wire-level issue.
 _LOG_LEVEL = os.environ.get("MRC_BRIDGE_LOG_LEVEL", "INFO").upper()
-logging.basicConfig(
-    level=_LOG_LEVEL,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+# Written from a background thread (anetbbs/log_queue.py): a stalled
+# disk or journald must not freeze the bridge, or its WebSocket
+# heartbeats go unanswered and every client is dropped.
+from anetbbs import log_queue as _log_queue  # noqa: E402
+_log_queue.install([logging.StreamHandler()], level=_LOG_LEVEL,
+                   fmt="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("mrc_bridge")
 # basicConfig() is a no-op if the root logger already has a handler
 # (e.g. aiohttp or something else configured logging first under
@@ -64,6 +67,19 @@ logger = logging.getLogger("mrc_bridge")
 logger.setLevel(_LOG_LEVEL)
 
 _BRIDGE_DIR = Path(__file__).parent
+
+
+def _ws_close_reason(ws) -> str:
+    """Why a WebSocket ended, for the log: its close code, and the error
+    if there was one (e.g. no answer to the heartbeat ping)."""
+    parts = [f"close code {ws.close_code}"]
+    try:
+        exc = ws.exception()
+    except Exception:
+        exc = None
+    if exc is not None:
+        parts.append(f"{type(exc).__name__}: {exc}")
+    return ", ".join(parts)
 
 
 def _int_or_zero(value) -> int:
@@ -1138,6 +1154,9 @@ class BridgeApp:
         self.tasks = []
         self.ws_disconnect_grace_seconds      = float(self.config.get("ws_disconnect_grace_seconds", 12))
         self.pending_disconnects: Dict[str, asyncio.Task] = {}
+        # Sessions rejoining the room they dropped out of within the grace
+        # period: their join is not announced again.
+        self._quiet_rejoins: Set[str] = set()
 
     # ------------------------------------------------------------------
     # Helpers
@@ -1252,11 +1271,15 @@ class BridgeApp:
         return _casefold(handle)
 
     def _cancel_pending_disconnect(self, handle: str):
+        """Cancel a dropped connection's delayed logoff for this handle.
+        Returns the room it was in, or None if nothing was pending."""
         key = self._pending_disconnect_key(handle)
         task = self.pending_disconnects.pop(key, None)
         if task and not task.done():
             task.cancel()
             logger.info(f"Cancelled pending disconnect grace for handle={handle}")
+            return getattr(task, "mrc_room", None)
+        return None
 
     async def _delayed_session_logoff(self, ws_id: int, eff_nick: str, room: str):
         key = self._pending_disconnect_key(eff_nick)
@@ -1575,7 +1598,20 @@ class BridgeApp:
                 None, self._write_mrc_stats_file_sync,
                 self.mrc_stats_file_path, bbses, rooms, users, activity)
         except OSError as e:
-            logger.warning(f"Failed to write MRC stats file {self.mrc_stats_file_path!r}: {e}")
+            # Once per outage, not every 20 s: a path the bridge can't
+            # write (e.g. outside the unit's ReadWritePaths) would
+            # otherwise fill the journal. Logged again when it recovers.
+            problem = f"{type(e).__name__}: {e}"
+            if getattr(self, "_mrc_stats_file_problem", None) != problem:
+                logger.warning(
+                    f"Failed to write MRC stats file {self.mrc_stats_file_path!r}: {e} "
+                    "(not repeated until it changes or recovers; under systemd, "
+                    "put the file in the data directory, see docs)")
+            self._mrc_stats_file_problem = problem
+            return
+        if getattr(self, "_mrc_stats_file_problem", None):
+            logger.info(f"MRC stats file {self.mrc_stats_file_path!r} is being written again")
+        self._mrc_stats_file_problem = None
 
     async def _periodic_mrc_stats_file_refresh(self):
         # 20s default -- comfortably under umrc-client's own 60s
@@ -1731,7 +1767,12 @@ class BridgeApp:
         await self._send_user_meta(eff_nick, room, sess)
         await self._send_userip(eff_nick, sess.get("remote_ip", ""))
 
-        if self.announce_join_part:
+        quiet_rejoins = getattr(self, "_quiet_rejoins", set())
+        quiet = ws_id_str in quiet_rejoins
+        quiet_rejoins.discard(ws_id_str)
+        if quiet:
+            logger.info(f"Rejoin within grace for handle={eff_nick} room={room}: no join announcement")
+        if self.announce_join_part and not quiet:
             join_msg = _resolve_message_template(sess, "enter_msg_tpl", self.join_message_tpl, eff_nick)
             await self.mrc.send_packet(MRCProtocol.create_message(eff_nick, self.config["bridge_bbs"], room, "NOTME", "", join_msg))
             await self._sleep_delay()
@@ -2316,14 +2357,17 @@ class BridgeApp:
                     old = self.pending_disconnects.get(key)
                     if old and not old.done():
                         old.cancel()
-                    self.pending_disconnects[key] = asyncio.create_task(self._delayed_session_logoff(ws_id, eff_nick, room))
-                    logger.info(f"WebSocket disconnected: {ws_id} (grace {self.ws_disconnect_grace_seconds:.1f}s for handle={eff_nick} room={room})")
+                    task = asyncio.create_task(self._delayed_session_logoff(ws_id, eff_nick, room))
+                    task.mrc_room = room
+                    self.pending_disconnects[key] = task
+                    logger.info(f"WebSocket disconnected: {ws_id} ({_ws_close_reason(ws)}; "
+                                f"grace {self.ws_disconnect_grace_seconds:.1f}s for handle={eff_nick} room={room})")
                 else:
                     await self.db.delete_session_async(str(ws_id))
                     await self._sync_mystic_rooms()
-                    logger.info(f"WebSocket disconnected: {ws_id}")
+                    logger.info(f"WebSocket disconnected: {ws_id} ({_ws_close_reason(ws)})")
             else:
-                logger.info(f"WebSocket disconnected: {ws_id}")
+                logger.info(f"WebSocket disconnected: {ws_id} ({_ws_close_reason(ws)})")
 
         return ws
 
@@ -2377,7 +2421,11 @@ class BridgeApp:
         Returns the final session dict."""
         handle = (handle or "").strip()
         room   = MRCProtocol.norm_room(room or "lobby")
-        self._cancel_pending_disconnect(handle)
+        # Back in the same room within the grace period (a client that
+        # reconnected after a dropped link): the room never saw it leave,
+        # so it shouldn't see it join again either.
+        if self._cancel_pending_disconnect(handle) == room:
+            self.__dict__.setdefault("_quiet_rejoins", set()).add(session_id)
 
         if not MRCProtocol.validate_handle(handle):
             raise ValueError("Invalid handle.")
@@ -3246,8 +3294,10 @@ class BridgeApp:
                     old = self.pending_disconnects.get(key)
                     if old and not old.done():
                         old.cancel()
-                    self.pending_disconnects[key] = asyncio.create_task(
+                    task = asyncio.create_task(
                         self._delayed_session_logoff(conn_id, eff_nick, room))
+                    task.mrc_room = room
+                    self.pending_disconnects[key] = task
                     logger.info(f"MRC TCP client disconnected: {conn_id} (grace {self.ws_disconnect_grace_seconds:.1f}s for handle={eff_nick} room={room})")
                 else:
                     await self.db.delete_session_async(session_id)

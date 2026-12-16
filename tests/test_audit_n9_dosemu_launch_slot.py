@@ -5,6 +5,7 @@ the door reads it. Launches of one game are now serialized for a short hold
 window, without blocking the terminal server's event loop.
 """
 import asyncio
+import shutil
 import tempfile
 import time
 import unittest
@@ -17,6 +18,7 @@ from anetbbs.games import dosemu_launch_slot as slot
 class DosemuLaunchSlot(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix='dslot-')
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         p = mock.patch('anetbbs.games.node_paths.temp_root', return_value=self.tmp)
         p.start()
         self.addCleanup(p.stop)

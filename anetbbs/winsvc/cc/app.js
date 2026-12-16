@@ -451,7 +451,8 @@ $('upd-check').addEventListener('click', async () => {
     } else {
       $('upd-current').textContent = `Installed: ${r.current}`;
       if (r.newer && r.has_installer) {
-        $('upd-text').textContent = `ANetBBS ${r.latest} is available. Installing it restarts the BBS; callers online are disconnected. Windows asks you to confirm.`;
+        const from = r.source ? ` (from ${r.source})` : '';
+        $('upd-text').textContent = `ANetBBS ${r.latest} is available${from}. Installing it restarts the BBS; callers online are disconnected. Windows asks you to confirm.`;
         $('upd-install').hidden = false;
       } else if (r.newer) {
         $('upd-text').textContent = `ANetBBS ${r.latest} is out, but its Windows installer is not on the update server yet.`;

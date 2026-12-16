@@ -238,9 +238,13 @@ sysop can read.
 
 ### Updates
 
-**Services → Check for updates** asks the update server (the
-`REGISTRY_URL` in `.env`, `https://bbs.a-net.fyi` by default) for a
-newer stable release. Before anything runs, the installer must:
+**Services → Check for updates** looks for a newer stable release on
+the project's GitHub Releases page first, then on the public hub
+(`https://bbs.a-net.fyi`) if GitHub can't be reached. It says which one
+answered. `UPDATE_GITHUB_REPO` in `.env` names the GitHub repository
+(blank: never ask GitHub). If `REGISTRY_URL` in `.env` names your own
+server, only that server is asked. Before anything runs, the installer
+must:
 
 - match the SHA-256 checksum published with it;
 - carry a valid release signature from a key listed in
@@ -377,9 +381,10 @@ signing are separate and both optional:
 
 - **Release signature** (what the updater checks): on the machine with
   the release key, `bash tools/windows/sign-installer.sh
-  ANetBBS-vX.Y.Z-win64-setup.exe` writes the `.sig`. Publish the
-  `.exe`, `.exe.sha256` and `.exe.sig` beside the release tarball on
-  the update server. The server's `DOWNLOADS_EXTENSIONS` must include
+  ANetBBS-vX.Y.Z-win64-setup.exe` writes the `.sig`. Attach the
+  `.exe`, `.exe.sha256` and `.exe.sig` to the GitHub release, and put
+  them beside the release tarball on the update server too (the
+  fallback). The server's `DOWNLOADS_EXTENSIONS` must include
   `exe`, as the default now does.
 - **Authenticode** (what SmartScreen checks): set `ANETBBS_SIGN_PFX`
   and `ANETBBS_SIGN_PASSWORD`, or `ANETBBS_SIGN_THUMBPRINT`, before

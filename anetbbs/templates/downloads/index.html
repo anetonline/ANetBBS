@@ -53,7 +53,39 @@
     </div>
 </div>
 
-{% if not entries %}
+{% if github_releases %}
+<h5 class="mt-2 mb-2"><i class="bi bi-github"></i> Releases on GitHub
+  <a class="small ms-2" href="https://github.com/{{ github_repo }}/releases" rel="noopener">all releases</a></h5>
+{% for r in github_releases %}
+<div class="dl-table mb-3">
+    <table class="table">
+        <thead>
+            <tr>
+                <th><a href="{{ r.url }}" rel="noopener" style="color:inherit;">{{ r.title }}</a></th>
+                <th class="text-end">{{ r.published }}</th>
+                <th class="text-end" style="width:1%;">&nbsp;</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for a in r.assets %}
+            <tr>
+                <td><div class="dl-name"><i class="bi bi-file-earmark-zip" style="opacity:.75;"></i> {{ a.name }}</div></td>
+                <td class="text-end dl-meta">{{ a.size_h }}</td>
+                <td class="text-end text-nowrap">
+                    <a class="btn btn-success dl-btn" href="{{ a.url }}" rel="noopener">
+                        <i class="bi bi-download"></i> Download
+                    </a>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endfor %}
+{% if entries %}<h5 class="mt-4 mb-2"><i class="bi bi-hdd"></i> On this BBS</h5>{% endif %}
+{% endif %}
+
+{% if not entries and not github_releases %}
 <div class="dl-empty">
     <i class="bi bi-inbox" style="font-size:2.2rem; opacity:.55;"></i>
     <h4 class="mt-2">No downloads available yet</h4>
@@ -63,7 +95,7 @@
     <p class="mb-0">The sysop hasn't posted any releases yet. Check back soon.</p>
     {% endif %}
 </div>
-{% else %}
+{% elif entries %}
 <div class="dl-table">
     <table class="table">
         <thead>
