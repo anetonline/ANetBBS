@@ -2,9 +2,10 @@
 """
 Browser-based terminal — xterm.js front-end, socketio back-end.
 
-Lets a web user open a raw TCP socket (optionally TLS-wrapped) to ANY
-host:port (defaults to the local BBS's telnet port) right inside the
-browser tab — no native client required. Telnet option negotiation
+The SysOp selects disabled, this BBS only, or this BBS plus external
+servers. Only external mode lets a web user choose a TCP destination
+(optionally TLS-wrapped); local mode pins a server-selected Telnet
+destination. No native client is required. Telnet option negotiation
 (BINARY, SGA, ECHO, TTYPE, NAWS) is handled here, server-side, by
 web/telnet_client.py; a "raw" mode skips it for plain TCP services.
 There is no SSH implementation. Everything screen-related (CP437,

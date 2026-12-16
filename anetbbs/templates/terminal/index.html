@@ -102,7 +102,12 @@
         sock = io('/term', { transports: ['websocket', 'polling'], reconnection: true });
 
         sock.on('connect', function () { status.textContent = 'ready'; });
-        sock.on('disconnect', function () { status.textContent = 'server connection lost'; });
+        sock.on('disconnect', function () {
+            connected = false;
+            document.getElementById('btnConnect').disabled = false;
+            document.getElementById('btnDisconnect').disabled = true;
+            status.textContent = 'server connection lost';
+        });
         sock.on('term_connected', function (d) {
             connected = true;
             term.reset();
