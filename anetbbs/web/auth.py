@@ -1030,6 +1030,10 @@ def logout():
             db.session.commit()
     except Exception:
         db.session.rollback()
+    # Socket.IO retains the handshake cookie. Deleting presence and clearing
+    # this HTTP cookie alone cannot close its already-open, possibly idle TCP.
+    from ..web_app import socketio
+    socketio.revoke_web_session(uid, flask_session.get('presence_session_key'))
     # Real-time "X just logged out" alert -- see models.PresenceEvent's
     # docstring. Recorded before logout_user() invalidates current_user,
     # using the uid/uname already captured above for the same reason.

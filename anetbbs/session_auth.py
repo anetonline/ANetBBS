@@ -7,7 +7,7 @@ connection ID, so they also need a check before events and while idle.
 from flask import current_app, session
 from flask_socketio import SocketIO
 
-from .models import User, db
+from .models import User, UserSession, db
 
 
 def _identifier_is_current(identifier):
@@ -25,7 +25,12 @@ def _identifier_is_current(identifier):
 
 
 class RevokingSocketIO(SocketIO):
-    """Invalidate authenticated sockets when their login ID is revoked."""
+    """Revoke account logins and individual browser sessions, even idle ones.
+
+    Browser-session notifications are local to the supported single-process
+    web server. Presence rows are not credentials: normal cleanup may delete
+    one without revoking its browser's login.
+    """
 
     def __init__(self, *args, **kwargs):
         self._auth_connections = {}
@@ -45,8 +50,9 @@ class RevokingSocketIO(SocketIO):
                 self._auth_connections.pop(key, None)
                 return handler(*handler_args)
 
-            identifier = self._auth_connections.get(key, session.get('_user_id'))
-            if identifier is not None and not _identifier_is_current(identifier):
+            identifier, presence_key = self._auth_connections.get(
+                key, (session.get('_user_id'), session.get('presence_session_key')))
+            if identifier is not None and not self._login_is_current(identifier, presence_key):
                 self._auth_connections.pop(key, None)
                 if message != 'connect':
                     self.server.disconnect(sid, namespace=namespace)
@@ -57,7 +63,8 @@ class RevokingSocketIO(SocketIO):
                 # A remember cookie may be loaded by the connect handler.
                 identifier = session.get('_user_id')
                 if identifier is not None:
-                    self._auth_connections[key] = str(identifier)
+                    self._auth_connections[key] = (
+                        str(identifier), session.get('presence_session_key'))
                     if not current_app.testing and self._auth_sweep_task is None:
                         app = current_app._get_current_object()
                         self._auth_sweep_task = self.start_background_task(
@@ -73,11 +80,36 @@ class RevokingSocketIO(SocketIO):
         Called with an app context; explicit entry point also lets tests
         exercise idle revocation without timers or external services.
         """
-        for (namespace, sid), identifier in list(self._auth_connections.items()):
+        for (namespace, sid), (identifier, presence_key) in list(self._auth_connections.items()):
             if not self.server.manager.is_connected(sid, namespace):
                 self._auth_connections.pop((namespace, sid), None)
                 continue
-            if not _identifier_is_current(identifier):
+            if not self._login_is_current(identifier, presence_key):
+                self._auth_connections.pop((namespace, sid), None)
+                self.server.disconnect(sid, namespace=namespace)
+
+    @staticmethod
+    def _login_is_current(identifier, presence_key):
+        if not _identifier_is_current(identifier):
+            return False
+        if not presence_key:
+            return True
+        # A missing row is ordinary presence cleanup, not a logout/kick.
+        return db.session.query(UserSession.id).filter_by(
+            user_id=int(str(identifier).partition(':')[0]),
+            session_key=presence_key, kick_requested=True).first() is None
+
+    def revoke_web_session(self, user_id, presence_key):
+        """Close only this browser's channels after an explicit logout/kick.
+
+        Disconnect handlers own their underlying resources (e.g. ANetTerm's
+        TCP socket). Do not use a user-ID room: another browser for the same
+        account must remain connected.
+        """
+        if not presence_key:
+            return
+        for (namespace, sid), (identifier, key) in list(self._auth_connections.items()):
+            if key == presence_key and identifier.partition(':')[0] == str(user_id):
                 self._auth_connections.pop((namespace, sid), None)
                 self.server.disconnect(sid, namespace=namespace)
 

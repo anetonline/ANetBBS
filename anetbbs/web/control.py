@@ -861,10 +861,9 @@ def who_json():
 @login_required
 def who_kick(session_id):
     """Forcibly log out a web UserSession. Enforced on that browser's
-    NEXT request (web_app.py's track_user_session() checks
-    kick_requested), not a live background poll — see UserSession's
-    own model comment for why that's the best a cookie-based session
-    can do. Refuses a terminal-protocol row (see who_json()'s own
+    NEXT HTTP request (web_app.py's track_user_session() checks
+    kick_requested); already-open web channels are disconnected immediately.
+    Refuses a terminal-protocol row (see who_json()'s own
     docstring) rather than silently setting a flag that would never
     be checked."""
     _require_admin()
@@ -892,6 +891,7 @@ def who_kick(session_id):
     target_name = target_user.username if target_user else '?'
     row.kick_requested = True
     row.kick_reason = reason[:200]
+    target_user_id, target_key = row.user_id, row.session_key
 
     db.session.add(UserActivity(
         user_id=current_user.id,
@@ -902,11 +902,16 @@ def who_kick(session_id):
     try:
         db.session.commit()
         ok = True
-        msg = f'Kick requested for {target_name}. Takes effect on their next request.'
+        msg = (f'Kick requested for {target_name}. Live web channels disconnected; '
+               'browser logout takes effect on their next request.')
     except Exception as exc:  # pylint: disable=broad-except
         db.session.rollback()
         ok = False
         msg = f'Kick flag commit failed: {exc}'
+
+    if ok:
+        from ..web_app import socketio
+        socketio.revoke_web_session(target_user_id, target_key)
 
     if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
         return jsonify({'ok': ok, 'message': msg})

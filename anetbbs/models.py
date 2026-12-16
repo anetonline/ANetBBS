@@ -628,14 +628,13 @@ class UserSession(db.Model):
     page = db.Column(db.String(255))
     # Sysop kick flag for a web session -- mirrors NodeActivity's own
     # kick_requested/kick_reason (see that model's comment). Web has no
-    # live socket a server process can proactively close the way a
-    # terminal session's asyncio task can, so this is enforced on the
+    # cookie the server can clear remotely, so HTTP logout is enforced on the
     # NEXT request instead of via a background poll: web_app.py's
     # load_user()/track_user_session() check it on every request and
     # force a logout when set. That means a genuinely idle tab (no more
     # requests at all) stays logged in until it does something -- an
-    # inherent limit of cookie-based sessions, not something this flag
-    # can close on its own.
+    # inherent limit of cookie-based sessions. Socket.IO separately binds
+    # live web channels to session_key and disconnects them even while idle.
     kick_requested = db.Column(db.Boolean, default=False, nullable=False,
                                 index=True)
     kick_reason = db.Column(db.String(200))

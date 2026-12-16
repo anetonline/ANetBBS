@@ -342,9 +342,8 @@ def create_app(config_name=None):
 
             # Sysop kick check -- mirrors NodeActivity.kick_requested
             # (the terminal NodeSpy kick), but enforced here on the
-            # NEXT request rather than a live background poll, since a
-            # web session has no open socket a server process can
-            # proactively close (see UserSession's own model comment).
+            # NEXT HTTP request. Live Socket.IO channels are also bound
+            # to this browser key and closed separately, including idle ones.
             # Checked before anything else below so a kicked session
             # never gets a fresh last_seen/page write that would make
             # it look freshly-active in the split second before this
@@ -365,6 +364,7 @@ def create_app(config_name=None):
                 reason = (user_session.kick_reason or '').strip()
                 db.session.delete(user_session)
                 db.session.commit()
+                socketio.revoke_web_session(current_user.id, key)
                 logout_user()
                 _flask_session.pop('presence_session_key', None)
                 flash('You were disconnected by the sysop.' +
