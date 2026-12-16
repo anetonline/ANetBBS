@@ -1,11 +1,29 @@
 # ANetBBS Changelog
 
-Current private test candidate: **`v1.2.2`** (December 2026). This file covers `v1.0.0`
+Current private test candidate: **`v1.2.3`** (December 2026). This file covers `v1.0.0`
 onward, which follows standard semantic versioning — patch releases are
 `v1.0.1`, `v1.0.2`, and so on. The full internal beta build-number
 history (`v1.0a1.1` through `v1.0b2.239`) that got the project to this
 release is preserved in
 [`CHANGELOG-beta.md`](CHANGELOG-beta.md).
+
+## v1.2.3 — Fix for upgrades and installs hanging
+
+- Fixed: upgrading to v1.2.2 (Admin → Upgrades or `update.sh`) stopped at
+  "Verifying anetbbs package imports..." and never finished, with the
+  BBS's services already stopped; a fresh `install.sh` stopped at the same
+  check. The check loads both the BBS and the web application in one
+  Python process. The web application's eventlet library then took over
+  the background thread that v1.2.2 added for writing log lines, and
+  Python waited for that thread forever when the check exited. Python
+  now waits at most 5 seconds for that thread at exit, and not at all once
+  eventlet has taken over, so the check finishes. The running BBS and MRC
+  bridge were not affected.
+- If an upgrade to v1.2.2 is stuck at that step, stop the check's Python
+  process (`pgrep -af "from anetbbs.main import main"`, then `sudo kill`
+  the `python` one, not the `runuser` one); the upgrade then continues
+  and restarts the services. It may report the import check as failed:
+  that warning is expected after the stop.
 
 ## v1.2.2 — Updates from GitHub, steadier MRC chat, ANetTerm modes
 

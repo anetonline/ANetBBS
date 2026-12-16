@@ -18,6 +18,7 @@ import atexit
 import logging
 import logging.handlers
 import queue
+import sys
 
 DEFAULT_QUEUE_SIZE = 10000
 
@@ -67,6 +68,25 @@ def install(handlers, level=logging.INFO, fmt=None, maxsize=DEFAULT_QUEUE_SIZE):
     return listener
 
 
-def _stop(listener):
-    if getattr(listener, '_thread', None) is not None:   # not stopped already
-        listener.stop()
+STOP_WAIT_SECONDS = 5
+
+
+def _stop(listener, wait=STOP_WAIT_SECONDS):
+    """At exit: let the writer thread write out what is queued, but never
+    wait more than `wait` seconds. QueueListener.stop() waits forever, and
+    that hung for good in a process that had also imported anetbbs.web_app
+    (eventlet's monkey_patch() swaps threading out from under the already
+    running writer thread): update.sh's and install.sh's import check never
+    exited, and the upgrade stopped there with the BBS's services down."""
+    thread = getattr(listener, '_thread', None)
+    if thread is None:      # stopped already
+        return
+    listener._thread = None
+    try:
+        listener.enqueue_sentinel()
+    except Exception:
+        return
+    patcher = sys.modules.get('eventlet.patcher')
+    if patcher is not None and patcher.is_monkey_patched('thread'):
+        return      # the writer thread can't be waited for any more
+    thread.join(wait)

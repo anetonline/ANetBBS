@@ -5,6 +5,7 @@ disk for ~45 s, the BBS's log writes blocked its event loop, and the MRC
 bridge dropped a WebSocket whose heartbeat went unanswered."""
 import logging
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -92,6 +93,54 @@ class LogQueueTests(unittest.TestCase):
     def test_leaves_existing_logging_alone(self):
         logging.getLogger().addHandler(logging.NullHandler())
         self.assertIsNone(log_queue.install([self.stuck]))
+
+
+class ExitNeverHangsTests(unittest.TestCase):
+    """Seen live upgrading to v1.2.2: update.sh's import check (anetbbs.main,
+    then anetbbs.web_app, whose eventlet.monkey_patch() swaps threading out
+    from under the running log writer) printed OK and then never exited,
+    so the upgrade stopped there with the BBS's services down."""
+
+    REPO = str(Path(__file__).resolve().parents[1])
+
+    def _script_command(self, script, marker):
+        line = next(ln for ln in Path(self.REPO, script).read_text().splitlines() if marker in ln)
+        return line.split('-c "', 1)[1].split('"', 1)[0]
+
+    def _run(self, code):
+        import os
+        import subprocess
+        env = dict(os.environ, PYTHONPATH=self.REPO, ANETBBS_LOG_FILE=os.devnull)
+        t = time.monotonic()
+        r = subprocess.run([sys.executable, '-c', code], cwd=tempfile.gettempdir(), env=env,
+                           capture_output=True, text=True, timeout=60)
+        return r, time.monotonic() - t
+
+    def test_install_and_update_import_checks_exit(self):
+        for script, marker in (('update.sh', 'IMPORT_ERR=$('), ('install.sh', 'from anetbbs.main import main')):
+            code = self._script_command(script, marker)
+            self.assertIn('anetbbs.web_app', code)
+            r, secs = self._run(code)
+            self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+            self.assertIn('OK', r.stdout.splitlines())
+            self.assertLess(secs, 30, f'{script} import check took {secs:.0f}s')
+
+    def test_stuck_writer_cannot_hold_up_exit(self):
+        stuck = _StuckHandler()
+        root = logging.getLogger()
+        saved = (root.handlers[:], root.level)
+        root.handlers = []
+        try:
+            listener = log_queue.install([stuck])
+            logging.getLogger('anetbbs.test_log_queue').warning('stuck')
+            t = time.monotonic()
+            log_queue._stop(listener, wait=0.5)
+            self.assertLess(time.monotonic() - t, 3)
+            log_queue._stop(listener)                      # a second stop is a no-op
+        finally:
+            stuck.gate.set()
+            root.handlers, level = saved
+            root.setLevel(level)
 
 
 if __name__ == '__main__':
