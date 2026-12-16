@@ -43,6 +43,10 @@ def _make_db(path, rows, wal=False):
     c.close()
 
 
+from tests.platform_skips import linux_only  # noqa: E402
+
+
+@linux_only
 class RestoreDbDetached(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix='restore-db-test-'))
@@ -205,6 +209,7 @@ class RestoreDbDetached(unittest.TestCase):
         self.assertFalse([c for c in self.calls_list() if c.startswith(('systemctl stop', 'systemd-run'))])
 
 
+@linux_only
 class RestoreDbFailureKeepsOriginal(RestoreDbDetached):
     """A restore that fails part-way leaves the original database (and its
     WAL) in place and usable, restarts exactly the services that were

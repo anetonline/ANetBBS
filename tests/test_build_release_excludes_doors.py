@@ -14,6 +14,10 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+from tests.platform_skips import linux_only  # noqa: E402
+
+
+@linux_only
 @unittest.skipUnless(shutil.which('git'), 'git not available')
 @unittest.skipUnless(os.path.isfile(os.path.join(ROOT, 'build-release.sh')),
                      'build-release.sh is not shipped in release archives')
@@ -62,6 +66,7 @@ class BuildReleaseExcludesDoors(unittest.TestCase):
 @unittest.skipUnless(shutil.which('git') and shutil.which('ssh-keygen'), 'git/ssh-keygen not available')
 @unittest.skipUnless(os.path.isfile(os.path.join(ROOT, 'build-release.sh')),
                      'build-release.sh is not shipped in release archives')
+@linux_only
 class BuildReleaseIsCommitBoundAndReproducible(unittest.TestCase):
     """Review finding F12: the archive comes from the commit, from a clean
     tree, normalized, and the signature is always checked against the

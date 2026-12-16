@@ -34,6 +34,10 @@ def _serve(directory):
     return srv
 
 
+from tests.platform_skips import linux_only  # noqa: E402
+
+
+@linux_only
 class WrapperTransport(unittest.TestCase):
     """The real run_upgrade.sh (tests/_upgrade_harness.py), loopback http."""
 

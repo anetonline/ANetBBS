@@ -25,6 +25,10 @@ def _bash(script, env=None):
                           timeout=30, env=dict(os.environ, **(env or {})))
 
 
+from tests.platform_skips import linux_only  # noqa: E402
+
+
+@linux_only
 class InstallConfMigration(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix='feed-')

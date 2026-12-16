@@ -80,6 +80,10 @@ class WebAppNeverWritesRootExecutedFiles(unittest.TestCase):
         self.assertEqual(hits, [])
 
 
+from tests.platform_skips import linux_only  # noqa: E402
+
+
+@linux_only
 class RunUpgradeTrustsOnlyEtcConfig(unittest.TestCase):
     def test_static_shape(self):
         code = '\n'.join(_code_lines(_read('deploy/run_upgrade.sh')))
@@ -203,6 +207,7 @@ def _untrusted_dir(tmp):
     return tmp
 
 
+@linux_only
 class PrivilegedHelpersBehaviour(unittest.TestCase):
     def test_dir_trust_check(self):
         with tempfile.TemporaryDirectory() as tmp:

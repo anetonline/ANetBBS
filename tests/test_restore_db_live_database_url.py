@@ -38,6 +38,10 @@ def _rows(path):
         c.close()
 
 
+from tests.platform_skips import linux_only  # noqa: E402
+
+
+@linux_only
 class RestoreUsesDatabaseUrl(base.RestoreDbDetached):
     # Reuse the base fixture only; its own tests run in their own module.
     test_restore_detaches_stops_all_swaps_and_restarts = None

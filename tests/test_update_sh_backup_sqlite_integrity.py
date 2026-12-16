@@ -29,6 +29,10 @@ def _extract():
     return m.group(0)
 
 
+from tests.platform_skips import linux_only  # noqa: E402
+
+
+@linux_only
 class BackupSqliteTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

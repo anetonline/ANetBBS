@@ -10,6 +10,10 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+from tests.platform_skips import linux_only  # noqa: E402
+
+
+@linux_only
 class InstallShBbsDomainTests(unittest.TestCase):
     def _generated_env(self, domain, mode):
         script = (ROOT / 'install.sh').read_text()

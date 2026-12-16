@@ -45,6 +45,10 @@ def _extract(content, start_marker, end_marker):
     return content[start:end]
 
 
+from tests.platform_skips import linux_only  # noqa: E402
+
+
+@linux_only
 class UpdateShNginxStaticBlockInjectionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -99,6 +103,7 @@ class UpdateShNginxStaticBlockInjectionTests(unittest.TestCase):
         Path('/tmp/pwned-update-sh-test').unlink(missing_ok=True)
 
 
+@linux_only
 class UpdateShNginxMrcwsBlockInjectionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -152,6 +157,7 @@ class UpdateShNginxMrcwsBlockInjectionTests(unittest.TestCase):
         Path('/tmp/pwned-update-sh-test2').unlink(missing_ok=True)
 
 
+@linux_only
 class UpdateShNginxFullSectionEndToEndTests(unittest.TestCase):
     """Two real bugs shipped in v1.1.27 and caused a live production
     outage (2026-10-06): update.sh crashed partway through a real

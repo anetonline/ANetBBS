@@ -39,6 +39,10 @@ def _wrap(*location_blocks):
     return 'server {\n' + body + '\n}\n'
 
 
+from tests.platform_skips import linux_only  # noqa: E402
+
+
+@linux_only
 class UpdateShMrcNginxForwardedHeadersTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

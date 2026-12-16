@@ -79,6 +79,10 @@ def _run_block(block_text, extra_env_lines):
         return json.loads(config_path.read_text())
 
 
+from tests.platform_skips import linux_only  # noqa: E402
+
+
+@linux_only
 class InstallShMrcConfigFieldNamesTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -153,6 +157,7 @@ class InstallShMrcConfigFieldNamesTests(unittest.TestCase):
         self.assertEqual(config['bbs_website'], 'http://bbs.example.com')
 
 
+@linux_only
 class UpdateShMrcConfigFieldNamesTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

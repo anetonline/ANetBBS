@@ -143,6 +143,10 @@ def _bash(script, env=None):
                           timeout=60, env=e)
 
 
+from tests.platform_skips import linux_only  # noqa: E402
+
+
+@linux_only
 class SnapshotHelpers(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix='snap-'))
@@ -199,6 +203,7 @@ class SnapshotHelpers(unittest.TestCase):
         self.assertEqual(left, sorted(snaps)[-2:])
 
 
+@linux_only
 class ReleaseStateAndTrust(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix='rs-'))
@@ -272,6 +277,7 @@ class ReleaseStateAndTrust(unittest.TestCase):
             self.assertRegex(d, r'^[0-9a-f]{64}$')
 
 
+@linux_only
 class PlantedPathnames(unittest.TestCase):
     """The real generation blocks, against symlinks planted by the service
     user. as_service is the current user here; what matters is that nothing

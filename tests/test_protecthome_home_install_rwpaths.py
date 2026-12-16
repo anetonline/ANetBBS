@@ -124,6 +124,10 @@ def _render_heredoc(script_text, unit_name, install_dir, venv_dir,
     return body
 
 
+from tests.platform_skips import linux_only  # noqa: E402
+
+
+@linux_only
 class RWPathsAndProtectHomeModeResolutionTests(unittest.TestCase):
     """Exercises the real case-statement logic with various INSTALL_DIR
     values, for both install.sh and update.sh independently (they carry
