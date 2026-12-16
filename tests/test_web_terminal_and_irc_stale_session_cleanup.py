@@ -38,13 +38,16 @@ class TermSessionStaleCleanupTests(unittest.TestCase):
         web_terminal._sessions[sid] = new_sess
         self.addCleanup(web_terminal._sessions.pop, sid, None)
 
-        with patch.object(web_terminal._TermSession, '_emit', lambda self, *a, **k: None):
+        emitted = []
+        with patch.object(web_terminal._TermSession, '_emit',
+                          lambda self, event, payload: emitted.append((event, payload))):
             old_sess.run()  # connected=False -> exits straight to finally
 
         self.assertIs(
             web_terminal._sessions.get(sid), new_sess,
             "the stale session's cleanup must not evict the newer "
             'session that has since taken over the same sid')
+        self.assertEqual(emitted, [], 'a stale reader must not reset the newer client session')
 
     def test_own_session_finally_does_clean_up_normally(self):
         """Sanity check: the identity guard must not break the normal
@@ -56,10 +59,13 @@ class TermSessionStaleCleanupTests(unittest.TestCase):
         web_terminal._sessions[sid] = sess
         self.addCleanup(web_terminal._sessions.pop, sid, None)
 
-        with patch.object(web_terminal._TermSession, '_emit', lambda self, *a, **k: None):
+        emitted = []
+        with patch.object(web_terminal._TermSession, '_emit',
+                          lambda self, event, payload: emitted.append((event, payload))):
             sess.run()
 
         self.assertNotIn(sid, web_terminal._sessions)
+        self.assertEqual(emitted, [('term_disconnected', {})])
 
 
 class IrcSessionStaleCleanupTests(unittest.TestCase):

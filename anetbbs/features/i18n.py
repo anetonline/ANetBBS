@@ -207,6 +207,22 @@ def get_translation(lang, key, default):
 # SysOps can edit/add translations; seeding never replaces an existing row.
 DEFAULT_TRANSLATIONS = {
     'es': {
+        'ui.connect': 'Conectar',
+        'ui.disconnect': 'Desconectar',
+        'terminal.local_description': 'Conecta con esta BBS desde el navegador.',
+        'terminal.local_connected': 'Conectado a esta BBS',
+        'terminal.mode.label': 'Modo de ANetTerm',
+        'terminal.mode.off': 'Desactivado',
+        'terminal.mode.local': 'Solo esta BBS',
+        'terminal.mode.external': 'Esta BBS y servidores externos',
+        'terminal.mode.invalid': 'Elige un modo válido de ANetTerm.',
+        'terminal.mode.effective': 'Modo efectivo:',
+        'terminal.mode.saved': 'Modo guardado:',
+        'terminal.mode.restart_web': 'reiniciar web',
+        'terminal.mode.pending': 'Hace falta reiniciar la web para aplicar el modo guardado.',
+        'terminal.mode.restart_notice': 'Ajustes de ANetTerm guardados. Reinicia todos los procesos o trabajadores web para aplicar el modo. Se cerrarán las conexiones de ANetTerm existentes.',
+        'terminal.mode.restart_hint': 'Reinicia todos los procesos o trabajadores web después de guardar. Las conexiones de ANetTerm existentes se cierran cuando entra en vigor el nuevo modo. Los juegos door no cambian.',
+        'terminal.mode.local_target': 'Destino Telnet local, configurado en el servidor: {host}:{port}',
         # Wiki interface (content and SysOp overrides stay untouched).
         'ui.cancel': 'Cancelar',
         'ui.create': 'Crear',

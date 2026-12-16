@@ -1,18 +1,72 @@
-# Web Terminal (browser door games and dial-out)
+# 43 — Web Terminal (ANetTerm modes and browser terminal)
 
 ANetBBS has one browser terminal, ANetTerm, used in two places:
 
 - **Door games** (`/games/<game>/play`): the door runs on the BBS and
   its screen is shown in the browser.
-- **Web Terminal** (`/terminal/`, Tools menu): calls any telnet BBS
-  (this one by default) from the browser.
+- **Web Terminal** (`/terminal/`, Tools menu): connects to this BBS or,
+  when the SysOp permits it, external BBSes from the browser.
 
 It is built on [xterm.js](https://xtermjs.org/) and modelled on SyncTERM
 and fTelnet. No add-on or install is needed. The separate optional
 [Enhanced Client](37-enhanced-client.md) is a different, menu-driven
 client and is not affected.
 
-## What it does
+## 1. SysOp mode and application boundary
+
+In **Admin → Settings**, choose **ANetTerm mode**:
+
+| Mode | Browser dial-out |
+|------|------------------|
+| Disabled (`off`) | Hides the tool, returns 404 for its page and rejects its Socket.IO namespace. |
+| This BBS only (`local`) | Shows Connect with a server-selected Telnet destination. Browser host, port, SSL and Raw TCP fields are not offered or accepted. |
+| This BBS and external servers (`external`) | Preserves the existing destination form, Telnet/Raw TCP and SSL choices, with the existing address and port rules. |
+
+The selector uses the same `.env` writer as the other settings. The panel
+shows both **saved** and **effective** modes. A save is pending until **all
+web processes/workers have restarted**. Saving does not change policy in a
+single worker while older workers keep another policy. The complete restart
+closes existing ANetTerm connections, including external connections when
+changing from external to local. Restart the service/container running the
+web application; restarting only a separate Telnet or SMTP daemon does not
+apply this setting. Door-game terminals use a separate path and are unaffected.
+
+`WEB_TERMINAL_MODE=` is deliberately blank in `.env.example`: upgrades that
+add missing example keys keep the previous effective behavior. An existing
+`WEB_TERMINAL_ENABLED=false` stays disabled; other existing installations keep
+external dial-out. An explicit valid mode takes precedence over that legacy
+flag. An invalid explicit mode disables dial-out.
+
+The local destination is configured on the server:
+
+```ini
+WEB_TERMINAL_MODE=local
+WEB_TERMINAL_LOCAL_HOST=127.0.0.1
+WEB_TERMINAL_LOCAL_PORT=
+```
+
+A blank local port follows `TELNET_PORT` (normally 2233), preserving custom
+installation ports. It speaks Telnet without SSL. Address safety and blocked
+port rules still apply; the configured local port is the loopback exception.
+Loopback means the web process's network namespace. A separate terminal
+container must share that namespace or be reachable through the configured,
+permitted destination. This setting does not publish a Telnet port.
+
+If a separate terminal container uses `network_mode: container:web`, recreate
+that dependent container after the web service/container restarts or is replaced.
+An existing peer can retain the previous network namespace even when Docker
+reuses the web container ID. Before reopening access, verify that both processes
+share the same network namespace and that the configured local Telnet endpoint
+is reachable from the web process. Include this dependency in planned updates
+and recovery after an unexpected Docker restart.
+
+Process environment values take precedence over `.env`, as with other settings.
+If Docker or another supervisor supplies `WEB_TERMINAL_MODE`, keep that override
+aligned with the selected value or remove it to let the panel manage the mode.
+The effective-mode display identifies a value that has not taken effect after
+a restart.
+
+## 2. What it does
 
 - **Authentic screen.** A fixed 80×25 screen in the CGA palette and the
   IBM VGA font (int10h's aspect-corrected Ac437 version, so the screen
@@ -49,7 +103,7 @@ client and is not affected.
   **Ctrl+Shift+C / Ctrl+Shift+V** copy and paste. Plain Ctrl+C goes to
   the BBS.
 
-## How BBSes recognise it
+## 3. How BBSes recognise it
 
 Synchronet, and other software that uses Synchronet's `cterm_lib.js`,
 only sends sixel, PPM or JPEG XL graphics to a terminal that identifies
@@ -76,7 +130,7 @@ change applies from the next connection.
 ANetBBS's own sixel features (RSS images, profiles) recognise both
 forms.
 
-## Dial-out (Web Terminal)
+## 4. Dial-out (Web Terminal)
 
 The Web Terminal speaks **telnet** by default. It agrees to binary mode
 and suppress-go-ahead, lets the BBS echo, reports its terminal type as
@@ -92,7 +146,7 @@ own telnet, SSH and rlogin ports on loopback, and it refuses mail,
 database and similar ports. `WEB_TERMINAL_BLOCKED_PORTS` changes that
 port list.
 
-## Content Security Policy
+## 5. Content Security Policy
 
 These two pages get a slightly wider policy than the rest of the site:
 `'wasm-unsafe-eval'` (WebAssembly compilation only, not JavaScript
@@ -101,7 +155,7 @@ the JPEG XL decoder can load. xterm.js, its add-ons and the Socket.IO
 client come from jsDelivr pinned to exact versions, with SRI hashes, in
 `anetbbs/templates/_anetterm_assets.html`.
 
-## Files
+## 6. Files
 
 | File | Purpose |
 |------|---------|

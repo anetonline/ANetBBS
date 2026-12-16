@@ -23,12 +23,33 @@
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           {% for s in editable %}
           <div class="mb-2">
-            <label class="form-label small mb-1">
+            <label class="form-label small mb-1" for="{{ s.key }}">
               {{ s.label }}
-              {% if s.requires_restart %}<span class="badge bg-warning text-dark ms-1">restart</span>{% endif %}
+              {% if s.requires_restart %}<span class="badge bg-warning text-dark ms-1">{% if s.key == 'WEB_TERMINAL_MODE' %}{{ t('terminal.mode.restart_web', 'restart web') }}{% else %}restart{% endif %}</span>{% endif %}
             </label>
-            <input type="{{ s.kind }}" name="{{ s.key }}" class="form-control form-control-sm"
+            {% if s.kind == 'select' %}
+            <select id="{{ s.key }}" name="{{ s.key }}" class="form-select form-select-sm">
+              {% for value, label in s.options %}
+              <option value="{{ value }}"{% if value == s.value %} selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+            {% else %}
+            <input id="{{ s.key }}" type="{{ s.kind }}" name="{{ s.key }}" class="form-control form-control-sm"
                    value="{{ s.value }}" placeholder="(empty)">
+            {% endif %}
+            {% if s.key == 'WEB_TERMINAL_MODE' %}
+            <div class="small mt-1" id="anetterm-policy">
+              {{ t('terminal.mode.effective', 'Effective mode:') }}
+              <strong id="anetterm-effective-mode" data-mode="{{ terminal_policy.effective_mode }}">{{ terminal_policy.effective_label }}</strong>.
+              {{ t('terminal.mode.saved', 'Saved mode:') }}
+              <strong id="anetterm-saved-mode" data-mode="{{ terminal_policy.saved_mode }}">{{ terminal_policy.saved_label }}</strong>.
+              {% if terminal_policy.pending_restart %}
+              <div class="text-warning" role="status">{{ t('terminal.mode.pending', 'Web restart required to apply the saved mode.') }}</div>
+              {% endif %}
+              <p class="text-muted mb-0">{{ t('terminal.mode.restart_hint', 'Restart all web processes or workers after saving. Existing ANetTerm connections close when the new mode takes effect. Door games are unaffected.') }}</p>
+              <p class="text-muted mb-0">{{ t('terminal.mode.local_target', 'Local Telnet destination, configured on the server: {host}:{port}', host=terminal_policy.local_host, port=terminal_policy.local_port) }}</p>
+            </div>
+            {% endif %}
           </div>
           {% endfor %}
           <button type="submit" class="btn btn-primary mt-2">
