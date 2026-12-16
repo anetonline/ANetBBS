@@ -993,9 +993,10 @@ class BridgeApp:
 
         self.websockets:   Dict[int, web.WebSocketResponse] = {}
         self.rate_limiter: Dict[int, float]                 = {}
-        # Earliest monotonic time each sender (casefolded nick) may send
-        # their next chat packet to the hub -- see _send_chat_packet.
-        self._next_chat_slot: Dict[str, float] = {}
+        # Per sender (casefolded nick): a FIFO lock and the monotonic time
+        # their last chat packet went to the hub -- see _send_chat_packet.
+        self._chat_send_locks: Dict[str, asyncio.Lock] = {}
+        self._last_chat_sent: Dict[str, float] = {}
         # Real caller IP per WebSocket connection, keyed by ws_id --
         # populated in handle_websocket() at accept time (for the web
         # client, from the incoming HTTP request, honoring nginx's
@@ -2733,24 +2734,38 @@ class BridgeApp:
         a line the bridge splits itself, a client's next line arriving
         right behind them, and the same user on two transports at once.
 
-        The slot is reserved before awaiting (no await between reading
-        and writing _next_chat_slot), so concurrent sends for one sender
-        queue up in order without needing a lock. A sender with no
-        recent chat packet is sent immediately."""
+        One asyncio.Lock per sender (FIFO) keeps that sender's packets in
+        order, and the gap is measured from when the previous packet was
+        actually sent. Reserving send times up front was not enough:
+        asyncio.sleep() can wake late on a busy host (never early), and a
+        late packet then left the next one less than the spacing behind
+        it. A sender with no recent chat packet is sent immediately."""
         # Also created here, not only in __init__: several existing test
         # suites build BridgeApp via object.__new__() and skip __init__.
-        slots = getattr(self, "_next_chat_slot", None)
-        if slots is None:
-            slots = self._next_chat_slot = {}
+        locks = getattr(self, "_chat_send_locks", None)
+        if locks is None:
+            locks = self._chat_send_locks = {}
+        sent = getattr(self, "_last_chat_sent", None)
+        if sent is None:
+            sent = self._last_chat_sent = {}
         now = time.monotonic()
-        for k in [k for k, t in slots.items() if t <= now]:
-            del slots[k]
+        # Forget idle senders. A sender with a packet in flight sent one
+        # moments ago, so the long horizon never drops a lock in use.
+        for k in [k for k, t in sent.items() if now - t > 60 and not locks[k].locked()]:
+            del sent[k]
+            del locks[k]
         key = _casefold(nick)
-        send_at = max(now, slots.get(key, now))
-        slots[key] = send_at + MRC_CHAT_PACKET_SPACING
-        if send_at > now:
-            await asyncio.sleep(send_at - now)
-        await self.mrc.send_packet(pkt)
+        lock = locks.get(key)
+        if lock is None:
+            lock = locks[key] = asyncio.Lock()
+        async with lock:
+            prev = sent.get(key)
+            if prev is not None:
+                wait = MRC_CHAT_PACKET_SPACING - (time.monotonic() - prev)
+                if wait > 0:
+                    await asyncio.sleep(wait)
+            sent[key] = time.monotonic()
+            await self.mrc.send_packet(pkt)
 
     async def _handle_send_message(self, ws_id: int, data: dict):
         ws   = self.websockets.get(ws_id)

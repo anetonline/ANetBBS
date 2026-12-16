@@ -23,6 +23,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+import unittest.mock
 from unittest.mock import AsyncMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -275,6 +276,32 @@ class WebSocketChatPacingTests(unittest.TestCase):
         self.assertEqual([m["message"] for m in sent],
                          ["BROADCAST part one", "BROADCAST part two"])
         self._assert_spaced()
+
+
+    def test_spacing_holds_when_a_timer_wakes_late(self):
+        """asyncio.sleep() can wake late on a busy host, never early. Each
+        send time used to be reserved from the previous packet's planned
+        time, so a late packet left the next one less than the spacing
+        behind it (seen on a FreeBSD test VM: 0.722 s for a 0.75 s
+        spacing). Make the first wait overshoot on purpose."""
+        import mrc.bridge.main as bridge_main
+        real_sleep = asyncio.sleep
+        calls = []
+
+        async def late_once(delay, *a, **kw):
+            calls.append(delay)
+            if len(calls) == 1:
+                delay += 0.3
+            return await real_sleep(delay, *a, **kw)
+
+        long_text = ' '.join(f"word{i}" for i in range(1, 60))
+        with unittest.mock.patch.object(bridge_main.asyncio, 'sleep', late_once):
+            _run(self.app._handle_send_message(self.ws_id, {"message": long_text}))
+        self.assertTrue(calls, 'the pacing never waited')
+        self._assert_spaced(min_packets=3)
+        words = [int(w[4:]) for m in _sent_messages(self.app.mrc)
+                 for w in re.findall(r'word\d+', m['message'])]
+        self.assertEqual(words, list(range(1, 60)), 'pieces must stay in order')
 
 
 if __name__ == '__main__':
