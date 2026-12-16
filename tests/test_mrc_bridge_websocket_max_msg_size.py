@@ -108,14 +108,21 @@ class WebSocketMaxMsgSizeTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(ws.receive_json(), timeout=2.0)  # bridge_status
 
             oversized = json.dumps({"type": "ping", "pad": "x" * (MRC_WS_MAX_MSG_BYTES + 1000)})
-            await ws.send_str(oversized)
-
-            msg = await asyncio.wait_for(ws.receive(), timeout=2.0)
-            self.assertIn(msg.type, (aiohttp.WSMsgType.CLOSE,
-                                     aiohttp.WSMsgType.CLOSED,
-                                     aiohttp.WSMsgType.ERROR),
-                          f'expected the connection to be closed after an '
-                          f'oversized frame, got {msg.type!r}')
+            try:
+                await ws.send_str(oversized)
+            except ConnectionError:
+                # The server closed while this client was still writing:
+                # with FreeBSD's smaller default socket buffers the frame
+                # header (which already exceeds the limit) arrives and the
+                # server hangs up before the rest is sent. Same outcome.
+                pass
+            else:
+                msg = await asyncio.wait_for(ws.receive(), timeout=2.0)
+                self.assertIn(msg.type, (aiohttp.WSMsgType.CLOSE,
+                                         aiohttp.WSMsgType.CLOSED,
+                                         aiohttp.WSMsgType.ERROR),
+                              f'expected the connection to be closed after an '
+                              f'oversized frame, got {msg.type!r}')
 
             # Give the server's own `finally` cleanup a moment to run.
             await asyncio.sleep(0.1)
