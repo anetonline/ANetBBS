@@ -52,6 +52,14 @@ Loopback means the web process's network namespace. A separate terminal
 container must share that namespace or be reachable through the configured,
 permitted destination. This setting does not publish a Telnet port.
 
+If a separate terminal container uses `network_mode: container:web`, recreate
+that dependent container after the web service/container restarts or is replaced.
+An existing peer can retain the previous network namespace even when Docker
+reuses the web container ID. Before reopening access, verify that both processes
+share the same network namespace and that the configured local Telnet endpoint
+is reachable from the web process. Include this dependency in planned updates
+and recovery after an unexpected Docker restart.
+
 Process environment values take precedence over `.env`, as with other settings.
 If Docker or another supervisor supplies `WEB_TERMINAL_MODE`, keep that override
 aligned with the selected value or remove it to let the panel manage the mode.
