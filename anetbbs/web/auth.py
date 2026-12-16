@@ -540,11 +540,15 @@ class RegisterForm(AuthForm):
             raise ValidationError(_t('validation.different_question', 'Please choose a different question.'))
 
 
-@auth_bp.route('/login', methods=['GET', 'POST'])
 @rate_limit('login',
            limit=lambda: AutoBanConfig.get().attempt_limit,
            window=lambda: AutoBanConfig.get().window_seconds,
            on_exceed=_login_rate_exceeded)
+def _check_login_rate_limit():
+    """Charge the login quota only for a validated credential submission."""
+
+
+@auth_bp.route('/login', methods=['GET', 'POST'])
 def login():
     """Login page"""
     if current_user.is_authenticated:
@@ -562,6 +566,7 @@ def login():
 
     form = LoginForm()
     if form.validate_on_submit():
+        _check_login_rate_limit()
         user = User.query.filter(
             db.func.lower(User.username) == form.username.data.lower()
         ).first()
