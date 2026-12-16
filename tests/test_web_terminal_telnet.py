@@ -157,6 +157,31 @@ class TermSessionTests(unittest.TestCase):
         self.assertIn(('term_echo', {'server_echo': True}), emitted)
         self.assertEqual(emitted[-1][0], 'term_disconnected')
 
+    def test_eventlet_eoferror_is_a_session_disconnect_not_a_server_exit(self):
+        from anetbbs.web import web_terminal
+        s = self._session()
+
+        class ClosedSocket(_FakeSock):
+            def settimeout(self, timeout):
+                pass
+
+            def recv(self, size):
+                # Eventlet greenio can raise this when another greenlet closes
+                # a socket while this reader is waiting, rather than OSError.
+                raise EOFError('peer closed')
+
+        s.sock = ClosedSocket()
+        web_terminal._sessions[s.sid] = s
+        self.addCleanup(web_terminal._sessions.pop, s.sid, None)
+        emitted = []
+        with patch.object(web_terminal._TermSession, '_emit',
+                          lambda self, event, payload: emitted.append((event, payload))):
+            s.run()  # Must return normally so Eventlet's server hub keeps running.
+
+        self.assertFalse(s.connected)
+        self.assertNotIn(s.sid, web_terminal._sessions)
+        self.assertEqual(emitted, [('term_disconnected', {})])
+
 
 if __name__ == '__main__':
     unittest.main()

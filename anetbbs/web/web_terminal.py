@@ -219,7 +219,7 @@ class _TermSession:
                     chunk = sock.recv(4096)
                 except socket.timeout:
                     chunk = None  # idle — fall through to keepalive
-                except OSError:
+                except (OSError, EOFError):
                     break
                 if chunk is not None:
                     if not chunk:
