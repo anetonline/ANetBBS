@@ -148,6 +148,8 @@ class TermSessionTests(unittest.TestCase):
             def recv(self, n):
                 return chunks.pop(0)
         s.sock = Sock()
+        web_terminal._sessions[s.sid] = s
+        self.addCleanup(web_terminal._sessions.pop, s.sid, None)
         emitted = []
         with patch.object(web_terminal._TermSession, '_emit',
                           lambda self, ev, payload: emitted.append((ev, payload))):

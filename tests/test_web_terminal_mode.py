@@ -160,6 +160,42 @@ def test_local_destination_still_rejects_private_infrastructure(monkeypatch):
     socket.assert_not_called()
 
 
+def test_explicit_close_notifies_once_and_late_reader_cannot_notify_again(terminal_app, monkeypatch):
+    app, _, terminal = terminal_app
+    handlers = handlers_for(terminal, monkeypatch)
+    session = terminal._TermSession('close-sid', '127.0.0.1', 2233, telnet=False)
+    socket = Mock()
+    session.sock, session.connected = socket, True
+    notification = Mock()
+    monkeypatch.setattr(session, '_emit', notification)
+    terminal._sessions[session.sid] = session
+    with app.test_request_context('/'):
+        request.sid = session.sid
+        handlers['term_close']()
+        handlers['term_close']()  # Repeating Close has no additional effect.
+    session.run()  # Reader wakes after its explicit-close handler has completed.
+    terminal.emit.assert_called_once_with('term_disconnected', {})
+    notification.assert_not_called()
+    socket.close.assert_called_once()
+    assert session.sid not in terminal._sessions
+
+
+def test_namespace_disconnect_does_not_send_late_session_notifications(terminal_app, monkeypatch):
+    app, _, terminal = terminal_app
+    handlers = handlers_for(terminal, monkeypatch)
+    session = terminal._TermSession('gone-sid', '127.0.0.1', 2233, telnet=False)
+    notification = Mock()
+    monkeypatch.setattr(session, '_emit', notification)
+    terminal._sessions[session.sid] = session
+    with app.test_request_context('/'):
+        request.sid = session.sid
+        handlers['disconnect']()
+    session.run()
+    terminal.emit.assert_not_called()
+    notification.assert_not_called()
+    assert session.sid not in terminal._sessions
+
+
 @pytest.fixture
 def admin_app(monkeypatch, tmp_path):
     from anetbbs.config import TestingConfig

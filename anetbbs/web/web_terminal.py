@@ -248,7 +248,6 @@ class _TermSession:
                     last_keepalive = now
         finally:
             self.connected = False
-            self._emit('term_disconnected', {})
             with _lock:
                 # Real gap found in a security/performance audit: a
                 # blind pop(self.sid) here can clobber a NEWER session
@@ -263,6 +262,10 @@ class _TermSession:
                 # session.
                 if _sessions.get(self.sid) is self:
                     _sessions.pop(self.sid, None)
+                    # A replaced reader must not disconnect the newer UI
+                    # session. Explicit close/disconnect already relinquished
+                    # ownership. Queue this event before a new owner can enter.
+                    self._emit('term_disconnected', {})
 
     def _emit(self, event, payload):
         from ..web_app import socketio
