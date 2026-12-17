@@ -438,7 +438,10 @@ Linux binaries **do ship inside ANetBBS's own release tarball**
 first boot, active by default, the same way `anetsims` already is —
 `_anetdraw_binary_name()` in `web_app.py` picks the right binary for
 whatever the install is actually running on (x86-64 live server, or an
-aarch64 Raspberry Pi) with no sysop action needed. Just open `/games/`
+aarch64 Raspberry Pi) with no sysop action needed. FreeBSD amd64 gets
+its own native build, `anetdraw-freebsd-x64`; there is no FreeBSD
+arm64 build yet. ANetSIMS ships only as a Linux program, so it is not
+added on FreeBSD (or Windows). Just open `/games/`
 → **ANetDRAW** to draw — text/font/line/box/fill/shading tools, mouse
 support, TheDraw fonts, block ops, image import, ZMODEM, a gallery and
 a live shared wall.

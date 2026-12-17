@@ -65,11 +65,12 @@ class AnetdrawBinaryNameTests(unittest.TestCase):
             self.assertFalse(_bundled_door_runs_here(sims))
             self.assertTrue(_bundled_door_runs_here(draw))
             self.assertTrue(_bundled_door_runs_here(js))
-        with patch.object(os, 'name', 'posix'):
+        with patch.object(os, 'name', 'posix'), patch.object(sys, 'platform', 'linux'):
             self.assertTrue(_bundled_door_runs_here(sims))
 
     def test_vendored_builds_are_all_v030(self):
-        for name in ('anetdraw-x64', 'anetdraw-arm64', 'anetdraw-win64.exe'):
+        for name in ('anetdraw-x64', 'anetdraw-arm64', 'anetdraw-win64.exe',
+                     'anetdraw-freebsd-x64'):
             path = REPO_ROOT / 'vendor' / 'games' / 'anetdraw' / name
             if not path.is_file():
                 self.skipTest('vendor/ not present (Docker CI image)')
@@ -77,22 +78,81 @@ class AnetdrawBinaryNameTests(unittest.TestCase):
 
     def test_aarch64_picks_arm64_binary(self):
         from anetbbs.web_app import _anetdraw_binary_name
-        with patch.object(os, 'name', 'posix'), patch('platform.machine', return_value='aarch64'):
+        with patch.object(os, 'name', 'posix'), patch.object(sys, 'platform', 'linux'), \
+                patch('platform.machine', return_value='aarch64'):
             self.assertEqual(_anetdraw_binary_name(), 'anetdraw-arm64')
 
     def test_arm64_alias_also_picks_arm64_binary(self):
         from anetbbs.web_app import _anetdraw_binary_name
-        with patch.object(os, 'name', 'posix'), patch('platform.machine', return_value='arm64'):
+        with patch.object(os, 'name', 'posix'), patch.object(sys, 'platform', 'linux'), \
+                patch('platform.machine', return_value='arm64'):
             self.assertEqual(_anetdraw_binary_name(), 'anetdraw-arm64')
 
     def test_x86_64_picks_x64_binary(self):
         from anetbbs.web_app import _anetdraw_binary_name
-        with patch.object(os, 'name', 'posix'), patch('platform.machine', return_value='x86_64'):
+        with patch.object(os, 'name', 'posix'), patch.object(sys, 'platform', 'linux'), \
+                patch('platform.machine', return_value='x86_64'):
             self.assertEqual(_anetdraw_binary_name(), 'anetdraw-x64')
+
+    def test_freebsd_amd64_picks_the_native_freebsd_build(self):
+        from anetbbs.web_app import _anetdraw_binary_name
+        with patch.object(os, 'name', 'posix'), patch.object(sys, 'platform', 'freebsd15'), \
+                patch('platform.machine', return_value='amd64'):
+            self.assertEqual(_anetdraw_binary_name(), 'anetdraw-freebsd-x64')
+
+    def test_freebsd_without_a_build_names_no_shipped_file(self):
+        # FreeBSD arm64 has no build yet: the name must not fall back to
+        # the Linux arm64 program, so the must_exist check skips the door.
+        from anetbbs.web_app import _anetdraw_binary_name
+        with patch.object(os, 'name', 'posix'), patch.object(sys, 'platform', 'freebsd15'), \
+                patch('platform.machine', return_value='arm64'):
+            name = _anetdraw_binary_name()
+        self.assertNotIn(name, ('anetdraw-arm64', 'anetdraw-x64'))
+        self.assertFalse((REPO_ROOT / 'vendor' / 'games' / 'anetdraw' / name).exists())
+
+    def test_freebsd_skips_bundled_doors_built_for_linux(self):
+        from anetbbs.web_app import _bundled_door_runs_here
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+
+        def prog(name, data):
+            path = os.path.join(tmp.name, name)
+            with open(path, 'wb') as f:
+                f.write(data)
+            return {'game_type': 'door_native', 'executable_path': path}
+
+        elf = b'\x7fELF\x02\x01\x01'
+        linux_sysv = prog('anetsims', elf + b'\x00' + b'\x00' * 12)     # ELFOSABI_NONE
+        linux_gnu = prog('anetdraw-x64', elf + b'\x03' + b'\x00' * 12)  # ELFOSABI_GNU
+        freebsd = prog('anetdraw-freebsd-x64', elf + b'\x09' + b'\x00' * 12)
+        script = prog('anetbbs-cfg', b'#!/usr/bin/env python3\n')
+        missing = {'game_type': 'door_native', 'executable_path': os.path.join(tmp.name, 'nope')}
+        js = {'game_type': 'door_synchronet', 'synchronet_script_path': 'lord.js'}
+        with patch.object(os, 'name', 'posix'), patch.object(sys, 'platform', 'freebsd15'):
+            self.assertFalse(_bundled_door_runs_here(linux_sysv))
+            self.assertFalse(_bundled_door_runs_here(linux_gnu))
+            self.assertTrue(_bundled_door_runs_here(freebsd))
+            self.assertTrue(_bundled_door_runs_here(script))
+            self.assertTrue(_bundled_door_runs_here(missing))
+            self.assertTrue(_bundled_door_runs_here(js))
+        with patch.object(os, 'name', 'posix'), patch.object(sys, 'platform', 'linux'):
+            self.assertTrue(_bundled_door_runs_here(linux_sysv))
+            self.assertTrue(_bundled_door_runs_here(linux_gnu))
+
+    def test_vendored_freebsd_build_is_a_freebsd_x86_64_program(self):
+        path = REPO_ROOT / 'vendor' / 'games' / 'anetdraw' / 'anetdraw-freebsd-x64'
+        if not path.is_file():
+            self.skipTest('vendor/ not present (Docker CI image)')
+        with open(path, 'rb') as f:
+            header = f.read(20)
+        self.assertEqual(header[:4], b'\x7fELF')
+        self.assertEqual(header[7], 9)      # EI_OSABI: ELFOSABI_FREEBSD
+        self.assertEqual(header[18], 0x3e)  # e_machine: EM_X86_64
 
     def test_unrecognized_machine_falls_back_to_x64(self):
         from anetbbs.web_app import _anetdraw_binary_name
-        with patch.object(os, 'name', 'posix'), patch('platform.machine', return_value='riscv64'):
+        with patch.object(os, 'name', 'posix'), patch.object(sys, 'platform', 'linux'), \
+                patch('platform.machine', return_value='riscv64'):
             self.assertEqual(_anetdraw_binary_name(), 'anetdraw-x64')
 
 

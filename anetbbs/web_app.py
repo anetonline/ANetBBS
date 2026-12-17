@@ -1837,20 +1837,50 @@ def _anetdraw_binary_name():
     if os.name == 'nt':
         return 'anetdraw-win64.exe'
     machine = platform.machine().lower()
+    if sys.platform.startswith('freebsd'):
+        # A native FreeBSD build, not the Linux one: that only runs with
+        # the Linux compatibility layer loaded. Only amd64 is built; on
+        # any other machine the name matches no file, so the door is
+        # simply not seeded.
+        if machine in ('amd64', 'x86_64'):
+            return 'anetdraw-freebsd-x64'
+        return 'anetdraw-freebsd-' + machine
     if machine in ('aarch64', 'arm64'):
         return 'anetdraw-arm64'
     return 'anetdraw-x64'
+
+
+_ELFOSABI_FREEBSD = 9
+
+
+def _is_non_freebsd_elf(path):
+    """True if path is an ELF program built for another OS (Linux)."""
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(8)
+    except OSError:
+        return False
+    return (len(head) == 8 and head[:4] == b'\x7fELF'
+            and head[7] != _ELFOSABI_FREEBSD)
 
 
 def _bundled_door_runs_here(d):
     """False for a bundled native door whose program can't run on this OS.
 
     vendor/games/ holds Linux builds (ANetSIMS has no Windows build, and is
-    not shipped for Windows); on Windows a native door must be a .exe.
+    not shipped for Windows); on Windows a native door must be a .exe. On
+    FreeBSD a Linux program needs the Linux compatibility layer (and, for
+    a dynamically linked one like ANetSIMS, a Linux userland), so a door
+    whose program is a Linux ELF is skipped there.
     """
-    if os.name != 'nt' or d.get('game_type') != 'door_native':
+    if d.get('game_type') != 'door_native':
         return True
-    return (d.get('executable_path') or '').lower().endswith('.exe')
+    path = d.get('executable_path') or ''
+    if os.name == 'nt':
+        return path.lower().endswith('.exe')
+    if sys.platform.startswith('freebsd'):
+        return not _is_non_freebsd_elf(path)
+    return True
 
 
 def _console_script_path(name):
