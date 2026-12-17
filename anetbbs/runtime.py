@@ -26,4 +26,9 @@ def restart_command(unit='anetbbs', runtime=None):
     unit = unit[:-len('.service')] if unit.endswith('.service') else unit
     if runtime == 'rcd':
         return f"service {unit.replace('-', '_')} restart (as root)"
+    if runtime == 'windows':
+        return 'Restart BBS in the ANetBBS Control Center'
+    if runtime.startswith('docker'):
+        return 'docker compose restart (or restart the container)'
+
     return f'sudo systemctl restart {unit}.service'

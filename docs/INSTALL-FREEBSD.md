@@ -176,7 +176,6 @@ certificate.
 - Ports below 1024 through `mac_portacl` instead of Linux capabilities.
 - Its own install and update scripts (`install-freebsd.sh`,
   `update-freebsd.sh`) in the same release archive.
-- The listeners use IPv4.
 - ANetSIMS is not available.
 
 ---

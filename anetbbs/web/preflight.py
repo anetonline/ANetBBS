@@ -152,6 +152,8 @@ def _check_data_owned_by_service_user(cfg):
             except (KeyError, ImportError):
                 me = 'anetbbs'
             fix = f'chown -R {me}:{me} {data} (as root)'
+        elif _RUNTIME == 'windows':
+            fix = 'Run ANetBBS Setup again: it repairs the folder permissions.'
         else:
             fix = f'sudo chown -R $(systemctl show anetbbs-web -p User --value):$(systemctl show anetbbs-web -p User --value) {data}'
         return _check('data/ writable by service user', 'fail',
@@ -350,7 +352,12 @@ def _check_port_consistency(cfg):
                       'Move MRC_BRIDGE_PORT in .env (e.g., 8081) or move WEB_PORT.')
     # FreeBSD's rc.d script has no port of its own: deploy/serve.py
     # binds whatever .env says.
-    bound = 'the rc.d service reads it from .env' if _RUNTIME == 'rcd' else f'unit binds {actual or "?"}'
+    if _RUNTIME == 'rcd':
+        bound = 'the rc.d service reads it from .env'
+    elif _RUNTIME == 'windows':
+        bound = 'the ANetBBS service reads it from .env'
+    else:
+        bound = f'unit binds {actual or "?"}'
     return _check('WEB_PORT consistency', 'ok',
                   f'.env says {expected}, {bound}'
                   + (f', mrc on {mrc_bind}' if mrc_bind else ''))
@@ -371,7 +378,14 @@ def _check_listener(name, port, cfg, *, required=False):
         st = 'fail' if required else 'warn'
         return _check(f'{name} listener (:{p})', st,
                       f'no listener on 127.0.0.1:{p} ({exc.__class__.__name__})',
-                      'systemctl status anetbbs* and check logs for bind failures.')
+                      _LISTENER_FIX.get(_RUNTIME, _LISTENER_FIX['systemd']))
+
+
+_LISTENER_FIX = {
+    'systemd': 'systemctl status anetbbs* and check logs for bind failures.',
+    'rcd': 'service -e | grep anetbbs, then check /var/log/anetbbs/ for bind failures.',
+    'windows': 'Check the Services tab of the Control Center and its logs for bind failures.',
+}
 
 
 def _sysctl(name):
@@ -567,13 +581,36 @@ def _check_upgrade_records_rcd():
     return _check(name, 'ok', f'{RCD_INSTALL_CONF}, {RCD_RELEASE_STATE}')
 
 
+def _check_windows_supervisor():
+    """Windows has no sudo: the ANetBBS service's supervisor does the
+    privileged jobs (service buttons, restore). It has to answer."""
+    from ..winsvc.client import call, SupervisorUnavailable
+    name = 'ANetBBS service answers the web admin'
+    try:
+        resp = call('ping', timeout=3)
+    except SupervisorUnavailable as exc:
+        return _check(name, 'warn', str(exc),
+                      'Start the ANetBBS service from the Control Center.')
+    except Exception as exc:  # noqa: BLE001 -- any failure is a warning here
+        return _check(name, 'warn', f'{exc.__class__.__name__}: {exc}',
+                      'Restart BBS in the Control Center.')
+    if resp.get('ok'):
+        return _check(name, 'ok', f"supervisor pid {resp.get('pid')}")
+    return _check(name, 'warn', str(resp.get('error') or resp), 'Restart BBS in the Control Center.')
+
+
 def _run_all(cfg):
     checks: List[dict] = []
     checks.append(_check_version(cfg))
     checks.append(_check_disk(cfg))
     checks.append(_check_db(cfg))
     checks.append(_check_data_owned_by_service_user(cfg))
-    checks.append(_check_sudo_escalation(cfg))
+    windows = _RUNTIME == 'windows'
+    if windows:
+        # sudo, sudoers.d and /etc/anetbbs.install don't exist on Windows.
+        checks.append(_check_windows_supervisor())
+    else:
+        checks.append(_check_sudo_escalation(cfg))
     checks.append(_check_port_consistency(cfg))
     checks.append(_check_listener('web', cfg.get('WEB_PORT', 5000), cfg, required=True))
     checks.append(_check_listener('telnet', cfg.get('TELNET_PORT', 23), cfg))
@@ -581,14 +618,15 @@ def _run_all(cfg):
     checks.append(_check_listener('rlogin', cfg.get('RLOGIN_PORT', 513), cfg))
     checks.append(_check_listener('ftp', cfg.get('FTP_PORT', 2121), cfg))
     checks.append(_check_listener('finger', cfg.get('FINGER_LISTEN_PORT', 79), cfg))
-    checks.append(_check_sudoers())
+    if not windows:
+        checks.append(_check_sudoers())
     checks.append(_check_federation_reachable(cfg))
     checks.append(_check_secret_key(cfg))
     if _RUNTIME == 'rcd':
         checks.append(_check_low_ports_rcd(cfg))
     if _RUNTIME == 'rcd':
         checks.append(_check_upgrade_records_rcd())
-    else:
+    elif not windows:
         checks.append(_check_anetbbs_install_sentinel())
     return checks
 

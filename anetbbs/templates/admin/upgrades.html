@@ -105,7 +105,11 @@
             <div class="text-muted">No data — click "Re-check".</div>
           {% endif %}
         </div>
-        {% if newer %}
+        {% if newer and manual_update %}
+        <div class="card-footer bg-white">
+          <div class="upg-meta">{{ manual_update }}</div>
+        </div>
+        {% elif newer %}
         <div class="card-footer bg-white">
           <button id="upg-install-btn" class="btn btn-success"
                   data-version="{{ upstream.version }}">
@@ -113,8 +117,8 @@
             Download &amp; install {{ upstream.version }}
           </button>
           <div class="upg-meta mt-2">
-            Runs <code>{{ updater|default('update.sh') }}</code>. Web service restarts mid-flight —
-            the log panel below stays accessible after gunicorn comes back.
+            Runs <code>{{ updater|default('update.sh') }}</code>. The web service restarts mid-flight —
+            the log panel below stays accessible once it is back.
           </div>
         </div>
         {% endif %}

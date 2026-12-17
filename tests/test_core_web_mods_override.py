@@ -148,7 +148,7 @@ class HomePageWebLandingWiringTests(unittest.TestCase):
         # tests repoint class-level config (e.g. SQLALCHEMY_DATABASE_URI).
         self._orig_data_dir = cfg_mod.TestingConfig.DATA_DIR
         cfg_mod.TestingConfig.DATA_DIR = self._tmp.name
-        self.addCleanup(setattr, cfg_mod.Config, 'DATA_DIR', self._orig_data_dir)
+        self.addCleanup(setattr, cfg_mod.TestingConfig, 'DATA_DIR', self._orig_data_dir)
 
     def _write_override(self, code):
         (self.mods_core / 'web_landing.py').write_text(code)

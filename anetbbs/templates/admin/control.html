@@ -217,6 +217,10 @@
     installed.
     {% if runtime == 'windows' %}
     Run ANetBBS Setup again to repair the install.
+    {% elif runtime == 'rcd' %}
+    Run <code>sh update-freebsd.sh</code> as root from the release folder, or
+    install it by hand: <code>venv/bin/pip install psutil&gt;=5.9.0</code>, then
+    <code>service anetbbs_web restart</code> as root.
     {% else %}
     Run <code>sudo bash update.sh</code>
     on this host (the v1.0a2.26+ tarball adds it to requirements.txt) or
@@ -324,7 +328,16 @@
 {% endfor %}
 </div>
 
-{% if runtime != 'windows' %}
+{% if runtime == 'rcd' %}
+<div class="alert alert-info small">
+    <i class="bi bi-info-circle"></i>
+    <strong>Note:</strong> Start / Stop / Restart calls
+    <code>sudo -n service</code> and requires the NOPASSWD entries in
+    <code>/usr/local/etc/sudoers.d/anetbbs</code>. The FreeBSD installer and
+    update script refresh that file — if a button reports "permission
+    denied," re-run <code>sh update-freebsd.sh</code> as root.
+</div>
+{% elif runtime != 'windows' %}
 <div class="alert alert-info small">
     <i class="bi bi-info-circle"></i>
     <strong>Note:</strong> Start / Stop / Restart calls

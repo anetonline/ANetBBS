@@ -10,8 +10,8 @@
 <p class="text-muted">
   Editable settings persist to <code>{{ config_info.ENV_FILE }}</code>. Changes
   marked <span class="badge bg-warning text-dark">restart</span> require
-  <code>sudo systemctl restart anetbbs.service</code>
-  to take effect.
+  <code>{{ restart_cmd('anetbbs') }}</code>
+  (and the other affected services) to take effect.
 </p>
 
 <div class="row g-3">

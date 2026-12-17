@@ -322,6 +322,11 @@ Almost everything works the same; these parts work differently:
 - **The configuration tool** (`anetbbs-cfg`) runs on the server
   itself: open a command prompt there and run it, or use the web
   admin. It isn't offered from the BBS's sysop menu over SSH.
+  `anetbbs-admin` (one command per job, for scripts and Task
+  Scheduler: backups, accounts, broadcasts, preflight and more) runs
+  there too. Every admin task and its command-line way is listed in
+  [INSTALL-FREEBSD.md](INSTALL-FREEBSD.md#do-it-from-the-command-line);
+  on Windows, restart from the Control Center instead of `service`.
 - **Virus scanning of uploads** uses ClamAV if you ticked it in
   Setup, otherwise Microsoft Defender, which is part of Windows.
   With ClamAV, the service's **clamav** program downloads its virus

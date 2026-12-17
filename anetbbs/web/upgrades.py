@@ -432,6 +432,16 @@ def _local_releases(cfg):
     return rows[:3]
 
 
+# Where the panel can't run the upgrade itself, the page says what does.
+MANUAL_UPDATE = {
+    'windows': ('On Windows, install updates from the ANetBBS Control Center on '
+                'the BBS computer: Services -> Check for updates. Windows asks an '
+                'administrator to approve the installer, which a web page can\'t do.'),
+    'docker-single': ('In single-container mode, pull the new image tag and recreate '
+                      'the container. See docs/22-containers.md.'),
+}
+
+
 @upgrades_admin_bp.route('/', methods=['GET'])
 @login_required
 def index():
@@ -449,6 +459,7 @@ def index():
                            upstream_error=err,
                            newer=newer,
                            rollback_candidates=[],   # web rollback disabled (see rollback())
+                           manual_update=MANUAL_UPDATE.get(_RUNTIME),
                            updater='update-freebsd.sh' if _RUNTIME == 'rcd' else 'update.sh')
 
 
@@ -605,6 +616,8 @@ def _wrapper_path(cfg) -> str:
 def install():
     _require_admin()
     cfg = current_app.config
+    if _RUNTIME in MANUAL_UPDATE:
+        return jsonify({'ok': False, 'error': MANUAL_UPDATE[_RUNTIME]}), 501
     target = (request.form.get('version') or '').strip()
     if not _parse_version(target):
         return jsonify({'ok': False, 'error': 'bad version'}), 400

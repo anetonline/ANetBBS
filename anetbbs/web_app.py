@@ -473,6 +473,14 @@ def create_app(config_name=None):
         return {'online_count': count}
 
     @app.context_processor
+    def _inject_runtime():
+        """{{ service_runtime }} (systemd, rcd, windows, docker-...) and
+        {{ restart_cmd('anetbbs') }}, so pages name the right service
+        commands on every platform."""
+        from .runtime import RUNTIME, restart_command
+        return {'service_runtime': RUNTIME, 'restart_cmd': restart_command}
+
+    @app.context_processor
     def _inject_translate_helper():
         """Share the request-batched catalogue with templates and forms."""
         return {'t': translate, 'current_language': current_language()}
