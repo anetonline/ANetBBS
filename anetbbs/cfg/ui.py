@@ -530,3 +530,62 @@ def run_list(stdscr, title, columns, fetch_rows, on_add=None, on_edit=None,
                 if ch in (ord(k.lower()), ord(k.upper())):
                     cb(stdscr, rows[idx])
                     break
+
+
+def edit_text_block(stdscr, title, initial="", max_lines=200):
+    """A multi-line text editor in a box (newsletters, MOTDs, notes).
+
+    Built on the standard library's curses.textpad: arrows move, typing
+    inserts, Ctrl-G or F2 saves, Esc cancels. Deliberately not $EDITOR:
+    this tool can also be reached through the BBS's own sysop menu, and an
+    external editor's shell escape would hand that caller a shell.
+    Returns the text, or None if cancelled."""
+    from curses import textpad
+    h, w = stdscr.getmaxyx()
+    rows = max(3, min(max_lines, h - 6))
+    cols = max(20, w - 6)
+    stdscr.erase()
+    draw_header(stdscr, title)
+    draw_footer(stdscr, "Type to edit  [Ctrl-G/F2] Save  [Esc] Cancel")
+    try:
+        textpad.rectangle(stdscr, 1, 1, rows + 2, cols + 2)
+    except curses.error:
+        pass
+    stdscr.refresh()
+    win = curses.newwin(rows, cols, 2, 2)
+    for i, line in enumerate((initial or "").split("\n")[:rows]):
+        _safe_addstr(win, i, 0, line[: cols - 1])
+    box = textpad.Textbox(win, insert_mode=True)
+    state = {"cancelled": False}
+
+    def _keys(ch):
+        if ch == 27:
+            state["cancelled"] = True
+            return 7          # Ctrl-G: end editing
+        if ch == curses.KEY_F2:
+            return 7
+        if ch in (10, 13):
+            y, _x = win.getyx()
+            if y >= rows - 1:
+                return 0      # no room for another line: ignore Enter
+            win.move(y + 1, 0)
+            return 0
+        return ch
+
+    safe_curs_set(1)
+    try:
+        text = box.edit(_keys)
+    finally:
+        safe_curs_set(0)
+    if state["cancelled"]:
+        return None
+    return normalize_block(text)
+
+
+def normalize_block(text):
+    """Textbox pads every row with spaces; strip each line's trailing
+    spaces and the blank lines at the end."""
+    lines = [l.rstrip() for l in (text or "").split("\n")]
+    while lines and not lines[-1]:
+        lines.pop()
+    return "\n".join(lines)
