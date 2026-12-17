@@ -50,6 +50,7 @@ setup(
             'anetbbs=anetbbs.main:main',
             'anetbbs-web=anetbbs.web_app:main',
             'anetbbs-cfg=anetbbs.cfg.app:main',
+            'anetbbs-admin=anetbbs.admin_cli:main',
             'anetbbs-monitor=anetbbs.monitor.app:main',
             'anetbbs-console=anetbbs.console_launcher:main',
             'anetbbs-install=anetbbs.installer.wizard:main',

@@ -107,6 +107,13 @@ def log_to_file(app):
 
 
 def main():
+    # Started as root (common on FreeBSD), become the account that owns the
+    # BBS data first: SQLite would otherwise create root-owned -wal/-shm
+    # files the service can't write. See anetbbs/core/run_as.py.
+    import os
+    from anetbbs.config import get_config
+    from anetbbs.core.run_as import drop_for_config
+    drop_for_config(get_config(os.environ.get("FLASK_ENV", "development")))
     app = create_minimal_app()
     log_to_file(app)
     with app.app_context():

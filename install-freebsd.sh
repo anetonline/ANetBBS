@@ -142,7 +142,7 @@ if [ "$MODE" = uninstall ]; then
     info "Removing install directory..."
     rm -rf -- "$REAL_UNI_DIR"
     for n in anetbbs anetbbs-web anetbbs-install anetbbs-upgrade anetbbs-symlinks \
-             anetbbs-cleanup anetbbs-cfg anetbbs-monitor anetbbs-console; do
+             anetbbs-cleanup anetbbs-cfg anetbbs-admin anetbbs-monitor anetbbs-console; do
         case "$(readlink "/usr/local/bin/$n" 2>/dev/null)" in
             "$REAL_UNI_DIR"/*) rm -f "/usr/local/bin/$n" ;;
         esac
@@ -491,7 +491,7 @@ if [ "$(get_status python)" = ok ]; then
     fi
 fi
 for n in anetbbs anetbbs-web anetbbs-install anetbbs-upgrade anetbbs-symlinks \
-         anetbbs-cleanup anetbbs-cfg anetbbs-monitor anetbbs-console; do
+         anetbbs-cleanup anetbbs-cfg anetbbs-admin anetbbs-monitor anetbbs-console; do
     [ -e "$VENV_DIR/bin/$n" ] && ln -sfn "$VENV_DIR/bin/$n" "/usr/local/bin/$n"
 done
 ok "Sysop console tools linked into /usr/local/bin"

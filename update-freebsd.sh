@@ -301,7 +301,7 @@ else
     fi
     rm -f "$PIP_LOG"
     for n in anetbbs anetbbs-web anetbbs-install anetbbs-upgrade anetbbs-symlinks \
-             anetbbs-cleanup anetbbs-cfg anetbbs-monitor anetbbs-console; do
+             anetbbs-cleanup anetbbs-cfg anetbbs-admin anetbbs-monitor anetbbs-console; do
         [ -e "$VENV_DIR/bin/$n" ] && ln -sfn "$VENV_DIR/bin/$n" "/usr/local/bin/$n"
     done
     ok "Refreshed the /usr/local/bin command shortcuts"
