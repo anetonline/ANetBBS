@@ -73,7 +73,7 @@ def _run_subprocess(*args, **kwargs):
     return subprocess.run(*args, **kwargs)
 
 
-_RUNTIME = os.environ.get('ANETBBS_RUNTIME', 'systemd')
+from ..runtime import RUNTIME as _RUNTIME  # noqa: E402
 
 # KNOWN_UNITS' systemd-unit names -> the short name used by the other
 # two runtimes (docker-compose's service name in docker-compose.yml,
@@ -335,18 +335,46 @@ def _unit_state_windows(unit):
     return state
 
 
+def _unit_state_rcd(unit):
+    """Same return shape as _unit_state_systemd(), on FreeBSD: the rc.d
+    service's daemon(8) supervisor, found by its process title (no
+    privileges needed). Supervisor up with no program means it's in the
+    restart delay after the program died."""
+    from .. import rcd
+    state = {'ActiveState': 'inactive', 'SubState': 'dead',
+             'ActiveEnterTimestamp': '', 'MainPID': '0',
+             'LoadState': 'loaded' if rcd.installed(unit) else 'not-found'}
+    supervisor, program = rcd.find(unit)
+    if supervisor and program:
+        state['ActiveState'], state['SubState'] = 'active', 'running'
+        state['MainPID'] = str(program)
+        started = rcd.started_at(program)
+        if started:
+            state['ActiveEnterTimestamp'] = time.strftime(
+                '%a %Y-%m-%d %H:%M:%S', time.localtime(started))
+    elif supervisor:
+        state['ActiveState'], state['SubState'] = 'activating', 'auto-restart'
+    return state
+
+
 def unit_display_name(unit):
     """What the sysop knows this service as: its program name under the
-    Windows service ('web', 'terminal', ...), else the systemd unit."""
+    Windows service ('web', 'terminal', ...), its rc.d name on FreeBSD,
+    else the systemd unit."""
     if _RUNTIME == 'windows':
         from ..winsvc.programs import UNIT_TO_PROGRAM
         return UNIT_TO_PROGRAM.get(unit, unit)
+    if _RUNTIME == 'rcd':
+        from .. import rcd
+        return rcd.rc_name(unit) or unit
     return unit + '.service'
 
 
 def _unit_state(unit):
     if _RUNTIME == 'windows':
         return _unit_state_windows(unit)
+    if _RUNTIME == 'rcd':
+        return _unit_state_rcd(unit)
     if _RUNTIME == 'docker-compose':
         from .control_docker import unit_state as _docker_unit_state
         return _docker_unit_state(unit)
@@ -551,6 +579,8 @@ def _change_state(unit, action):
     runtime uses. Returns (ok, out, err) in every case."""
     if _RUNTIME == 'windows':
         return _change_state_windows(unit, action)
+    if _RUNTIME == 'rcd':
+        return _change_state_rcd(unit, action)
     if _RUNTIME == 'docker-compose':
         from .control_docker import change_state as _docker_change_state
         return _docker_change_state(unit, action)
@@ -562,6 +592,46 @@ def _change_state(unit, action):
         verb = 'restart' if action == 'reload' else action
         return _supervisorctl(verb, program)
     return _systemctl_change(action, unit)
+
+
+# rc.d verbs. The one- forms act whether or not the service is enabled
+# at boot in rc.conf, like systemctl start/stop/restart.
+_RCD_VERBS = {'start': 'onestart', 'stop': 'onestop',
+              'restart': 'onerestart', 'reload': 'onerestart'}
+
+
+def _change_state_rcd(unit, action):
+    """sudo service <name> one<verb>, allowed by the sudoers rule the
+    FreeBSD installer writes. Stopping or restarting the web service from
+    the web itself would kill the request that asked: that one runs in
+    its own session with nothing tied to this process, and returns at
+    once, starting two seconds later so this request's reply gets out
+    first."""
+    from .. import rcd
+    name = rcd.rc_name(unit)
+    verb = _RCD_VERBS.get(action)
+    if not name or not verb:
+        return False, '', f'no rc.d service for {unit} {action}'
+    cmd = ['sudo', '-n', rcd.SERVICE_CMD, name, verb]
+    if unit == 'anetbbs-web' and action != 'start':
+        try:
+            subprocess.Popen(['/bin/sh', '-c', 'sleep 2; exec "$@"', 'sh'] + cmd,
+                             stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL,
+                             start_new_session=True, close_fds=True)
+        except OSError as exc:
+            return False, '', str(exc)
+        return True, f'{action} requested', ''
+    try:
+        r = _run_subprocess(cmd, capture_output=True, text=True, timeout=90)
+        return r.returncode == 0, r.stdout, r.stderr
+    except subprocess.TimeoutExpired:
+        return False, '', 'timeout'
+    except FileNotFoundError:
+        return False, '', 'sudo not found (pkg install sudo)'
+    except Exception as exc:  # pylint: disable=broad-except
+        return False, '', str(exc)
 
 
 def _change_state_windows(unit, action):
@@ -656,9 +726,27 @@ def _read_journal_windows(unit, lines=200):
     return resp.get('text') or '(empty)'
 
 
+def _read_journal_rcd(unit, lines=200):
+    """The service's output file under /var/log/anetbbs (daemon -o)."""
+    from .. import rcd
+    path = rcd.log_path(unit)
+    try:
+        return rcd.tail(path, lines=lines) or '(empty)'
+    except FileNotFoundError:
+        return f'No log yet: {path} (the service has not been started).'
+    except PermissionError:
+        return (f'Could not read {path}: permission denied. The folder is '
+                'readable by the service user\'s group: check that the web '
+                'service runs as that user.')
+    except OSError as exc:
+        return f'Could not read {path}: {exc}'
+
+
 def _read_journal(unit, lines=200):
     if _RUNTIME == 'windows':
         return _read_journal_windows(unit, lines=lines)
+    if _RUNTIME == 'rcd':
+        return _read_journal_rcd(unit, lines=lines)
     if _RUNTIME == 'docker-compose':
         from .control_docker import read_logs as _docker_read_logs
         return _docker_read_logs(unit, lines=lines)

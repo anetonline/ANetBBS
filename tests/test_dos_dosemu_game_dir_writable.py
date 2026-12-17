@@ -96,12 +96,18 @@ class GameDirWritableCheckTests(unittest.TestCase):
             os.chmod(game_dir, stat.S_IRUSR | stat.S_IXUSR)  # r-x, no write
             try:
                 game = _make_game(exe_path, game_type='door_dos', slug='ro-dos-door')
-                with self.assertRaises(PermissionError) as ctx:
-                    _build_dos_command(game, node_number=1, cwd=game_dir)
-                msg = str(ctx.exception)
-                self.assertIn('ro-dos-door', msg)
-                self.assertIn('not writable', msg)
-                self.assertIn('ReadWritePaths', msg)
+                from unittest import mock
+                # systemd: the unit's ReadWritePaths; FreeBSD's rc.d has
+                # none, the fix there is ownership.
+                for runtime, hint in (('systemd', 'ReadWritePaths'),
+                                      ('rcd', 'owned by the user the BBS runs as')):
+                    with mock.patch('anetbbs.runtime.RUNTIME', runtime), \
+                            self.assertRaises(PermissionError) as ctx:
+                        _build_dos_command(game, node_number=1, cwd=game_dir)
+                    msg = str(ctx.exception)
+                    self.assertIn('ro-dos-door', msg)
+                    self.assertIn('not writable', msg)
+                    self.assertIn(hint, msg)
             finally:
                 os.chmod(game_dir, stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)
 

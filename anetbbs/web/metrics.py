@@ -90,7 +90,9 @@ def _get_main_pid(unit: str) -> Optional[int]:
 
     On the Windows build there is no systemctl: the service's own
     supervisor runs each program and reports its PID (the charts were
-    empty there until this asked it). Everywhere else, systemctl.
+    empty there until this asked it). On FreeBSD the rc.d service's
+    daemon(8) supervisor names it, read with psutil (no subprocess).
+    Everywhere else, systemctl.
     """
     from . import control
     if control._RUNTIME == 'windows':
@@ -99,6 +101,9 @@ def _get_main_pid(unit: str) -> Optional[int]:
         except (TypeError, ValueError):
             return None
         return pid if pid > 0 else None
+    if control._RUNTIME == 'rcd':
+        from .. import rcd
+        return rcd.find(unit)[1]
     return _get_main_pid_systemd(unit)
 
 

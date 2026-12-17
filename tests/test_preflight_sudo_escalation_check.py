@@ -36,6 +36,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from anetbbs.web import preflight
 
 
+def setUpModule():
+    # These cover the Linux (systemd) check; on a FreeBSD host the
+    # detected runtime is rc.d, which has its own check
+    # (tests/test_freebsd_rcd.py).
+    p = patch.object(preflight, '_RUNTIME', 'systemd')
+    p.start()
+    unittest.addModuleCleanup(p.stop)
+
+
 class _FakeCompletedProcess:
     def __init__(self, stdout='', returncode=0):
         self.stdout = stdout

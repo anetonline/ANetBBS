@@ -7,14 +7,13 @@ Auth model: the page itself uses @login_required. The WS endpoint upstream
 which returns 200 only for logged-in users. So an unauthenticated user
 can't even open the WebSocket, even if they know the URL.
 """
-import os
 
 from flask import Blueprint, render_template, current_app, request, abort
 from flask_login import login_required, current_user
 
 mrc_bp = Blueprint('mrc', __name__, url_prefix='/mrc')
 
-_RUNTIME = os.environ.get('ANETBBS_RUNTIME', 'systemd')
+from ..runtime import RUNTIME as _RUNTIME  # noqa: E402
 
 
 @mrc_bp.route('/auth-check')

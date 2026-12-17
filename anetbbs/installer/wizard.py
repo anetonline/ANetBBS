@@ -200,6 +200,11 @@ def build_env_lines(*, secret_key, db_uri, data_dir, install_dir, web_port,
 # ---------------------------------------------------------------------------
 
 def main():
+    from ..runtime import RUNTIME
+    if RUNTIME == 'rcd':
+        # This wizard writes systemd units. FreeBSD has its own script.
+        print('On FreeBSD, run install-freebsd.sh as root instead.', file=sys.stderr)
+        return 2
     banner('ANetBBS — Install Wizard')
     info('This will walk you through a complete install. Defaults in [brackets]\n'
          'are sensible — press Enter to accept. Ctrl-C aborts at any time.')

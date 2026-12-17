@@ -59,7 +59,7 @@ upgrades_admin_bp = Blueprint('upgrades_admin', __name__,
 # Set in the Dockerfile's ENV, unset on bare metal -- see
 # anetbbs/web/control.py for the same runtime switch used by the
 # service-restart side of the admin panel.
-_RUNTIME = os.environ.get('ANETBBS_RUNTIME', 'systemd')
+from ..runtime import RUNTIME as _RUNTIME  # noqa: E402
 
 
 # === Version handling ========================================================
@@ -618,6 +618,11 @@ def install():
         return jsonify({'ok': False,
                         'error': 'already at or ahead of upstream'}), 409
 
+    if _RUNTIME == 'rcd':
+        # FreeBSD updates with its own update-freebsd.sh, run from a shell.
+        return jsonify({'ok': False,
+                        'error': 'upgrading from the web admin is not available '
+                                 'on FreeBSD yet: run update-freebsd.sh as root'}), 501
     if _RUNTIME != 'systemd':
         return _install_container(target, upstream)
 

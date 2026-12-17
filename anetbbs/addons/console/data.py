@@ -193,6 +193,16 @@ def parse_spy_html(html):
 SERVICE_PATTERN = 'anetbbs*'
 
 
+def runtime():
+    """The service manager. The console is a separate download, so it
+    may run on an older core that has no anetbbs.runtime."""
+    try:
+        from anetbbs.runtime import RUNTIME
+        return RUNTIME
+    except ImportError:
+        return os.environ.get('ANETBBS_RUNTIME') or 'systemd'
+
+
 def _run(cmd, timeout=6):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
@@ -244,12 +254,64 @@ def _windows_log(unit, lines):
     return text.splitlines()[-int(lines):]
 
 
+def _rcd_services():
+    """FreeBSD: the anetbbs rc.d services, from their daemon(8)
+    supervisors (no subprocess)."""
+    from anetbbs import rcd
+    rows = []
+    for unit, name in rcd.SERVICES.items():
+        if not rcd.installed(unit):
+            continue
+        sup, child = rcd.find(unit)
+        memory = since = ''
+        if child:
+            try:
+                import psutil
+                memory = fmt_bytes(psutil.Process(child).memory_info().rss)
+            except Exception:
+                pass
+            started = rcd.started_at(child)
+            if started:
+                since = datetime.fromtimestamp(started).strftime('%Y-%m-%d %H:%M:%S')
+        rows.append({
+            'unit': name,
+            'description': rcd.description(unit),
+            'active': 'active' if child else ('activating' if sup else 'inactive'),
+            'sub': 'running' if child else ('auto-restart' if sup else 'dead'),
+            'pid': str(child) if child else '',
+            'memory': memory,
+            'since': since,
+        })
+    if not rows:
+        return [], 'No anetbbs rc.d services are installed.'
+    return sorted(rows, key=lambda r: r['unit']), None
+
+
+def _rcd_log(name, lines):
+    from anetbbs import rcd
+    unit = next((u for u, n in rcd.SERVICES.items() if n == name or u == name), None)
+    if unit is None:
+        return ['Invalid service name.']
+    path = rcd.log_path(unit)
+    try:
+        return rcd.tail(path, lines=int(lines)).splitlines()
+    except FileNotFoundError:
+        return [f'No log yet at {path}.']
+    except PermissionError:
+        return [f'Cannot read {path}: run the console as root or as the anetbbs user.']
+    except OSError as exc:
+        return [f'Cannot read {path}: {exc}']
+
+
 def list_services():
     """Returns (rows, message). rows is a list of dicts; message is set
     when systemd is unavailable (Docker) or the query failed. On Windows
-    the rows are the ANetBBS service's programs."""
+    the rows are the ANetBBS service's programs; on FreeBSD its rc.d
+    services."""
     if os.name == 'nt':
         return _windows_services()
+    if runtime() == 'rcd':
+        return _rcd_services()
     if not shutil.which('systemctl'):
         return [], 'systemd is not available on this host.'
     try:
@@ -297,6 +359,8 @@ def service_journal(unit, lines=200):
         return ['Invalid unit name.']
     if os.name == 'nt':
         return _windows_log(unit, lines)
+    if runtime() == 'rcd':
+        return _rcd_log(unit, lines)
     if not shutil.which('journalctl'):
         return ['journalctl is not available on this host.']
     try:

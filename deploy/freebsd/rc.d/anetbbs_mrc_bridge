@@ -1,0 +1,63 @@
+#!/bin/sh
+#
+# PROVIDE: anetbbs_mrc_bridge
+# REQUIRE: LOGIN NETWORKING
+# KEYWORD: shutdown
+#
+# ANetBBS MRC chat bridge.
+#
+# anetbbs_mrc_bridge_enable (bool): YES to start it at boot. Default: NO
+# anetbbs_dir (path): The ANetBBS folder. Default: /usr/local/anetbbs
+# anetbbs_service_user (user): The user it runs as. Default: anetbbs
+#   (Not anetbbs_user: rc.subr reads <name>_user as "run the whole
+#   command as this user", which for the anetbbs service would run
+#   daemon itself unprivileged.)
+#
+# daemon(8) supervises it: daemon stays root, restarts the program if it
+# dies, and runs the program as ${anetbbs_service_user}. Nothing in
+# ${anetbbs_dir} runs as root. Output goes to /var/log/anetbbs/anetbbs-mrc-bridge.log.
+
+. /etc/rc.subr
+
+name=anetbbs_mrc_bridge
+rcvar=anetbbs_mrc_bridge_enable
+desc="ANetBBS MRC chat bridge"
+
+load_rc_config $name
+
+: ${anetbbs_mrc_bridge_enable:=NO}
+: ${anetbbs_dir:=/usr/local/anetbbs}
+: ${anetbbs_service_user:=anetbbs}
+
+unit=anetbbs-mrc-bridge
+restart_delay=10
+program="${anetbbs_dir}/venv/bin/python -m mrc.bridge.main"
+use_env_file=NO
+
+logfile="/var/log/anetbbs/${unit}.log"
+pidfile="/var/run/anetbbs/${name}.pid"
+child_pidfile="/var/run/anetbbs/${name}.child.pid"
+command=/usr/sbin/daemon
+anetbbs_mrc_bridge_chdir="${anetbbs_dir}"
+anetbbs_mrc_bridge_env="PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin MRC_BRIDGE_CONFIG=${anetbbs_dir}/mrc/bridge/config.json"
+start_precmd=anetbbs_prestart
+
+if checkyesno use_env_file; then
+	program="${anetbbs_dir}/venv/bin/python ${anetbbs_dir}/deploy/freebsd/envexec.py ${anetbbs_dir}/.env -- ${program}"
+fi
+command_args="-f -r -R ${restart_delay} -H -u ${anetbbs_service_user} -t ${name} -P ${pidfile} -p ${child_pidfile} -o ${logfile} ${program}"
+
+anetbbs_prestart()
+{
+	# Root-owned folders, so the service user can't put a link where
+	# daemon (root) opens a file. The log itself belongs to the service
+	# user, mode 640: the web admin (same user) reads it.
+	install -d -o root -g wheel -m 755 /var/run/anetbbs
+	install -d -o root -g "${anetbbs_service_user}" -m 750 /var/log/anetbbs
+	if [ ! -f "${logfile}" ] || [ -L "${logfile}" ]; then
+		rm -f "${logfile}"
+		install -o "${anetbbs_service_user}" -g "${anetbbs_service_user}" -m 640 /dev/null "${logfile}"
+	fi
+}
+
+run_rc_command "$1"

@@ -32,6 +32,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import anetbbs.web.metrics as metrics
 
 
+def setUpModule():
+    # These cover the systemctl lookup; a FreeBSD host detects the rc.d
+    # runtime, whose lookup is tested in tests/test_freebsd_rcd.py.
+    from anetbbs.web import control
+    p = patch.object(control, '_RUNTIME', 'systemd')
+    p.start()
+    unittest.addModuleCleanup(p.stop)
+
+
 class GetMainPidTpoolTests(unittest.TestCase):
     def _fake_run_result(self, pid=12345):
         r = MagicMock()

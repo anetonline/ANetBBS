@@ -266,6 +266,16 @@ def _check_game_dir_writable(game_dir, slug):
             f.write('')
         os.remove(probe)
     except OSError as exc:
+        from ..runtime import RUNTIME
+        if RUNTIME == 'rcd':
+            raise PermissionError(
+                f'Game {slug!r}\'s directory ({game_dir!r}) is not writable: '
+                f'{exc}. door_dos/door_dosemu games need their own directory '
+                'to be writable (for the drop-file copy, and often the game\'s '
+                'own save/score files). Make it owned by the user the BBS '
+                f'runs as, or move the game under <install>/data/doors/{slug}/. '
+                'See docs/14-door-games.md.'
+            )
         raise PermissionError(
             f'Game {slug!r}\'s directory ({game_dir!r}) is not writable: '
             f'{exc}. door_dos/door_dosemu games need their own directory '
@@ -2817,7 +2827,7 @@ async def play_door_game_telnet(game, user, session, bbs_name='ANetBBS',
         if sid is None:
             await session.write("\r\nCould not start the game — no free nodes "
                                 "(check Game.max_nodes in /admin/games/) or "
-                                "launch error (see /var/log via journalctl -u anetbbs-telnet).\r\n")
+                                "launch error (the sysop can find it in the BBS log).\r\n")
             await session.read_line("\r\nPress Enter...")
             return False
 

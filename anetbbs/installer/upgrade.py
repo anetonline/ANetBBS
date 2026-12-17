@@ -33,6 +33,11 @@ def _run(cmd, **kw):
 
 
 def main():
+    from ..runtime import RUNTIME
+    if RUNTIME == 'rcd':
+        # This wizard writes systemd units. FreeBSD has its own script.
+        print('On FreeBSD, run update-freebsd.sh as root instead.', file=sys.stderr)
+        return 2
     banner('ANetBBS — Upgrade Wizard')
 
     # 1. Source — accept either a directory OR a .tar.gz of a new release.

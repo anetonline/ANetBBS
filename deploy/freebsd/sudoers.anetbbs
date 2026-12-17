@@ -1,0 +1,29 @@
+# /usr/local/etc/sudoers.d/anetbbs (FreeBSD)
+#
+# Lets the ANetBBS web admin (running as the anetbbs user) start, stop and
+# restart its own rc.d services, and nothing else. Every allowed command is
+# spelled out in full: no wildcards.
+#
+# Check it before installing: visudo -cf deploy/freebsd/sudoers.anetbbs
+
+Cmnd_Alias ANETBBS_SERVICES = \
+    /usr/sbin/service anetbbs onestart, \
+    /usr/sbin/service anetbbs onestop, \
+    /usr/sbin/service anetbbs onerestart, \
+    /usr/sbin/service anetbbs_web onestart, \
+    /usr/sbin/service anetbbs_web onestop, \
+    /usr/sbin/service anetbbs_web onerestart, \
+    /usr/sbin/service anetbbs_mrc_bridge onestart, \
+    /usr/sbin/service anetbbs_mrc_bridge onestop, \
+    /usr/sbin/service anetbbs_mrc_bridge onerestart, \
+    /usr/sbin/service anetbbs_finger onestart, \
+    /usr/sbin/service anetbbs_finger onestop, \
+    /usr/sbin/service anetbbs_finger onerestart, \
+    /usr/sbin/service anetbbs_binkp onestart, \
+    /usr/sbin/service anetbbs_binkp onestop, \
+    /usr/sbin/service anetbbs_binkp onerestart, \
+    /usr/sbin/service anetbbs_mail onestart, \
+    /usr/sbin/service anetbbs_mail onestop, \
+    /usr/sbin/service anetbbs_mail onerestart
+
+anetbbs ALL=(root) NOPASSWD: ANETBBS_SERVICES

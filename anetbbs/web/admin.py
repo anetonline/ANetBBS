@@ -1611,8 +1611,9 @@ def settings():
                     # Telling every sysop to restart 4 services (one of
                     # which doesn't exist) was just wrong for the
                     # documented/default setup.
+                    from ..runtime import restart_command
                     flash('Settings saved. Some changes require a service '
-                          'restart: sudo systemctl restart anetbbs.service', 'warning')
+                          'restart: ' + restart_command('anetbbs'), 'warning')
                 elif 'WEB_TERMINAL_MODE' not in updates:
                     flash('Settings saved.', 'success')
             except Exception as exc:
@@ -4308,6 +4309,17 @@ def _run_sysop_command(cmd):
             return ''.join(_tail_lines(path, 50))
         except Exception as exc:
             return f'error: {exc}'
+    from ..runtime import RUNTIME as _runtime
+    if _runtime == 'rcd' and cmd_low.startswith('journalctl '):
+        # FreeBSD: no journal; each service's output is its own log file.
+        from .. import rcd as _rcd
+        from .control import _read_journal_rcd
+        unit = cmd[len('journalctl '):].strip()
+        if unit.endswith('.service'):
+            unit = unit[:-len('.service')]
+        if unit not in _rcd.SERVICES:
+            return 'journalctl: one of ' + ', '.join(sorted(_rcd.SERVICES))
+        return _read_journal_rcd(unit, lines=50)
     if cmd_low.startswith('journalctl '):
         unit = cmd[len('journalctl '):].strip()
         if not unit.startswith('anetbbs'):
@@ -4323,7 +4335,7 @@ def _run_sysop_command(cmd):
                 '  whoison           — currently-online users\n'
                 '  uptime            — host uptime\n'
                 '  tail <path>       — last 50 lines of an allow-listed log\n'
-                '  journalctl <unit> — last 50 lines of an anetbbs systemd unit\n'
+                '  journalctl <unit> — last 50 lines of an anetbbs service\'s log\n'
                 '  help              — this list')
     return f'Unknown command: {cmd}\nType `help` for the list.'
 

@@ -32,6 +32,7 @@ from flask_login import login_required
 from sqlalchemy import text
 
 from ..models import db
+from ..runtime import RUNTIME as _RUNTIME
 from ..version import VERSION
 
 
@@ -76,6 +77,37 @@ def _check_db(cfg):
     return _check('Database reachable', 'ok', 'SELECT 1 returned')
 
 
+RCD_SUDOERS = '/usr/local/etc/sudoers.d/anetbbs'
+
+
+def _check_sudo_escalation_rcd():
+    """FreeBSD: the web admin's service buttons run
+    ``sudo -n /usr/sbin/service <name> one{start,stop,restart}``. Ask sudo
+    (``-l`` only lists, runs nothing) whether it would allow one of them.
+    There is no web upgrade on FreeBSD (update-freebsd.sh runs as root)."""
+    from .. import rcd
+    probe = [rcd.SERVICE_CMD, rcd.rc_name('anetbbs-web'), 'onerestart']
+    name = 'sudo for the service buttons'
+    try:
+        r = subprocess.run(['sudo', '-n', '-l'] + probe,
+                           capture_output=True, text=True, timeout=5)
+    except FileNotFoundError:
+        return _check(name, 'fail', 'sudo not installed',
+                      'pkg install sudo, then install deploy/freebsd/sudoers.anetbbs '
+                      f'as {RCD_SUDOERS}.')
+    except subprocess.TimeoutExpired:
+        return _check(name, 'warn', 'sudo -n -l timed out after 5s',
+                      'Check whether sudo itself is hanging.')
+    if r.returncode == 0:
+        return _check(name, 'ok', 'sudoers allows ' + ' '.join(probe))
+    return _check(name, 'warn',
+                  'sudo would refuse ' + ' '.join(probe) + ': '
+                  + (r.stderr or '').strip()[:200],
+                  f'Install deploy/freebsd/sudoers.anetbbs as {RCD_SUDOERS} '
+                  '(root:wheel, mode 440). Until then start, stop and restart '
+                  'the services over SSH with service(8).')
+
+
 def _check_data_owned_by_service_user(cfg):
     install_root = cfg.get('INSTALL_DIR') or os.path.dirname(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -100,9 +132,17 @@ def _check_data_owned_by_service_user(cfg):
         return _check('data/ writable by service user', 'ok',
                       f'owned by {owner}, write test passed')
     except OSError as exc:
+        if _RUNTIME == 'rcd':
+            try:
+                import pwd
+                me = pwd.getpwuid(os.geteuid()).pw_name
+            except (KeyError, ImportError):
+                me = 'anetbbs'
+            fix = f'chown -R {me}:{me} {data} (as root)'
+        else:
+            fix = f'sudo chown -R $(systemctl show anetbbs-web -p User --value):$(systemctl show anetbbs-web -p User --value) {data}'
         return _check('data/ writable by service user', 'fail',
-                      f'owned by {owner}: {exc}',
-                      f'sudo chown -R $(systemctl show anetbbs-web -p User --value):$(systemctl show anetbbs-web -p User --value) {data}')
+                      f'owned by {owner}: {exc}', fix)
 
 
 def _check_sudo_escalation(cfg):
@@ -149,6 +189,8 @@ def _check_sudo_escalation(cfg):
     because /bin/true is correctly NOT in the narrow allowlist. The
     proper probe targets the specific command the auto-update will run.
     """
+    if _RUNTIME == 'rcd':
+        return _check_sudo_escalation_rcd()
     from .privileged_paths import UPGRADE_WRAPPER
     wrapper = UPGRADE_WRAPPER
 
@@ -293,8 +335,11 @@ def _check_port_consistency(cfg):
         return _check('WEB_PORT consistency', 'warn',
                       f'WEB_PORT and MRC bridge both want :{expected}',
                       'Move MRC_BRIDGE_PORT in .env (e.g., 8081) or move WEB_PORT.')
+    # FreeBSD's rc.d script has no port of its own: deploy/serve.py
+    # binds whatever .env says.
+    bound = 'the rc.d service reads it from .env' if _RUNTIME == 'rcd' else f'unit binds {actual or "?"}'
     return _check('WEB_PORT consistency', 'ok',
-                  f'.env says {expected}, unit binds {actual or "?"}'
+                  f'.env says {expected}, {bound}'
                   + (f', mrc on {mrc_bind}' if mrc_bind else ''))
 
 
@@ -317,11 +362,15 @@ def _check_listener(name, port, cfg, *, required=False):
 
 
 def _check_sudoers():
-    path = '/etc/sudoers.d/anetbbs'
+    if _RUNTIME == 'rcd':
+        path = RCD_SUDOERS
+        missing_fix = 'Install deploy/freebsd/sudoers.anetbbs there (root:wheel, mode 440).'
+    else:
+        path = '/etc/sudoers.d/anetbbs'
+        missing_fix = 'Re-run update.sh — SCC restart buttons + auto-update wrapper need it.'
     if not os.path.exists(path):
         return _check('sudoers grant present', 'warn',
-                      f'{path} not found',
-                      'Re-run update.sh — SCC restart buttons + auto-update wrapper need it.')
+                      f'{path} not found', missing_fix)
     try:
         st = os.stat(path)
         # Real finding (live, 2026-10-28): install.sh/update.sh always
@@ -338,7 +387,7 @@ def _check_sudoers():
         if st.st_mode & 0o037:
             return _check('sudoers grant present', 'warn',
                           f'permissions {oct(st.st_mode & 0o777)} are too open',
-                          'sudo chmod 0440 /etc/sudoers.d/anetbbs')
+                          f'sudo chmod 0440 {path}')
     except OSError as exc:
         return _check('sudoers grant present', 'warn', str(exc), '')
     return _check('sudoers grant present', 'ok', path)
@@ -423,7 +472,10 @@ def _run_all(cfg):
     checks.append(_check_sudoers())
     checks.append(_check_federation_reachable(cfg))
     checks.append(_check_secret_key(cfg))
-    checks.append(_check_anetbbs_install_sentinel())
+    if _RUNTIME != 'rcd':
+        # The marker only serves the Linux upgrade wrapper; FreeBSD
+        # updates with update-freebsd.sh, run as root.
+        checks.append(_check_anetbbs_install_sentinel())
     return checks
 
 
