@@ -151,16 +151,30 @@ def _view_qwk_requests(stdscr):
 
 
 def run(stdscr):
+    from anetbbs.cfg.sections import hub_nodes
     items = [
         ("areafix", "AreaFix Log"),
         ("polllog", "Echomail Poll Log"),
         ("qwkreq", "QWK Node Requests"),
     ]
+    hub_screens = {}
+    if hub_nodes.hub_mode():
+        items += [(key, label) for key, label, _fn in hub_nodes.SCREENS]
+        hub_screens = {key: fn for key, _label, fn in hub_nodes.SCREENS}
+    else:
+        items.append(("nothub", "(Hub management: this install is not a hub -- "
+                                "REGISTRY_MODE_ENABLED is off)"))
     while True:
         choice = ui.run_menu(stdscr, "Echomail Hub", items)
         if choice is None:
             return
-        if choice == "areafix":
+        if choice in hub_screens:
+            hub_screens[choice](stdscr)
+        elif choice == "nothub":
+            ui.show_message(stdscr, "Downstream nodes, join requests, hub identities and the\n"
+                                    "nodelist are managed only on the hub install, as in the\n"
+                                    "web admin. Set REGISTRY_MODE_ENABLED=true in .env there.")
+        elif choice == "areafix":
             _view_areafix_log(stdscr)
         elif choice == "polllog":
             _view_poll_log(stdscr)

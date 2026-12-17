@@ -32,7 +32,6 @@ from ..models import (db, BinkPNode, EchoAreaNode, BinkPHoldQueue,
                        HubIdentity, _default_hub_identity_id,
                        FileEchoSubscription, FileArea)
 from ..core.activity_log import web_log_activity
-from ..echomail.routing import parse_address, format_address
 
 hub_admin_bp = Blueprint('hub_admin', __name__, url_prefix='/admin/echomail/hub')
 
@@ -48,19 +47,9 @@ def _require_hub_mode():
 from .access_control import require_admin as _admin_required
 
 
-def _resolve_admin_identity(identity_id):
-    """Resolve a hub_identity_id form/query param (string, int, or
-    blank/missing) to a HubIdentity row, falling back to the install's
-    default identity -- every admin route using this needs no changes
-    for single-hub installs (the common case)."""
-    if identity_id:
-        try:
-            identity = HubIdentity.query.get(int(identity_id))
-        except (TypeError, ValueError):
-            identity = None
-        if identity:
-            return identity
-    return HubIdentity.query.filter_by(is_default=True).first()
+from ..core import hub_ops  # noqa: E402  (rules shared with anetbbs-cfg)
+
+_resolve_admin_identity = hub_ops.resolve_identity
 
 
 # ---------------------------------------------------------------------------
@@ -383,15 +372,7 @@ def edit_hub_identity(identity_id):
                            form=form, identity=identity)
 
 
-def _set_default_hub_identity(identity):
-    """Enforce the is_default invariant: exactly one HubIdentity row has
-    it set. Not a DB constraint (this codebase's SQLite migration helper
-    only ever adds columns, never adds/loosens real constraints on an
-    existing table) -- enforced here, the one place a row can become
-    the default."""
-    HubIdentity.query.filter(HubIdentity.id != identity.id).update({'is_default': False})
-    identity.is_default = True
-    db.session.commit()
+_set_default_hub_identity = hub_ops.set_default_identity
 
 
 @hub_admin_bp.route('/identities/<int:identity_id>/set-default', methods=['POST'])
@@ -411,26 +392,12 @@ def set_default_hub_identity(identity_id):
 @_admin_required
 def delete_hub_identity(identity_id):
     identity = HubIdentity.query.get_or_404(identity_id)
-    if HubIdentity.query.count() <= 1:
-        flash('Cannot delete the only hub identity.', 'danger')
-        return redirect(url_for('hub_admin.hub_identities'))
-    if identity.is_default:
-        flash('Cannot delete the default hub identity — set another one as '
-              'default first.', 'danger')
-        return redirect(url_for('hub_admin.hub_identities'))
-    in_use = (
-        EchomailNetwork.query.filter_by(hub_identity_id=identity.id).count()
-        or BinkPNode.query.filter_by(hub_identity_id=identity.id).count()
-        or QWKNode.query.filter_by(hub_identity_id=identity.id).count()
-    )
-    if in_use:
-        flash('Cannot delete a hub identity that still has networks or '
-              'downstream nodes assigned to it — reassign or remove those '
-              'first.', 'danger')
-        return redirect(url_for('hub_admin.hub_identities'))
     name, slug = identity.name, identity.slug
-    db.session.delete(identity)
-    db.session.commit()
+    try:
+        hub_ops.delete_identity(identity)
+    except hub_ops.HubOpError as exc:
+        flash(str(exc), 'danger')
+        return redirect(url_for('hub_admin.hub_identities'))
     web_log_activity(current_user.id, 'hub_identity_deleted',
                      details=f'{name} ({slug})')
     flash(f'Hub identity {name!r} deleted.', 'success')
@@ -472,18 +439,7 @@ def new_binkp_node():
         # after a real hub-recognition bug there (v1.1.53). Without
         # this, an admin could create two BinkPNode rows for the same
         # address just by typing the point suffix differently.
-        new_address = form.ftn_address.data.strip()
-        new_parsed = parse_address(new_address)
-        existing = None
-        if new_parsed:
-            new_canonical = format_address(*new_parsed)
-            for node in BinkPNode.query.all():
-                node_parsed = parse_address(node.ftn_address)
-                if node_parsed and format_address(*node_parsed) == new_canonical:
-                    existing = node
-                    break
-        else:
-            existing = BinkPNode.query.filter_by(ftn_address=new_address).first()
+        existing = hub_ops.find_binkp_node(form.ftn_address.data)
         if existing:
             flash('A node with that FTN address already exists.', 'danger')
             return render_template('echomail/admin/hub/binkp_node_form.html',
@@ -674,26 +630,14 @@ def binkp_subscribe(node_id):
     # receive that other identity's echomail on the next poll. Areas with
     # no identity of their own (hub_identity_id NULL, pre-migration data)
     # are identity-agnostic and always allowed, same as the QWK version.
-    if (action == 'subscribe' and node.hub_identity_id is not None
-            and area.network.hub_identity_id is not None
-            and area.network.hub_identity_id != node.hub_identity_id):
-        flash(f'{area.tag} belongs to a different hub identity than '
-              f'{node.ftn_address} -- refusing to cross-subscribe.', 'danger')
-        return redirect(url_for('hub_admin.binkp_node_detail', node_id=node_id))
-
     if action == 'subscribe':
-        existing = EchoAreaNode.query.filter_by(
-            node_id=node_id, echo_area_id=area_id).first()
-        if not existing:
-            db.session.add(EchoAreaNode(node_id=node_id, echo_area_id=area_id))
-            db.session.commit()
-            flash(f'Subscribed {node.ftn_address} to {area.tag}.', 'success')
+        try:
+            if hub_ops.subscribe_echo(node, area):
+                flash(f'Subscribed {node.ftn_address} to {area.tag}.', 'success')
+        except hub_ops.HubOpError as exc:
+            flash(str(exc), 'danger')
     elif action == 'unsubscribe':
-        row = EchoAreaNode.query.filter_by(
-            node_id=node_id, echo_area_id=area_id).first()
-        if row:
-            db.session.delete(row)
-            db.session.commit()
+        if hub_ops.unsubscribe_echo(node, area):
             flash(f'Unsubscribed {node.ftn_address} from {area.tag}.', 'success')
 
     return redirect(url_for('hub_admin.binkp_node_detail', node_id=node_id))
@@ -966,40 +910,8 @@ def delete_qwk_node(node_id):
 
 
 def _qwk_conf_number_for(node_id, area):
-    """Resolve the conference number a subscription to *area* should use.
-
-    Must be a FIXED, STABLE number shared by every node subscribed to
-    this area -- not something reassigned per-subscriber. QWK's own
-    wire format only ever carries a numeric conference number (no field
-    for a symbolic tag), so `EchoArea.tag` on a QWK-network area IS that
-    number (enforced at area-creation time; see echomail_admin.py's
-    validation). Live-caught bug this fixes: subscriptions used to get
-    an auto-incremented, per-node conf number independent of the area's
-    own identity, so two different nodes could get two different numbers
-    for "the same" area, and a node posting into a fresh area got
-    silently dropped because outbound resolution derives the conference
-    number from the area's tag directly, with no connection at all to
-    whatever number subscribe() had assigned.
-
-    Falls back to the old per-node auto-increment ONLY for the
-    unexpected case of a pre-existing non-numeric-tag QWK area slipping
-    through (legacy data predating the tag validation) -- logs a warning
-    since that's a sign the area itself needs fixing, not proof this
-    function is wrong.
-    """
-    tag = (area.tag or '').strip()
-    if tag.isdigit():
-        return int(tag)
-    current_app.logger.warning(
-        'QWK subscribe: area %r (id=%s) has a non-numeric tag %r -- '
-        'falling back to per-node auto-increment. This area needs its '
-        'tag fixed to a real conference number; posts into it will be '
-        'silently dropped as conference 0 otherwise.',
-        area.name, area.id, area.tag)
-    max_conf = (db.session.query(db.func.max(QWKNodeLastSent.conf_number))
-                .filter_by(node_id=node_id)
-                .scalar() or 0)
-    return max_conf + 1
+    """See hub_ops.qwk_conf_number_for."""
+    return hub_ops.qwk_conf_number_for(node_id, area, current_app.logger)
 
 
 @hub_admin_bp.route('/qwk/<int:node_id>/subscribe', methods=['POST'])
@@ -1290,29 +1202,10 @@ def deny_qwk_request(req_id):
 # ---------------------------------------------------------------------------
 
 def _join_archive_dir():
-    return current_app.config.get(
-        'NETWORK_JOIN_ARCHIVE_DIR',
-        os.path.join(current_app.config['DATA_DIR'], 'network_join_archive'))
+    return hub_ops.join_archive_dir(current_app)
 
 
-def _next_binkp_node_address(zone, net, hub_identity_id=None):
-    """1200:1/2, then /3, ... Node 1 is the hub itself (see nodelist()'s
-    hardcoded hub_node=1 below -- same convention), so numbering starts
-    at 2 when no downstream nodes exist yet in this zone:net. Scoped to
-    hub_identity_id when given, so two different hub identities that
-    happen to reuse the same zone:net (unusual, but not disallowed)
-    don't collide on each other's node numbering."""
-    from ..echomail.routing import parse_address, format_address
-
-    q = db.session.query(BinkPNode.ftn_address)
-    if hub_identity_id is not None:
-        q = q.filter(BinkPNode.hub_identity_id == hub_identity_id)
-    highest = 1
-    for (addr,) in q.all():
-        parsed = parse_address(addr)
-        if parsed and parsed[0] == zone and parsed[1] == net:
-            highest = max(highest, parsed[2])
-    return format_address(zone, net, highest + 1)
+_next_binkp_node_address = hub_ops.next_binkp_node_address
 
 
 @hub_admin_bp.route('/join/config', methods=['POST'])
@@ -1524,99 +1417,7 @@ def archive_join_request(req_id):
     return redirect(url_for('hub_admin.join_request_detail', req_id=req.id))
 
 
-def _send_join_approval_email(req):
-    """Compose and send the join-approval credentials email for an
-    ALREADY-approved request, reading its persisted node links and
-    generated passwords rather than any locals from the approval
-    request itself -- shared by approve_join_request() (the first,
-    automatic send) and resend_join_request_email() (a manual retry),
-    so the two can never drift apart on wording/instructions, and so a
-    resend is possible arbitrarily long after the original approval
-    request has ended.
-
-    Deliberately re-sends the SAME already-generated credentials —
-    never regenerates a new password. Regenerating would silently
-    invalidate whatever the applicant may have already received (a
-    "failed" send isn't proof nothing arrived; SMTP failure modes
-    include partial/delayed delivery) or already configured their own
-    mailer with.
-
-    Persists the outcome on `req` (email_sent_at/email_last_attempt_at/
-    email_error — see the model's own comment for the exact semantics)
-    and commits, so this is the one place that bookkeeping happens.
-
-    Returns (ok, message) -- message is a short, flash-ready string
-    either way (success confirmation, or the reason it failed/was
-    skipped).
-    """
-    import datetime
-    from ..mailer import smtp_enabled, send_email
-    from ..echomail.routing import parse_address
-
-    if not smtp_enabled():
-        return False, ('SMTP relay is not configured, so you\'ll need to '
-                       'relay the generated credentials to the applicant '
-                       'yourself.')
-
-    binkp_node = BinkPNode.query.get(req.binkp_node_id) if req.binkp_node_id else None
-    qwk_node = QWKNode.query.get(req.qwk_node_id) if req.qwk_node_id else None
-    binkp_password = req.generated_binkp_password
-    qwk_password = req.generated_qwk_password
-    binkp_network = binkp_node.network if binkp_node else None
-
-    lines = [f'Hi {req.name},', '',
-             f'Your application to join as {req.bbs_name} has been approved!', '']
-    if binkp_node and binkp_password:
-        _parsed = parse_address(binkp_node.ftn_address)
-        node_number = _parsed[2] if _parsed else None
-        port = binkp_network.binkp_port if binkp_network else 24554
-        lines += [f'BinkP address: {binkp_node.ftn_address}']
-        if node_number is not None:
-            lines.append(f'Assigned node number: {node_number}')
-        lines += [f'BinkP port: {port}',
-                 f'BinkP session password: {binkp_password}', '']
-        hub_addr = binkp_network.our_address if binkp_network else None
-        if hub_addr:
-            areafix_pw = ((binkp_network.areafix_password or binkp_password)
-                         if binkp_network else binkp_password)
-            lines += [
-                'You start with NO echo/file area subscriptions -- send '
-                'these to get areas flowing:',
-                '',
-                f'To subscribe to echomail areas, send a netmail to '
-                f'"AreaFix" at {hub_addr}',
-                f'with your AreaFix password ({areafix_pw}) in the '
-                f'Subject line, and one command',
-                'per line in the body, e.g.:',
-                '',
-                '  +ALL            subscribe to every available echo area',
-                '  +FIDO.GENERAL   subscribe to one area by tag',
-                '  %LIST           list your current subscriptions',
-                '  %HELP           full command list',
-                '',
-                f'For file echoes, send the same kind of netmail to '
-                f'"FileFix" at {hub_addr}',
-                'instead -- same password, same command syntax.', '',
-            ]
-    if qwk_node and qwk_password:
-        lines += [f'QWK packet ID: {qwk_node.packet_id}',
-                  f'QWK password: {qwk_password}', '']
-
-    ok, err = send_email(req.email, 'Your network join application was approved',
-                         '\n'.join(lines))
-    now = datetime.datetime.utcnow()
-    req.email_last_attempt_at = now
-    if ok:
-        req.email_sent_at = now
-        req.email_error = None
-    else:
-        req.email_error = err or 'unknown error'
-    db.session.commit()
-
-    if ok:
-        return True, f'Credentials emailed to {req.email}.'
-    return False, (f'Credentials email failed to send ({err}) -- relay '
-                   f'them to {req.email} manually.')
+_send_join_approval_email = hub_ops.send_join_approval_email
 
 
 @hub_admin_bp.route('/join/requests/<int:req_id>/resend-email', methods=['POST'])
@@ -1644,129 +1445,14 @@ def approve_join_request(req_id):
     applicant filled in -- driven entirely by the data, not an admin
     choice in the UI. Passwords are always hub-generated (never
     applicant-supplied), mirroring approve_qwk_request()'s rule."""
-    import datetime
-    import secrets
-    import string
-    from ..echomail.routing import self_hub_binkp_network
-
     req = NetworkJoinRequest.query.get_or_404(req_id)
-    if req.status != 'pending':
-        flash('Request is no longer pending.', 'warning')
+    try:
+        ok, msg = hub_ops.approve_join_request(req, current_user.username)
+    except hub_ops.HubOpError as exc:
+        db.session.rollback()
+        flash(str(exc), 'warning' if req.status != 'pending' else 'danger')
         return redirect(url_for('hub_admin.join_requests'))
-
-    if not req.binkp_ftn_address and not req.qwk_packet_id:
-        flash('Request has neither a BinkP address nor a QWK packet ID '
-              '-- nothing to approve.', 'danger')
-        return redirect(url_for('hub_admin.join_requests'))
-
-    alphabet = string.ascii_letters + string.digits
-
-    identity_id = req.hub_identity_id or _default_hub_identity_id()
-    cfg = NetworkJoinConfig.get(hub_identity_id=identity_id)
-    identity = HubIdentity.query.get(identity_id)
-    # Real gap: NetworkJoinConfig.binkp_zone/binkp_net had to be
-    # configured SEPARATELY (Join Form admin tab) from the hub's own
-    # HubIdentity.binkp_zone/binkp_net (set once, already used by
-    # nodelist() and the default outbound-address fallback below) for
-    # auto-numbering to kick in at all -- otherwise this silently fell
-    # back to whatever address the applicant typed into the public form
-    # verbatim. A sysop who'd already told the system its own zone:net
-    # elsewhere had no reason to expect a second, redundant place to
-    # set it, and got surprised by un-auto-numbered approvals. Falling
-    # back to the identity's own zone/net means auto-numbering works out
-    # of the box for the common single-identity case; NetworkJoinConfig
-    # still wins when explicitly set, for the unusual case of wanting
-    # join-approved nodes numbered under a different zone:net than the
-    # hub's own.
-    zone = cfg.binkp_zone or (identity.binkp_zone if identity else None)
-    net = cfg.binkp_net or (identity.binkp_net if identity else None)
-    binkp_address = None
-    if req.binkp_ftn_address:
-        binkp_address = (_next_binkp_node_address(zone, net,
-                                                   hub_identity_id=identity_id)
-                          if zone and net
-                          else req.binkp_ftn_address.strip())
-        if BinkPNode.query.filter_by(ftn_address=binkp_address).first():
-            flash(f'BinkP address {binkp_address} is already taken '
-                  f'-- deny this request or edit first.', 'danger')
-            return redirect(url_for('hub_admin.join_requests'))
-    qwk_pid = None
-    if req.qwk_packet_id:
-        qwk_pid = req.qwk_packet_id.strip().upper()
-        # Defense in depth, same check as approve_qwk_request(): this
-        # form field is public and unauthenticated (network_join.py's
-        # JoinApplicationForm only enforces Length(max=8), no charset
-        # regex), and it flows straight into a filesystem path as this
-        # QWK node's FTP home dir (AnetbbsAuthorizer.
-        # validate_authentication -> os.path.join(qwk_root, packet_id)).
-        # A value like "../../.." is exactly 8 chars and would otherwise
-        # sail through untouched.
-        import re as _re
-        if not _re.match(r'^[A-Z0-9]{2,8}$', qwk_pid):
-            flash(f'QWK packet ID {qwk_pid!r} is not valid (2-8 letters/'
-                  f'digits only) -- deny this request or edit it first.',
-                  'danger')
-            return redirect(url_for('hub_admin.join_requests'))
-        if QWKNode.query.filter_by(packet_id=qwk_pid).first():
-            flash(f'QWK packet ID {qwk_pid} is already taken '
-                  f'-- deny this request or edit first.', 'danger')
-            return redirect(url_for('hub_admin.join_requests'))
-
-    binkp_password = qwk_password = None
-    if req.binkp_ftn_address:
-        binkp_password = ''.join(secrets.choice(alphabet) for _ in range(16))
-        # Stamp network_id now, at creation, rather than leaving it to be
-        # re-derived on every future inbound session -- identity_id alone
-        # is ambiguous whenever this hub identity owns more than one binkp
-        # EchomailNetwork (see BinkPNode.network_id / routing.
-        # self_hub_binkp_network). None if genuinely ambiguous; sysop can
-        # set it by hand via the node edit form in that case.
-        binkp_network = self_hub_binkp_network(identity_id)
-        binkp_node = BinkPNode(
-            name=req.bbs_name,
-            ftn_address=binkp_address,
-            password=binkp_password,
-            sysop=req.name,
-            system_name=req.bbs_name,
-            location=req.location,
-            email=req.email,
-            is_active=True,
-            hub_identity_id=identity_id,
-            network_id=binkp_network.id if binkp_network else None,
-            notes=f'Auto-created from network join request #{req.id}.',
-        )
-        db.session.add(binkp_node)
-        db.session.flush()
-        req.binkp_node_id = binkp_node.id
-        req.generated_binkp_password = binkp_password
-
-    if qwk_pid:
-        qwk_password = ''.join(secrets.choice(alphabet) for _ in range(16))
-        qwk_node = QWKNode(
-            packet_id=qwk_pid,
-            name=req.bbs_name,
-            sysop=req.name,
-            email=req.email,
-            password=qwk_password,
-            is_active=True,
-            hub_identity_id=identity_id,
-            notes=f'Auto-created from network join request #{req.id}.',
-        )
-        db.session.add(qwk_node)
-        db.session.flush()
-        req.qwk_node_id = qwk_node.id
-        req.generated_qwk_password = qwk_password
-
-    req.status = 'approved'
-    req.reviewed_at = datetime.datetime.utcnow()
-    req.reviewed_by = current_user.username
-    db.session.commit()
-
-    # Best-effort credentials email -- never blocks the approval itself
-    # if SMTP isn't configured or the send fails (see
-    # _send_join_approval_email's own docstring for why this is shared
-    # with the manual resend action, and what it persists on `req`).
-    ok, msg = _send_join_approval_email(req)
+    # The credentials email is best effort and never blocks the approval.
     flash(f'Approved! {msg}' if ok else f'Approved, but {msg}',
          'success' if ok else 'warning')
     return redirect(url_for('hub_admin.join_requests'))
@@ -1777,26 +1463,12 @@ def approve_join_request(req_id):
 @_admin_required
 def deny_join_request(req_id):
     """Deny a pending network join request with an optional reason."""
-    import datetime
     req = NetworkJoinRequest.query.get_or_404(req_id)
-    if req.status != 'pending':
-        flash('Request is no longer pending.', 'warning')
+    try:
+        hub_ops.deny_join_request(req, request.form.get('reason'), current_user.username)
+    except hub_ops.HubOpError as exc:
+        flash(str(exc), 'warning')
         return redirect(url_for('hub_admin.join_requests'))
-
-    reason = (request.form.get('reason') or '').strip()
-    req.status = 'denied'
-    req.reviewed_at = datetime.datetime.utcnow()
-    req.reviewed_by = current_user.username
-    req.deny_reason = reason or None
-    db.session.commit()
-
-    from ..mailer import smtp_enabled, send_email
-    if smtp_enabled():
-        body = (f'Hi {req.name},\n\nYour application to join as '
-                f'{req.bbs_name} was not approved.'
-                + (f'\n\nReason: {reason}' if reason else ''))
-        send_email(req.email, 'Your network join application', body)
-
     flash(f'Request from {req.bbs_name} denied.', 'info')
     return redirect(url_for('hub_admin.join_requests'))
 
