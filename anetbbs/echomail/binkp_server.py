@@ -781,18 +781,27 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
     with app.app_context():
         # 3a. Check upstream networks first.
         network = (EchomailNetwork.query
+                   .filter_by(network_type='binkp')
                    .filter(EchomailNetwork.hub_address.in_(candidates))
                    .first()) if candidates else None
+        # A disabled known link is refused, rather than treated as an
+        # unconfigured caller eligible for anonymous crashmail.
+        if network is not None and not network.is_active:
+            logger.info('BinkP %s: refusing inactive upstream %s', peer, remote_addr)
+            await _send_cmd(writer, CMD_ERR, 'link unavailable', transcript=transcript)
+            writer.close()
+            _dispose_app_engine()
+            return
         # Audit M-4: a configured link with NO session password proves
         # nothing about the caller -- anyone can claim the hub's address.
         # Such a match is treated exactly like an unknown caller: a
         # non-secure session with no peer identity or privileges.
-        if network and network.network_type == 'binkp' and not (network.binkp_password or '').strip():
+        if network and not (network.binkp_password or '').strip():
             logger.warning('BinkP %s: %s matches network %r, which has no session '
                            'password -- treating the session as NON-SECURE',
                            peer, remote_addr, network.name)
             network = None
-        if network and network.network_type == 'binkp':
+        if network:
             if not _verify_binkp_password(network.binkp_password, remote_pwd,
                                           cram_challenge_bytes):
                 logger.warning('BinkP %s: bad password for upstream %s', peer, remote_addr)

@@ -259,6 +259,7 @@ def test_listener_opt_in_imports_once_before_got_and_counts_receipt(
         tmp_path, monkeypatch, durable_enabled, storage_fails):
     from flask import Flask
 
+    from anetbbs.echomail import poller
     from anetbbs.models import db, EchoArea, EchomailMessage, EchomailNetwork, EchomailPollLog
     from tests.test_binkp_finish_before_import_ordering import (
         _FakeWriter, _ScriptedReader, _cmd_payload,
@@ -273,26 +274,37 @@ def test_listener_opt_in_imports_once_before_got_and_counts_receipt(
             SQLALCHEMY_DATABASE_URI=f'sqlite:///{database.as_posix()}',
             DATA_DIR=str(tmp_path / 'data'),
             BINKP_DURABLE_ECHOMAIL=durable_enabled,
+            ECHOMAIL_POLL_ENABLED=False,
         )
         apps.append(app)
         return app
 
+    area_tags = ('ANN.INTRO', 'ANN.TEST') if durable_enabled and not storage_fails else ('TEST',)
     app = new_app()
+    with patch.object(poller, 'threading') as scheduler:
+        poller.start_poller(app)
+    scheduler.Thread.assert_not_called()
     db.init_app(app)
     with app.app_context():
         db.create_all()
         network = EchomailNetwork(
             name='TestNet', network_type='binkp', our_address='1:114/30',
-            hub_address='1:114/0', binkp_password='secret',
+            hub_address='1:114/0', binkp_password='secret', is_active=True,
+            default_hold=True,
         )
         db.session.add(network)
         db.session.flush()
         network_id = network.id
-        db.session.add(EchoArea(network_id=network_id, tag='TEST', name='Test'))
+        for tag in area_tags:
+            db.session.add(EchoArea(network_id=network_id, tag=tag, name=tag,
+                                    is_active=True, is_subscribed=True))
         db.session.commit()
 
-    message = _FakeMsg(area=_FakeArea('TEST'), msg_id='1:114/0 listener-opt-in')
-    packet = binkp_server._build_ftn_packet([message], '1:114/0', '1:114/30')
+    messages = [
+        _FakeMsg(area=_FakeArea(tag), msg_id=f'1:114/0 {tag}-listener', body=f'Hello {tag}')
+        for tag in area_tags
+    ]
+    packet = binkp_server._build_ftn_packet(messages, '1:114/0', '1:114/30')
     frames = [
         (True, _cmd_payload(binkp_server.CMD_ADR, '1:114/0')),
         (True, _cmd_payload(binkp_server.CMD_PWD, 'secret')),
@@ -326,16 +338,22 @@ def test_listener_opt_in_imports_once_before_got_and_counts_receipt(
                 # the native listener writes GOT, before session completion.
                 with closing(sqlite3.connect(database)) as connection:
                     rows = connection.execute(
-                        'SELECT msg_id, from_name, body FROM echomail_messages',
+                        'SELECT msg_id, from_name, body, echo_areas.tag FROM echomail_messages '
+                        'JOIN echo_areas ON echomail_messages.area_id = echo_areas.id '
+                        'ORDER BY echo_areas.tag',
                     ).fetchall()
                 argument = data[3:].decode('latin-1')
                 if not durable_enabled:
                     assert rows == [], 'Disabled mode retains the legacy ACK-before-import order'
                 elif storage_fails and argument.startswith(bundle_name + ' '):
                     assert rows == [], 'Bundle import remains deferred until the session ends'
+                elif storage_fails:
+                    assert rows == [('1:114/0 listener-good', 'Tester', 'Hello', 'TEST')]
                 else:
-                    expected_id = '1:114/0 listener-good' if storage_fails else '1:114/0 listener-opt-in'
-                    assert rows == [(expected_id, 'Tester', 'Hello')]
+                    assert rows == [
+                        (message.msg_id, message.from_name, message.body, message.area.tag)
+                        for message in messages
+                    ]
                 got_arguments.append(argument)
             elif int.from_bytes(data[:2], 'big') & 0x8000 and data[2] == binkp_server.CMD_SKIP:
                 skipped_arguments.append(data[3:].decode('latin-1'))
@@ -363,6 +381,7 @@ def test_listener_opt_in_imports_once_before_got_and_counts_receipt(
                 _ScriptedReader(frames), writer, '1:114/30', 'Test BBS',
             ))
         assert importer.call_count == (2 if storage_fails else 1), 'Each accepted packet is imported once'
+        assert any(frame[2:] == _cmd_payload(binkp_server.CMD_OK, 'secure') for frame in writer.sent)
         assert durable_calls == (['test.pkt', 'good.pkt'] if storage_fails else
                                  ['test.pkt'] if durable_enabled else [])
         if storage_fails:
@@ -374,13 +393,13 @@ def test_listener_opt_in_imports_once_before_got_and_counts_receipt(
         assert writer.closed
         with app.app_context():
             rows = EchomailMessage.query.all()
-            assert len(rows) == (2 if storage_fails else 1)
+            assert len(rows) == (2 if storage_fails else len(messages))
             if storage_fails:
                 assert {row.msg_id for row in rows} == {'1:114/0 listener-good', '1:114/0 listener-bundle'}
             logs = EchomailPollLog.query.filter_by(network_id=network_id).all()
             assert len(logs) == 1
             assert logs[0].completed_at is not None
-            assert logs[0].messages_received == (2 if storage_fails else 1)
+            assert logs[0].messages_received == (2 if storage_fails else len(messages))
             assert logs[0].status == ('partial' if storage_fails else 'success')
     finally:
         for created in apps:

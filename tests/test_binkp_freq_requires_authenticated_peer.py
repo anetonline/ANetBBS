@@ -112,6 +112,7 @@ class _FakeNetworkRow:
         self.id = id_
         self.name = name
         self.network_type = 'binkp'
+        self.is_active = True
         self.hub_address = hub_address
         self.our_address = ''
         self.binkp_password = 'hubsecret'  # passwordless links are non-secure (audit M-4)

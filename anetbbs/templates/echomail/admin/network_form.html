@@ -47,6 +47,11 @@
             <div class="mb-3 form-check">
                 {{ form.is_active(class="form-check-input") }}
                 <label class="form-check-label" for="is_active" style="color:#00ff00;">Active</label>
+                <div class="form-text">
+                    The listener refuses inactive BinkP upstream links.
+                    To keep links active and pause scheduled polls for all networks,
+                    set <code>ECHOMAIL_POLL_ENABLED=false</code>.
+                </div>
             </div>
 
             <div class="mb-3 form-check">

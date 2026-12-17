@@ -160,6 +160,7 @@ class _FakeEchomailNetwork:
         self.id = id
         self.hub_address = hub_address
         self.network_type = network_type
+        self.is_active = True
         self.binkp_password = binkp_password
         self.our_address = our_address
         self.hub_identity_id = hub_identity_id
