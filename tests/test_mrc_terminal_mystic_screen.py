@@ -167,6 +167,20 @@ class MysticStatusOverlayTests(unittest.TestCase):
         self.assertIn('42', full)
         self.assertNotIn('42m\x1b', full)  # not the broken mid-truncated form
 
+    def test_single_digit_latency_not_doubled_unit(self):
+        """Every bundled theme prints "ms" after the slot itself; a
+        1-digit latency used to fit "1ms" in the slot too ("1msms")."""
+        for theme in ('original', 'bitchx', 'minimal', 'least', '2leet4u'):
+            chat = _make_chat()
+            chat._palette_name = theme
+            chat._latency_ms = 1
+            _run(chat._enter_split_screen())
+            chat.session.written.clear()
+            _run(chat._mystic_draw_status())
+            full = ''.join(chat.session.written)
+            self.assertNotIn('1ms', full, theme)
+            self.assertIn('m  1\x1b[0m', full, theme)
+
     def test_draw_status_line_dispatches_to_mystic_when_layout_active(self):
         chat = _make_chat()
         chat._palette_name = 'bitchx'

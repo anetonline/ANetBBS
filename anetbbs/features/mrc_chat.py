@@ -1053,15 +1053,15 @@ class MRCChat(BaseChatSystem):
         _place('ROOM', f'#{self._room}')
         _place('TOPIC', self._topic)
         if self._latency_ms is not None:
-            # The bundled themes' own LATENCY slot is tiny (3 chars in
-            # the "original" theme) -- "42ms" silently truncated to the
-            # confusing "42m" before this fallback. Try the full "NNms"
-            # form first, drop the "ms" suffix if the theme's own
-            # declared width can't fit it.
+            # Every bundled theme's art prints its own "ms" right after
+            # a 3-character LATENCY slot (drawn as a "000" placeholder),
+            # so the slot takes the bare number, right-aligned against
+            # that unit. Adding "ms" here showed "1msms" whenever the
+            # number was short enough for it to fit (under 10 ms).
             latency_el = layout.element('LATENCY')
-            ms_text = f'{self._latency_ms}ms'
-            if latency_el and len(ms_text) > latency_el[2]:
-                ms_text = f'{self._latency_ms}'
+            ms_text = str(self._latency_ms)
+            if latency_el and latency_el[2] > 0:
+                ms_text = ms_text.rjust(latency_el[2])
             _place('LATENCY', ms_text)
         _place('CLOCK', self._format_clock(self._local_now()))
         # Real per-room user count -- data ANetBBS already tracks
