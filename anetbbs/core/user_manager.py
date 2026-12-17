@@ -216,7 +216,8 @@ class UserManager:
             ).scalar_one_or_none()
             return row is not None
 
-    def create_user(self, username: str, password: str, email: str) -> str:
+    def create_user(self, username: str, password: str, email: str, *,
+                    attempt_id=None, approval_required=None) -> str:
         """Create a new user. Returns 'ok', 'ok_pending', 'username_taken',
         or 'email_taken'. 'ok_pending' means the account was created but
         is_verified=False (NUV_ENABLED) -- the caller must NOT treat this
@@ -231,44 +232,31 @@ class UserManager:
         entirely. Mirrors web/auth.py's register() route.
         """
         from anetbbs.models import User
+        from .registration import complete_registration_attempt, registration_identity_conflict
 
-        nuv_on = False
-        try:
+        if approval_required is None:
             from anetbbs.config import get_config
             cfg = get_config(os.environ.get('FLASK_ENV', 'production'))
-            nuv_on = bool(getattr(cfg, 'NUV_ENABLED', False))
-        except Exception:
-            pass
+            approval_required = bool(getattr(cfg, 'NUV_ENABLED', False))
 
+        user = User(
+            username=username,
+            email=email,
+            password_hash=generate_password_hash(password),
+            is_active=True,
+            is_admin=False,
+            is_verified=(not approval_required),
+            created_at=datetime.utcnow(),
+            login_count=0,
+        )
+        user.ensure_auth_version()
         with _Session() as s:
-            if s.execute(
-                select(User).where(func.lower(User.username) == username.lower())
-            ).scalar_one_or_none() is not None:
-                return 'username_taken'
-            # Same rule as the web signup form: a new username can't be
-            # another account's display/real name, or a generic role
-            # name unless this is the first account.
-            from anetbbs.messaging.recipients import name_conflict
-            if (name_conflict(username, None, session=s)
-                    and s.query(User.id).first() is not None):
-                return 'username_taken'
-            if s.execute(
-                select(User).where(func.lower(User.email) == email.lower())
-            ).scalar_one_or_none() is not None:
-                return 'email_taken'
-            user = User(
-                username=username,
-                email=email,
-                password_hash=generate_password_hash(password),
-                is_active=True,
-                is_admin=False,
-                is_verified=(not nuv_on),
-                created_at=datetime.utcnow(),
-                login_count=0,
-            )
-            user.ensure_auth_version()  # revocable sessions (audit M-6)
+            conflict = registration_identity_conflict(s, username, email)
+            if conflict:
+                return conflict
             s.add(user)
             try:
+                complete_registration_attempt(s, attempt_id, username)
                 s.commit()
             except IntegrityError as exc:
                 s.rollback()
@@ -286,7 +274,7 @@ class UserManager:
                 if 'username' in str(exc.orig).lower():
                     return 'username_taken'
                 return 'email_taken'
-            if nuv_on:
+            if approval_required:
                 try:
                     from anetbbs.features.notify import notify_admins
                     from anetbbs.features.bbs_ui import _app

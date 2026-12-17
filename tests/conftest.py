@@ -35,6 +35,18 @@ def _reset_rate_limit_buckets():
     rate_limit._buckets.clear()
 
 
+@pytest.fixture
+def native_asyncio_executor(monkeypatch):
+    """Keep terminal worker threads native when the web app shares pytest."""
+    from concurrent.futures import _base, thread
+    from eventlet.patcher import original
+
+    threading = original('threading')
+    monkeypatch.setattr(thread, 'threading', threading)
+    monkeypatch.setattr(thread, 'queue', original('queue'))
+    monkeypatch.setattr(_base, 'threading', threading)
+
+
 @pytest.fixture(scope='session')
 def _pristine_testing_db_uri():
     """Captures TestingConfig.SQLALCHEMY_DATABASE_URI before any test
