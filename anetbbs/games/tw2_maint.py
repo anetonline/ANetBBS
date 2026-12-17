@@ -188,7 +188,8 @@ def _spawn_headless_maint(app):
             from .door_runner import _windows_node
             node = os.environ.get('NODEJS_PATH') or _windows_node()
         else:
-            node = os.environ.get('NODEJS_PATH', '/usr/bin/node')
+            from .door_runner import _posix_node
+            node = os.environ.get('NODEJS_PATH') or _posix_node()
         try:
             proc = subprocess.run(
                 [node, run_path],

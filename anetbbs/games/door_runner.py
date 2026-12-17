@@ -718,14 +718,15 @@ def _build_command(game, node_number, bbs_name='ANetBBS', user=None,
 
         # Fallback: Node.js + compat shim
         node_path = os.environ.get('NODEJS_PATH') or (
-            _windows_node() if IS_WINDOWS else '/usr/bin/node')
+            _windows_node() if IS_WINDOWS else _posix_node())
         if not os.path.isfile(node_path):
             raise FileNotFoundError(
                 f'Neither jsexec (set SBBS_JSEXEC env or install Synchronet) '
                 f'nor Node.js found at {node_path!r}. '
                 + ('Run ANetBBS Setup again with "Download Node.js" ticked, '
                    'or set NODEJS_PATH.' if IS_WINDOWS else
-                   'Install nodejs (apt install nodejs) or set NODEJS_PATH env var.')
+                   'Install Node.js (apt install nodejs, or pkg install node '
+                   'on FreeBSD) or set NODEJS_PATH env var.')
             )
         from .synchronet_compat import write_compat_script
         compat_path = write_compat_script(game, user, node_number, bbs_name)
@@ -926,6 +927,14 @@ def _windows_stdio_relay(cmd, handle, onlcr):
     if onlcr:
         relay.append('--onlcr')
     return relay + ['--'] + list(cmd)
+
+
+def _posix_node():
+    """Node.js when NODEJS_PATH is unset: whatever `node` is on PATH, then
+    /usr/bin/node. FreeBSD's package (and a hand install on Linux) puts it
+    in /usr/local/bin, which a hardcoded /usr/bin/node never found."""
+    from shutil import which
+    return which('node') or '/usr/bin/node'
 
 
 def _windows_node():

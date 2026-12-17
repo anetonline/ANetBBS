@@ -14,6 +14,7 @@ temp_files_out list the caller provides, and DoorSession.close()
 symlink) delete them the same way.
 """
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -46,7 +47,7 @@ class BuildCommandSynchronetTempFilesTests(unittest.TestCase):
             working_directory='',
         )
 
-    @unittest.skipUnless(os.path.isfile('/usr/bin/node') or os.environ.get('NODEJS_PATH'),
+    @unittest.skipUnless(shutil.which('node') or os.environ.get('NODEJS_PATH'),
                          'requires a real Node.js binary (no Synchronet jsexec install expected in CI)')
     def test_temp_files_out_populated_with_two_real_files(self):
         from anetbbs.games.door_runner import _build_command
@@ -76,7 +77,7 @@ class BuildCommandSynchronetTempFilesTests(unittest.TestCase):
         one, and none should break."""
         from anetbbs.games.door_runner import _build_command
         game = self._make_game()
-        if not (os.path.isfile('/usr/bin/node') or os.environ.get('NODEJS_PATH')):
+        if not (shutil.which('node') or os.environ.get('NODEJS_PATH')):
             self.skipTest('requires a real Node.js binary')
         cmd, cwd = _build_command(game, node_number=1, bbs_name='TestBBS', user=None)
         # Still creates the temp files (the door needs them to run) --

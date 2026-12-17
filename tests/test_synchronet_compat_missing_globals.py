@@ -181,6 +181,7 @@ file, not door-specific source.
 """
 import json
 import os
+import shutil
 import re
 import subprocess
 import sys
@@ -191,7 +192,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-_NODE_PATH = os.environ.get('NODEJS_PATH', '/usr/bin/node')
+_NODE_PATH = os.environ.get('NODEJS_PATH') or shutil.which('node') or '/usr/bin/node'
 _HAVE_NODE = os.path.isfile(_NODE_PATH)
 
 
@@ -1813,14 +1814,14 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
         with open(driver_path, 'w') as f:
             f.write(header + driver)
         result = subprocess.run(
-            ['/usr/bin/node', driver_path],
+            [_NODE_PATH, driver_path],
             capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertTrue(os.path.isfile(patched_out))
         patched_source = open(patched_out).read()
         self.assertIn('__origGetUser', patched_source, msg='door fix did not fire')
         check = subprocess.run(
-            ['/usr/bin/node', '--check', patched_out],
+            [_NODE_PATH, '--check', patched_out],
             capture_output=True, text=True, timeout=10)
         self.assertEqual(check.returncode, 0, msg=check.stderr)
 

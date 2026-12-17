@@ -22,6 +22,7 @@ matching every other Node-shim test in this suite.
 import http.server
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,7 +36,7 @@ SOCKDEFS_PATH = REPO_ROOT / 'anetbbs' / 'games' / 'sbbs_stubs' / 'sockdefs.js'
 URL_PATH = REPO_ROOT / 'anetbbs' / 'games' / 'sbbs_stubs' / 'url.js'
 CLI_PATH = REPO_ROOT / 'anetbbs' / 'games' / 'http_client.py'
 
-_NODE_PATH = os.environ.get('NODEJS_PATH', '/usr/bin/node')
+_NODE_PATH = os.environ.get('NODEJS_PATH') or shutil.which('node') or '/usr/bin/node'
 _HAVE_NODE = os.path.isfile(_NODE_PATH)
 
 

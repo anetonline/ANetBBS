@@ -32,6 +32,7 @@ have at all (not just a syntax swap); dns.js and inihelper.js use
 `class`/`enum` as parameter names, reserved words in modern JS but not
 in old SpiderMonkey.
 """
+import shutil
 import subprocess
 import sys
 import unittest
@@ -41,7 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STUBS_DIR = REPO_ROOT / 'anetbbs' / 'games' / 'sbbs_stubs'
-_NODE_PATH = '/usr/bin/node'
+_NODE_PATH = shutil.which('node') or '/usr/bin/node'
 
 # Files a real, currently-bundled door's load() chain can actually
 # reach (chickendelivery.js -> sbbsdefs.js, frame.js, tree.js,

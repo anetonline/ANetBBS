@@ -22,6 +22,7 @@ boggle.js in via load() at all.
 """
 import json
 import os
+import shutil
 import sys
 import unittest
 from pathlib import Path
@@ -46,7 +47,7 @@ class BublboglLaunchCommandTests(unittest.TestCase):
             working_directory='',
         )
 
-    @unittest.skipUnless(os.path.isfile('/usr/bin/node') or os.environ.get('NODEJS_PATH'),
+    @unittest.skipUnless(shutil.which('node') or os.environ.get('NODEJS_PATH'),
                          'requires a real Node.js binary (no Synchronet jsexec install expected in CI)')
     def test_build_command_sets_jsonrpc_env_vars_and_produces_valid_js(self):
         from anetbbs.games.door_runner import _build_command

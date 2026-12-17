@@ -16,6 +16,7 @@ optional runtime dependency.
 """
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -31,7 +32,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SHIM_PATH = REPO_ROOT / 'anetbbs' / 'games' / 'sbbs_stubs' / 'json-client.js'
 CLI_PATH = REPO_ROOT / 'anetbbs' / 'games' / 'jsonrpc_client.py'
 
-_NODE_PATH = os.environ.get('NODEJS_PATH', '/usr/bin/node')
+_NODE_PATH = os.environ.get('NODEJS_PATH') or shutil.which('node') or '/usr/bin/node'
 _HAVE_NODE = os.path.isfile(_NODE_PATH)
 
 

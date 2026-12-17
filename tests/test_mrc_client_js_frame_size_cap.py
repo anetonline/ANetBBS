@@ -28,6 +28,7 @@ matching every other Node-dependent test in this suite.
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,7 +38,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CLIENT_JS_PATH = REPO_ROOT / 'anetbbs' / 'static' / 'mrc' / 'client.js'
 
-_NODE_PATH = os.environ.get('NODEJS_PATH', '/usr/bin/node')
+_NODE_PATH = os.environ.get('NODEJS_PATH') or shutil.which('node') or '/usr/bin/node'
 _HAVE_NODE = os.path.isfile(_NODE_PATH)
 
 

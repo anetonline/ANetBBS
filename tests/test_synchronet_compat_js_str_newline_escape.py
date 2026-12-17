@@ -18,6 +18,7 @@ Verified two ways: node --check on the actual generated script (the
 real consumer), and a check that the offending raw byte is gone.
 """
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -35,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 # other test in this file (test_no_raw_newline_lands_inside_the_alias_literal)
 # needs no such guard -- it verifies the real fix at the byte level with
 # no external tool at all, and always runs.
-_NODE_PATH = os.environ.get('NODEJS_PATH', '/usr/bin/node')
+_NODE_PATH = os.environ.get('NODEJS_PATH') or shutil.which('node') or '/usr/bin/node'
 _HAVE_NODE = os.path.isfile(_NODE_PATH)
 
 
