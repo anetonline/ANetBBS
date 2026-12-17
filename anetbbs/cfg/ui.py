@@ -14,7 +14,6 @@ callers just chain these together, no separate event loop to manage.
 """
 import curses
 import textwrap
-from curses.textpad import Textbox
 
 APP_TITLE = "ANetBBS Terminal Configuration"
 
@@ -125,6 +124,25 @@ def show_message(stdscr, text, error=False):
     win.getch()
 
 
+def show_notice(stdscr, text):
+    """Non-blocking modal for "working..." while something slow runs: the
+    screen is cleared first so no earlier dialog shows through."""
+    stdscr.erase()
+    draw_header(stdscr, "Please wait")
+    stdscr.refresh()
+    lines = text.split("\n")
+    h = min(len(lines) + 2, max(3, curses.LINES))
+    w = min(max(len(l) for l in lines) + 6, max(8, curses.COLS))
+    try:
+        win = curses.newwin(h, w, max(0, (curses.LINES - h) // 2), max(0, (curses.COLS - w) // 2))
+    except curses.error:
+        return
+    win.box()
+    for i, line in enumerate(lines[: h - 2]):
+        _safe_addstr(win, 1 + i, 2, line)
+    win.refresh()
+
+
 def confirm(stdscr, text, default_no=True):
     """Blocking Y/N modal. Returns True only on an explicit 'y'."""
     lines = text.split("\n")
@@ -154,8 +172,10 @@ def confirm(stdscr, text, default_no=True):
         ch = win.getch()
         if ch in (ord("y"), ord("Y")):
             return True
-        if ch in (ord("n"), ord("N"), 27, 10, 13):
+        if ch in (ord("n"), ord("N"), 27):
             return False
+        if ch in (10, 13, curses.KEY_ENTER):
+            return not default_no   # Enter takes the default the prompt shows
 
 
 def _wrap_help_line(line, width):
@@ -225,33 +245,71 @@ def run_menu(stdscr, title, items, footer="[Up/Down] Move  [Enter] Select  [Esc]
             return None
 
 
+LINE_MAX = 1000   # longest value the single-line editor accepts
+
+
+def _line_view(text, pos, width):
+    """The slice of text shown in a field width columns wide, scrolled so
+    the cursor (at pos) stays visible. Returns (offset, shown)."""
+    room = max(1, width - 1)          # leave the last column for the cursor
+    offset = 0 if pos < room else pos - room + 1
+    return offset, text[offset:offset + room]
+
+
 def _edit_line(stdscr, y, x, width, initial=""):
     """Single-line text editor in-place. Enter confirms, Esc cancels
-    (returns None, leaving the caller's prior value untouched)."""
+    (returns None, leaving the caller's prior value untouched).
+
+    The text scrolls sideways inside the field, so a value longer than
+    the field (a storage path, a description) is edited and kept whole.
+    The old curses Textbox version clipped the text to the field's
+    width: opening a long value and pressing Enter saved it cut short.
+    Left/Right, Home/End (or Ctrl-A/Ctrl-E), Backspace, Delete and
+    Ctrl-U (clear) work as in a shell."""
     width = max(4, width)
     win = curses.newwin(1, width, y, x)
-    win.erase()
-    win.addstr(0, 0, initial[: width - 1])
-    win.move(0, min(len(initial), width - 1))
+    win.keypad(True)
+    buf = list(str(initial)[:LINE_MAX])
+    pos = len(buf)
     safe_curs_set(1)
-    box = Textbox(win, insert_mode=True)
-    cancelled = []
-
-    def validator(ch):
-        if ch in (10, 13, curses.KEY_ENTER):
-            return 7  # Textbox's own stop character (Ctrl-G)
-        if ch == 27:
-            cancelled.append(True)
-            return 7
-        if ch in (curses.KEY_BACKSPACE, 127):
-            return 8
-        return ch
-
-    box.edit(validator)
-    safe_curs_set(0)
-    if cancelled:
-        return None
-    return box.gather().strip()
+    try:
+        while True:
+            offset, shown = _line_view("".join(buf), pos, width)
+            win.erase()
+            try:
+                win.addstr(0, 0, shown)
+                win.move(0, pos - offset)
+            except curses.error:
+                pass
+            win.refresh()
+            ch = win.get_wch()
+            if ch in ("\n", "\r", curses.KEY_ENTER, 10, 13, "\x07"):
+                return "".join(buf).strip()
+            if ch in ("\x1b", 27):
+                return None
+            if ch in (curses.KEY_BACKSPACE, "\x7f", "\x08", 127, 8):
+                if pos > 0:
+                    del buf[pos - 1]
+                    pos -= 1
+            elif ch in (curses.KEY_DC, "\x04"):
+                if pos < len(buf):
+                    del buf[pos]
+            elif ch == curses.KEY_LEFT:
+                pos = max(0, pos - 1)
+            elif ch == curses.KEY_RIGHT:
+                pos = min(len(buf), pos + 1)
+            elif ch in (curses.KEY_HOME, "\x01"):
+                pos = 0
+            elif ch in (curses.KEY_END, "\x05"):
+                pos = len(buf)
+            elif ch == "\x15":
+                del buf[:pos]
+                pos = 0
+            elif isinstance(ch, str) and ch.isprintable() and len(buf) < LINE_MAX:
+                buf.insert(pos, ch)
+                pos += 1
+    finally:
+        safe_curs_set(0)
 
 
 # Sentinel "kind" for run_form()'s two on-screen action rows -- see
@@ -453,8 +511,13 @@ def prompt_text(stdscr, prompt, initial=""):
 
 def run_list(stdscr, title, columns, fetch_rows, on_add=None, on_edit=None,
              on_delete=None, on_reorder=None, extra_actions=None,
-             empty_hint="(none yet -- press A to add one)"):
+             empty_hint="(none yet -- press A to add one)", list_actions=None):
     """columns: list of (header, width, getter) where getter(row) -> str.
+    title: a string, or a callable returning one (redrawn every time, for
+    titles that show a filter or counts).
+    list_actions: dict of single-char-str -> (hint_label, callback(stdscr))
+    for actions on the whole list (a filter, a rescan); unlike
+    extra_actions these work when the list is empty.
     fetch_rows(): called fresh every time the list redraws/reacts, so it
     always reflects the current DB state after an add/edit/delete.
     on_add(stdscr), on_edit(stdscr, row), on_delete(stdscr, row),
@@ -476,6 +539,8 @@ def run_list(stdscr, title, columns, fetch_rows, on_add=None, on_edit=None,
         hint_parts.append("[+/-]Move")
     if extra_actions:
         hint_parts.extend(f"[{k.upper()}]{label}" for k, (label, _cb) in extra_actions.items())
+    if list_actions:
+        hint_parts.extend(f"[{k.upper()}]{label}" for k, (label, _cb) in list_actions.items())
     hint_parts.append("[Esc]Back")
     footer = "  ".join(hint_parts)
 
@@ -491,7 +556,7 @@ def run_list(stdscr, title, columns, fetch_rows, on_add=None, on_edit=None,
             top = idx - body_h + 1
 
         stdscr.erase()
-        draw_header(stdscr, title)
+        draw_header(stdscr, title() if callable(title) else title)
         x = 2
         for header, width, _getter in columns:
             _safe_addstr(stdscr, 1, x, header.ljust(width), curses.A_BOLD)
@@ -525,6 +590,11 @@ def run_list(stdscr, title, columns, fetch_rows, on_add=None, on_edit=None,
             on_reorder(stdscr, rows[idx], -1)
         elif ch in (ord("-"), ord("_")) and on_reorder and rows:
             on_reorder(stdscr, rows[idx], 1)
+        elif list_actions and any(ch in (ord(k.lower()), ord(k.upper())) for k in list_actions):
+            for k, (_label, cb) in list_actions.items():
+                if ch in (ord(k.lower()), ord(k.upper())):
+                    cb(stdscr)
+                    break
         elif extra_actions and rows:
             for k, (_label, cb) in extra_actions.items():
                 if ch in (ord(k.lower()), ord(k.upper())):

@@ -1797,35 +1797,16 @@ def tic_clear_processed():
     never auto-run, since a wrong auto-delete of sysop data is exactly
     the class of mistake this project works hard to avoid elsewhere.
     """
+    from ..core.file_admin import clear_processed_tics, inbound_dir as _inbound
     try:
-        days = int(request.form.get('days', '30'))
+        days = max(1, int(request.form.get('days', '30')))
     except (TypeError, ValueError):
         days = 30
-    days = max(1, days)
-
-    inbound_dir = (os.environ.get('BINKP_INBOUND_DIR')
-                  or os.path.join(current_app.config.get('DATA_DIR', 'data'),
-                                  'binkp', 'inbound'))
-    processed_dir = os.path.join(inbound_dir, 'processed')
-    if not os.path.isdir(processed_dir):
-        flash(f'No processed/ directory found at {processed_dir}', 'info')
+    processed_dir, deleted, freed_bytes = clear_processed_tics(days, current_app.logger)
+    if processed_dir is None:
+        flash(f'No processed/ directory found at '
+              f'{os.path.join(_inbound(), "processed")}', 'info')
         return redirect(url_for('admin.tic_log'))
-
-    cutoff = datetime.utcnow() - timedelta(days=days)
-    deleted = 0
-    freed_bytes = 0
-    for name in os.listdir(processed_dir):
-        path = os.path.join(processed_dir, name)
-        try:
-            if not os.path.isfile(path):
-                continue
-            mtime = datetime.utcfromtimestamp(os.stat(path).st_mtime)
-            if mtime < cutoff:
-                freed_bytes += os.path.getsize(path)
-                os.remove(path)
-                deleted += 1
-        except OSError as exc:
-            current_app.logger.warning('Failed to remove %s: %s', path, exc)
 
     if deleted:
         freed_mb = freed_bytes / (1024 * 1024)
@@ -3346,47 +3327,11 @@ def virus_scan_admin():
     results directly (no background task, no persisted log table; a page
     refresh just re-scans from scratch). Stale docstring corrected in a
     security/performance audit; no behavior change."""
-    from ..models import FileArea
-    from ..features.virus_scan import scan_path
-    import os as _os
+    from ..core.file_admin import virus_scan_all
 
     results = None
     if request.method == 'POST':
-        results = []
-        for area in FileArea.query.filter_by(is_active=True).all():
-            if not area.storage_path or not _os.path.isdir(area.storage_path):
-                continue
-            for fname in _os.listdir(area.storage_path):
-                if fname.startswith('.'):
-                    continue
-                full = _os.path.join(area.storage_path, fname)
-                if not _os.path.isfile(full):
-                    continue
-                r = scan_path(full)
-                results.append({
-                    'area': area.tag,
-                    'file': fname,
-                    'infected': r.infected,
-                    'sig': r.signature,
-                    'msg': r.message,
-                })
-        # Quarantine: rename infected files with a .infected suffix so they
-        # can't be downloaded but the sysop can still inspect them.
-        quarantined = 0
-        for r in results:
-            if not r['infected']:
-                continue
-            try:
-                area_row = FileArea.query.filter_by(tag=r['area']).first()
-                if not area_row:
-                    continue
-                src = _os.path.join(area_row.storage_path, r['file'])
-                dst = src + '.infected'
-                if _os.path.isfile(src):
-                    _os.rename(src, dst)
-                    quarantined += 1
-            except OSError:
-                pass
+        results, quarantined = virus_scan_all()
         if quarantined:
             flash(f'Quarantined {quarantined} infected file(s).', 'warning')
         else:

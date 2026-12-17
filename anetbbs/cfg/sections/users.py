@@ -381,13 +381,13 @@ def _inactive(stdscr):
     def _deactivate(s, u):
         if ui.confirm(s, f"Deactivate {u.username}?"):
             _guard(s, ua.set_status, u, is_active=False)
-    ui.run_list(stdscr, f"Inactive Users (not seen in {days[0]}+ days, admins excluded)",
+    ui.run_list(stdscr, lambda: f"Inactive Users (not seen in {days[0]}+ days, admins excluded)",
                 [("Username", 20, lambda u: u.username),
                  ("Last login", 16, lambda u: _when(u.last_login) or "never"),
                  ("Email", 36, lambda u: u.email or "")],
                 lambda: ua.inactive_users(days[0]), on_edit=_user_menu,
-                extra_actions={"n": ("Days", _days), "m": ("MessageAll", _message_all),
-                               "x": ("Deactivate", _deactivate)},
+                extra_actions={"x": ("Deactivate", _deactivate)},
+                list_actions={"n": ("Days", _days), "m": ("MessageAll", _message_all)},
                 empty_hint="(nobody inactive -- press N to change the number of days)")
 
 
@@ -528,7 +528,7 @@ def _sessions(stdscr):
 def _activity(stdscr, user=None):
     kind = [None]
 
-    def _filter(s, _row=None):
+    def _filter(s):
         v = ui.prompt_text(s, "Show only this activity type (blank = all):", kind[0] or "")
         if v is not None:
             kind[0] = v.strip() or None
@@ -536,14 +536,14 @@ def _activity(stdscr, user=None):
     def _view(s, a):
         ui.show_message(s, f"{_when(a.created_at)}  {a.activity_type}  via {a.service or '?'}\n"
                            f"IP {a.ip_address or '-'}\n\n{a.details or ''}")
-    title = "Activity Log" + (f": {user.username}" if user else "")
-    ui.run_list(stdscr, title + "  (F = filter by type)",
+    base = "Activity Log" + (f": {user.username}" if user else "")
+    ui.run_list(stdscr, lambda: base + (f"  (type: {kind[0]})" if kind[0] else ""),
                 [("When", 16, lambda a: _when(a.created_at)),
                  ("User", 14, lambda a: a.user.username if a.user else ""),
                  ("Type", 18, lambda a: a.activity_type),
                  ("Details", 28, lambda a: (a.details or "").replace("\n", " "))],
                 lambda: ua.recent_activity(user, kind[0]), on_edit=_view,
-                extra_actions={"f": ("Filter", _filter)}, empty_hint="(no activity recorded)")
+                list_actions={"f": ("Filter", _filter)}, empty_hint="(no activity recorded)")
 
 
 def _add_ban(stdscr):

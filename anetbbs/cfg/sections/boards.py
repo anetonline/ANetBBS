@@ -9,7 +9,7 @@ curses-driving layer on top.
 from sqlalchemy.exc import IntegrityError
 
 from anetbbs.cfg import ui
-from anetbbs.models import db, Board
+from anetbbs.models import db, Board, BoardModerator, User
 
 FIELDS = [
     {"key": "name", "label": "Name", "kind": "text"},
@@ -78,6 +78,52 @@ def reorder_board(b, direction):
         db.session.commit()
 
 
+def list_moderators(board):
+    return BoardModerator.query.filter_by(board_id=board.id).order_by(BoardModerator.id).all()
+
+
+def add_moderator(board, username):
+    """Make a user a moderator of a board (exact username, any case, as on
+    the web). Returns (row, message); row is None when nothing changed."""
+    name = (username or "").strip()
+    u = User.query.filter(db.func.lower(User.username) == name.lower()).first() if name else None
+    if u is None:
+        return None, "User not found."
+    if BoardModerator.query.filter_by(board_id=board.id, user_id=u.id).first():
+        return None, "Already a moderator."
+    row = BoardModerator(board_id=board.id, user_id=u.id)
+    db.session.add(row)
+    db.session.commit()
+    return row, f"{u.username} added as moderator."
+
+
+def remove_moderator(row):
+    db.session.delete(row)
+    db.session.commit()
+
+
+def _moderators(stdscr, board):
+    def _add_mod(s):
+        name = ui.prompt_text(s, "Username to make a moderator:")
+        if name:
+            row, msg = add_moderator(board, name)
+            if row is None:
+                ui.show_message(s, msg, error=True)
+
+    def _remove(s, row):
+        if ui.confirm(s, "Remove this moderator?"):
+            remove_moderator(row)
+
+    def _name(row):
+        u = db.session.get(User, row.user_id)
+        return u.username if u else "?"
+    ui.run_list(stdscr, f"Moderators: {board.name} (can delete posts here)",
+                [("User", 24, _name),
+                 ("Since", 16, lambda r: r.granted_at.strftime("%Y-%m-%d %H:%M") if r.granted_at else "")],
+                lambda: list_moderators(board), on_add=_add_mod, on_delete=_remove,
+                empty_hint="(no moderators -- press A to add one)")
+
+
 def _add(stdscr):
     data = ui.run_form(stdscr, "New Board", FIELDS, dict(NEW_DEFAULTS), help_lines=HELP)
     if data is None:
@@ -118,4 +164,5 @@ def run(stdscr):
     ui.run_list(
         stdscr, "Boards & Message Areas", COLUMNS, list_boards,
         on_add=_add, on_edit=_edit, on_delete=_delete, on_reorder=_reorder,
+        extra_actions={"m": ("Moderators", _moderators)},
     )
