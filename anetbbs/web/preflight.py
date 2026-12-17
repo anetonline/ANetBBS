@@ -432,6 +432,22 @@ def _check_low_ports_rcd(cfg):
     return _check(name, 'ok', f'allowed: {wanted}')
 
 
+_SUDO_RULE_MARK = {True: '/usr/sbin/service anetbbs', False: 'systemctl'}
+
+
+def _sudo_rules():
+    """This account's sudo rules as `sudo -n -l` prints them, or None."""
+    sudo = shutil.which('sudo')
+    if not sudo:
+        return None
+    try:
+        r = subprocess.run([sudo, '-n', '-l'], capture_output=True, text=True,  # nosec B603
+                           timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
 def _check_sudoers():
     if _RUNTIME == 'rcd':
         path = RCD_SUDOERS
@@ -440,6 +456,15 @@ def _check_sudoers():
         path = '/etc/sudoers.d/anetbbs'
         missing_fix = 'Re-run update.sh — SCC restart buttons + auto-update wrapper need it.'
     if not os.path.exists(path):
+        # FreeBSD's sudo package makes sudoers.d root:wheel 0750, so the
+        # service account can't see the file even when it's there. Then
+        # ask sudo itself: `sudo -n -l` lists this account's rules without
+        # a password, and the restart rule names a service command.
+        if not os.access(os.path.dirname(path), os.X_OK):
+            listed = _sudo_rules()
+            if listed is not None and _SUDO_RULE_MARK[_RUNTIME == 'rcd'] in listed:
+                return _check('sudoers grant present', 'ok',
+                              f'{path} (confirmed with sudo -n -l)')
         return _check('sudoers grant present', 'warn',
                       f'{path} not found', missing_fix)
     try:
