@@ -200,19 +200,34 @@ class UpgradePageAndRoutesTests(unittest.TestCase):
         self.assertEqual(spawned[0][1:], ('v1.1.73', _payload()['url'], GOOD_SHA))
         self.u._install_state['running'] = False
 
-    def test_install_refused_on_freebsd(self):
-        # FreeBSD updates with update-freebsd.sh; the web route must not
-        # fall through to the container path (anything not systemd).
+    def test_install_on_freebsd_runs_the_wrapper(self):
+        # FreeBSD (rcd) upgrades through its root-owned wrapper like
+        # systemd installs -- never the container path (anything else).
         with patch.object(self.u, 'VERSION', '1.1.72'), \
                 patch.object(self.u, '_fetch_upstream', return_value=(_payload(), None)), \
                 patch.object(self.u, '_RUNTIME', 'rcd'), \
+                patch.object(self.u, '_wrapper_path', return_value=__file__), \
+                patch.object(self.u, '_check_sudo_escalation', return_value={'status': 'ok'}), \
                 patch.object(self.u, '_install_container') as container, \
                 patch.object(self.u, '_spawn_upgrade') as spawn:
             self.u._install_state['running'] = False
             r = self._client().post('/admin/upgrades/install', data={'version': 'v1.1.73'})
-        self.assertEqual(r.status_code, 501)
-        self.assertIn('update-freebsd.sh', r.get_json()['error'])
+        self.assertEqual(r.status_code, 200, r.get_json())
         container.assert_not_called()
+        self.assertEqual(spawn.call_args[0][1:], ('v1.1.73', _payload()['url'], GOOD_SHA))
+        self.u._install_state['running'] = False
+
+    def test_install_on_freebsd_stops_when_sudo_refuses_the_wrapper(self):
+        with patch.object(self.u, 'VERSION', '1.1.72'), \
+                patch.object(self.u, '_fetch_upstream', return_value=(_payload(), None)), \
+                patch.object(self.u, '_RUNTIME', 'rcd'), \
+                patch.object(self.u, '_wrapper_path', return_value=__file__), \
+                patch.object(self.u, '_check_sudo_escalation',
+                             return_value={'status': 'fail', 'detail': 'sudo would refuse'}), \
+                patch.object(self.u, '_spawn_upgrade') as spawn:
+            self.u._install_state['running'] = False
+            r = self._client().post('/admin/upgrades/install', data={'version': 'v1.1.73'})
+        self.assertEqual(r.status_code, 409)
         spawn.assert_not_called()
 
     def test_install_refused_without_valid_sha(self):

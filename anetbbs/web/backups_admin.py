@@ -205,12 +205,17 @@ def index():
         r['size_human'] = _human_size(r['size_bytes'])
         r['created_str'] = fmt_eastern(r['created_at'], '%Y-%m-%d %H:%M %Z', '?')
     helper = _restore_helper()
+    from .control import _RUNTIME
+    freebsd = _RUNTIME == 'rcd'
     return render_template('admin/backups.html',
                            rows=rows,
                            last_restore=_last_restore(),
                            restore_available=bool(helper),
                            helper_path=helper,
-                           is_windows=os.name == 'nt')
+                           is_windows=os.name == 'nt',
+                           updater='update-freebsd.sh' if freebsd else 'update.sh',
+                           helper_src='deploy/freebsd/run_restore.sh' if freebsd else 'deploy/run_restore.sh',
+                           web_service='anetbbs_web' if freebsd else 'anetbbs-web')
 
 
 @backups_bp.route('/<name>/delete', methods=['POST'])

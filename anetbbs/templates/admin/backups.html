@@ -16,7 +16,7 @@
   <div class="bk-banner">
     <h1 class="m-0"><i class="bi bi-clock-history"></i> Pre-update backups</h1>
     <div class="text-white-50 mt-1">
-      Snapshots taken automatically {% if is_windows %}by Setup{% else %}by <code>update.sh</code>{% endif %}
+      Snapshots taken automatically {% if is_windows %}by Setup{% else %}by <code>{{ updater }}</code>{% endif %}
       before each upgrade. Restore <code>.env</code> or the production DB from any
       one of them.
     </div>
@@ -30,8 +30,8 @@
   {% elif not restore_available %}
     <div class="alert alert-warning">
       The restore helper isn't installed at <code>{{ helper_path }}</code>.
-      Delete is available; Restore buttons need <code>deploy/run_restore.sh</code>
-      plus the sudoers grant for it. Re-run <code>update.sh</code> on
+      Delete is available; Restore buttons need <code>{{ helper_src }}</code>
+      plus the sudoers grant for it. Re-run <code>{{ updater }}</code> on
       this release to install both.
     </div>
   {% endif %}
@@ -45,7 +45,7 @@
 
   {% if not rows %}
     <div class="alert alert-info">
-      No backups on disk yet. {% if is_windows %}Setup{% else %}<code>update.sh</code>{% endif %} makes one under
+      No backups on disk yet. {% if is_windows %}Setup{% else %}<code>{{ updater }}</code>{% endif %} makes one under
       <code>data/backups/</code> before every update.
     </div>
   {% else %}
@@ -77,7 +77,7 @@
             {% if restore_available %}
               {% if '.env.bak' in r.files %}
               <form method="POST" action="{{ url_for('backups_admin.restore_env', name=r.name) }}" style="display:inline"
-                    onsubmit="return confirm('Replace the live .env with the snapshot from {{ r.created_str }}? Restart {{ 'the ANetBBS service' if is_windows else 'anetbbs-web' }} after.');">
+                    onsubmit="return confirm('Replace the live .env with the snapshot from {{ r.created_str }}? Restart {{ 'the ANetBBS service' if is_windows else web_service }} after.');">
                 {% if csrf_token %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
                 <button class="btn btn-sm btn-outline-warning" title="Restore .env">
                   <i class="bi bi-arrow-counterclockwise"></i> .env

@@ -33,6 +33,16 @@ LE_DIR=/usr/local/etc/letsencrypt
 SERVICES="anetbbs_web anetbbs anetbbs_mrc_bridge anetbbs_finger anetbbs_binkp anetbbs_mail"
 DEF_SERVICE_USER="anetbbs"
 DEF_INSTALL_DIR="/usr/local/anetbbs"
+# Root-owned pieces of the web admin's upgrade and restore (the FreeBSD
+# counterparts of Linux's /usr/local/libexec/anetbbs, /etc/anetbbs and
+# /var/lib/anetbbs/release-state). The helpers read the install folder
+# and service user from rc.conf (root's), never from anything the
+# service user can change.
+WRAPPER_DIR=/usr/local/libexec/anetbbs
+TRUST_DIR=/usr/local/etc/anetbbs
+INSTALL_CONF=$TRUST_DIR/install.conf
+RELEASE_STATE=/var/db/anetbbs/release-state
+REGISTRY_HOST_DEFAULT=bbs.a-net.fyi
 
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
@@ -120,4 +130,138 @@ web_healthy() {
         sleep 2
     done
     return 1
+}
+
+# ------------------------------------------------ web upgrade and restore
+
+# A regular file (not a link) owned by root, not group/world writable.
+root_file_ok() {
+    [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -f %u "$1")" = 0 ] \
+        && [ $(( 0$(stat -f %Lp "$1") & 022 )) -eq 0 ]
+}
+stable_version() { printf '%s\n' "$1" | grep -qxE 'v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}'; }
+conf_value() { { grep -m1 "^$2=" "$1" 2>/dev/null || true; } | cut -d= -f2- | tr -d "\"'"; }
+
+# Install the root-run helpers sudo lets the web admin call. Every folder
+# from WRAPPER_DIR up to / must be root's, or the service user could swap
+# a helper that root then runs.
+install_root_wrappers() {
+    install -d -o root -g wheel -m 0755 "$WRAPPER_DIR" || return 1
+    _p=$WRAPPER_DIR
+    while :; do
+        if [ -L "$_p" ] || [ "$(stat -f %u "$_p")" != 0 ] || [ $(( 0$(stat -f %Lp "$_p") & 022 )) -ne 0 ]; then
+            bad "$_p is not a root-owned folder only root can change -- web upgrade and restore stay off"
+            return 1
+        fi
+        [ "$_p" = / ] && break
+        _p=$(dirname "$_p")
+    done
+    for _w in run_upgrade.sh run_restore.sh; do
+        _src="$SOURCE_DIR/deploy/freebsd/$_w"
+        if [ ! -f "$_src" ] || [ -L "$_src" ]; then
+            bad "missing $_src -- web upgrade and restore stay off"; return 1
+        fi
+        install -o root -g wheel -m 0755 "$_src" "$WRAPPER_DIR/.$_w.new" \
+            && mv -f "$WRAPPER_DIR/.$_w.new" "$WRAPPER_DIR/$_w" || return 1
+    done
+    ok "Web upgrade and restore helpers ($WRAPPER_DIR)"
+}
+
+# The upgrade policy the helper trusts, kept by root. Signed releases are
+# required unless the operator, as root, ran with
+# ANETBBS_REQUIRE_SIGNED_UPGRADES=no (kept on later runs only when an
+# operator set it). REGISTRY_HOST is the one host an unsigned release may
+# come from when signatures are not required.
+write_install_conf() {
+    _host=""; _req=""; _by=""
+    if root_file_ok "$INSTALL_CONF"; then
+        _host=$(conf_value "$INSTALL_CONF" REGISTRY_HOST)
+        _req=$(conf_value "$INSTALL_CONF" REQUIRE_SIGNED_UPGRADES)
+        _by=$(conf_value "$INSTALL_CONF" REQUIRE_SIGNED_SET_BY)
+    fi
+    [ -n "${ANETBBS_REGISTRY_HOST:-}" ] && _host=$ANETBBS_REGISTRY_HOST
+    [ -n "$_host" ] || _host=$REGISTRY_HOST_DEFAULT
+    if ! printf '%s\n' "$_host" | grep -qxE '[A-Za-z0-9.-]+(:[0-9]+)?'; then
+        warn "Invalid REGISTRY_HOST '$_host' -- using $REGISTRY_HOST_DEFAULT"; _host=$REGISTRY_HOST_DEFAULT
+    fi
+    if [ -n "${ANETBBS_REQUIRE_SIGNED_UPGRADES:-}" ]; then
+        if [ "$ANETBBS_REQUIRE_SIGNED_UPGRADES" = no ]; then _req=no; else _req=yes; fi
+        _by=operator
+    elif [ "$_req" = no ] && [ "$_by" = operator ]; then
+        :
+    else
+        _req=yes; _by=default
+    fi
+    install -d -o root -g wheel -m 0755 "$TRUST_DIR" || return 1
+    _tmp="$INSTALL_CONF.tmp.$$"
+    {
+        echo "# Written by install-freebsd.sh / update-freebsd.sh (root). Trusted by"
+        echo "# the web upgrade helper. Do not edit; re-run update-freebsd.sh."
+        echo "REGISTRY_HOST=$_host"
+        echo "REQUIRE_SIGNED_UPGRADES=$_req"
+        echo "REQUIRE_SIGNED_SET_BY=$_by"
+    } > "$_tmp" && chown root:wheel "$_tmp" && chmod 0644 "$_tmp" && mv -f "$_tmp" "$INSTALL_CONF"
+}
+
+# The release trust files from deploy/: trusted signing keys, revoked
+# keys and never-install digests. A file with no entries removes the
+# installed copy, so a later release can withdraw a key.
+install_release_trust() {
+    install -d -o root -g wheel -m 0755 "$TRUST_DIR" || return 1
+    for _f in release-signers release-revoked-keys release-denylist; do
+        _src="$SOURCE_DIR/deploy/$_f"
+        { [ -f "$_src" ] && [ ! -L "$_src" ]; } || continue
+        if ! grep -qv '^[[:space:]]*\(#\|$\)' "$_src"; then
+            rm -f "$TRUST_DIR/$_f"; continue
+        fi
+        install -o root -g wheel -m 0644 "$_src" "$TRUST_DIR/.$_f.new" \
+            && mv -f "$TRUST_DIR/.$_f.new" "$TRUST_DIR/$_f" || return 1
+    done
+}
+
+# Record the installed release where only root can change it; the web
+# upgrade helper installs only releases newer than this.
+release_state_read() {
+    root_file_ok "$RELEASE_STATE" || return 1
+    _v=$(conf_value "$RELEASE_STATE" INSTALLED_VERSION)
+    stable_version "$_v" && printf '%s\n' "$_v"
+}
+release_state_write() {   # release_state_write VERSION [SHA256]
+    stable_version "$1" || return 1
+    _sha=${2:-}
+    printf '%s\n' "$_sha" | grep -qxE '[0-9a-f]{64}' || _sha=""
+    install -d -o root -g wheel -m 0755 "$(dirname "$RELEASE_STATE")" || return 1
+    _tmp="$(dirname "$RELEASE_STATE")/.release-state.$$"
+    {
+        echo "# Written by install-freebsd.sh / update-freebsd.sh (root)."
+        echo "INSTALLED_VERSION=$1"
+        echo "INSTALLED_SHA256=$_sha"
+        echo "RECORDED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    } > "$_tmp" && chown root:wheel "$_tmp" && chmod 0644 "$_tmp" && mv -f "$_tmp" "$RELEASE_STATE"
+}
+
+# Everything the web admin's upgrade and restore need, after the sudo rule.
+setup_web_upgrade() {
+    install_root_wrappers || return 0
+    write_install_conf || warn "Could not write $INSTALL_CONF -- web upgrades will refuse to run"
+    install_release_trust || warn "Could not install the release trust files in $TRUST_DIR -- web upgrades will refuse to run"
+    if [ "$(conf_value "$INSTALL_CONF" REQUIRE_SIGNED_UPGRADES)" = no ]; then
+        warn "Web upgrades accept UNSIGNED releases from $(conf_value "$INSTALL_CONF" REGISTRY_HOST) (set by an operator)."
+    else
+        ok "Web upgrades accept only releases signed by a key in $TRUST_DIR/release-signers."
+    fi
+}
+
+# Once the new release is up: record it (the web upgrade helper checks
+# this). Returns non-zero only when recording a stable version failed.
+record_release() {   # record_release VERSION
+    if ! stable_version "$1"; then
+        warn "Release version '$1' is not a stable vX.Y.Z -- web upgrades stay off until one is installed"
+        return 0
+    fi
+    if release_state_write "$1" "${ANETBBS_RELEASE_SHA256:-}"; then
+        ok "Installed release recorded: $1 ($RELEASE_STATE)"
+    else
+        bad "Could not record the installed release in $RELEASE_STATE"; return 1
+    fi
 }

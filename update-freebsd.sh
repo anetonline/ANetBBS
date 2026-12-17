@@ -77,8 +77,17 @@ _vcmp() {
         for (i = 1; i <= n; i++) { if (x[i] + 0 < y[i] + 0) { print -1; exit } if (x[i] + 0 > y[i] + 0) { print 1; exit } }
         print 0 }'
 }
-if [ "$OLD_VERSION" != unknown ] && [ -n "$NEW_VERSION" ] && [ "$(_vcmp "$NEW_VERSION" "$OLD_VERSION")" = -1 ]; then
-    warn "Installing $NEW_VERSION over the newer $OLD_VERSION (operator downgrade)."
+# The root-owned record of the installed release decides direction when
+# there is one; INSTALL_DIR/VERSION is the service user's to change.
+PREV_RECORDED=$(release_state_read 2>/dev/null || true)
+[ -n "$PREV_RECORDED" ] || PREV_RECORDED=$OLD_VERSION
+if [ "$PREV_RECORDED" != unknown ] && [ -n "$NEW_VERSION" ]; then
+    _cmp=$(_vcmp "$NEW_VERSION" "$PREV_RECORDED")
+    if [ "${ANETBBS_UPGRADE_RUN:-}" = 1 ] && [ "$_cmp" != 1 ]; then
+        fail "Web upgrades only move forward: $NEW_VERSION is not newer than the installed $PREV_RECORDED."; exit 1
+    elif [ "$_cmp" = -1 ]; then
+        warn "Installing $NEW_VERSION over the newer $PREV_RECORDED (operator downgrade)."
+    fi
 fi
 
 install -d -o root -g wheel -m 0755 "$VAR_DIR"
@@ -158,6 +167,9 @@ for f in $SERVICES anetbbs_portacl; do
 done
 [ -f "$SUDOERS_FILE" ] && cp -p "$SUDOERS_FILE" "$ROLLBACK_DIR/sudoers"
 [ -f "$NEWSYSLOG_FILE" ] && cp -p "$NEWSYSLOG_FILE" "$ROLLBACK_DIR/newsyslog"
+for _w in run_upgrade.sh run_restore.sh; do
+    [ -f "$WRAPPER_DIR/$_w" ] && cp -p "$WRAPPER_DIR/$_w" "$ROLLBACK_DIR/$_w"
+done
 ok "System files copied (root-only): $ROLLBACK_DIR"
 ls -1d "$VAR_DIR"/rollback/*/ 2>/dev/null | sort | sed -e :a -e '$d;N;2,3ba' -e 'P;D' | xargs rm -rf
 
@@ -382,6 +394,7 @@ for s in $SERVICES; do
     if [ -f "$RC_DIR/$s" ] || rc_enabled "$s"; then install_rc_script "$s" && ok "rc.d: $s"; fi
 done
 install_sudoers
+setup_web_upgrade
 install_newsyslog
 apply_low_ports "$ENV_FILE"
 
@@ -470,8 +483,11 @@ if $CRITICAL_FAILED; then
         [ -f "$ROLLBACK_DIR/rc.$f" ] && cp -p "$ROLLBACK_DIR/rc.$f" "$RC_DIR/$f"
     done
     [ -f "$ROLLBACK_DIR/sudoers" ] && cp -p "$ROLLBACK_DIR/sudoers" "$SUDOERS_FILE"
+    for _w in run_upgrade.sh run_restore.sh; do
+        [ -f "$ROLLBACK_DIR/$_w" ] && cp -p "$ROLLBACK_DIR/$_w" "$WRAPPER_DIR/$_w"
+    done
     [ -f "$ROLLBACK_DIR/newsyslog" ] && cp -p "$ROLLBACK_DIR/newsyslog" "$NEWSYSLOG_FILE"
-    ok "rc.d scripts, sudo rule and log rotation restored"
+    ok "rc.d scripts, sudo rule, web helpers and log rotation restored"
     for s in $TO_START; do service "$s" onestart >/dev/null 2>&1; done
     if web_healthy; then ok "The web service is answering again on the previous version"
     else bad "The web service is still not answering -- see /var/log/anetbbs/anetbbs-web.log"; fi
@@ -480,6 +496,8 @@ if $CRITICAL_FAILED; then
     echo "  To retry: sh update-freebsd.sh (as root)."
     exit 1
 fi
+
+record_release "$NEW_VERSION" || exit 1
 
 printf '\n%s%s  Update Complete! (%s -> %s)%s\n\n' "$BOLD" "$CYAN" "$OLD_VERSION" "${NEW_VERSION:-unknown}" "$NC"
 echo "  Backup stored at: $BACKUP_DIR"

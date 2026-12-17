@@ -82,30 +82,43 @@ RCD_SUDOERS = '/usr/local/etc/sudoers.d/anetbbs'
 
 def _check_sudo_escalation_rcd():
     """FreeBSD: the web admin's service buttons run
-    ``sudo -n /usr/sbin/service <name> one{start,stop,restart}``. Ask sudo
-    (``-l`` only lists, runs nothing) whether it would allow one of them.
-    There is no web upgrade on FreeBSD (update-freebsd.sh runs as root)."""
+    ``sudo -n /usr/sbin/service <name> one{start,stop,restart}`` and its
+    Upgrade button runs the root-owned wrapper
+    (``deploy/freebsd/run_upgrade.sh``). Ask sudo (``-l`` only lists, runs
+    nothing) whether it would allow both, the upgrade probed with the same
+    command builder the button uses."""
     from .. import rcd
-    probe = [rcd.SERVICE_CMD, rcd.rc_name('anetbbs-web'), 'onerestart']
-    name = 'sudo for the service buttons'
-    try:
-        r = subprocess.run(['sudo', '-n', '-l'] + probe,
-                           capture_output=True, text=True, timeout=5)
-    except FileNotFoundError:
-        return _check(name, 'fail', 'sudo not installed',
-                      'pkg install sudo, then install deploy/freebsd/sudoers.anetbbs '
-                      f'as {RCD_SUDOERS}.')
-    except subprocess.TimeoutExpired:
-        return _check(name, 'warn', 'sudo -n -l timed out after 5s',
-                      'Check whether sudo itself is hanging.')
-    if r.returncode == 0:
-        return _check(name, 'ok', 'sudoers allows ' + ' '.join(probe))
-    return _check(name, 'warn',
-                  'sudo would refuse ' + ' '.join(probe) + ': '
-                  + (r.stderr or '').strip()[:200],
-                  f'Install deploy/freebsd/sudoers.anetbbs as {RCD_SUDOERS} '
-                  '(root:wheel, mode 440). Until then start, stop and restart '
-                  'the services over SSH with service(8).')
+    from .privileged_paths import UPGRADE_WRAPPER
+    name = 'sudo for the service buttons and upgrades'
+    fix = (f'Re-run update-freebsd.sh as root: it installs {RCD_SUDOERS} '
+           f'and {UPGRADE_WRAPPER}. Until then start, stop and restart the '
+           'services over SSH with service(8), and upgrade from a shell.')
+    probes = [[rcd.SERVICE_CMD, rcd.rc_name('anetbbs-web'), 'onerestart']]
+    if os.path.isfile(UPGRADE_WRAPPER):
+        from .upgrades import build_upgrade_cmd  # local import: upgrades.py imports from this module
+        probes.append(build_upgrade_cmd(UPGRADE_WRAPPER, 'v0.0.0-preflight-probe',
+                                        'https://example.invalid/preflight-probe.tar.gz',
+                                        '0' * 64))
+    refused = []   # (status, detail): the upgrade refused is a fail, a button a warning
+    for probe in probes:
+        try:
+            r = subprocess.run(['sudo', '-n', '-l'] + probe,
+                               capture_output=True, text=True, timeout=5)
+        except FileNotFoundError:
+            return _check(name, 'fail', 'sudo not installed', 'pkg install sudo. ' + fix)
+        except subprocess.TimeoutExpired:
+            return _check(name, 'warn', 'sudo -n -l timed out after 5s',
+                          'Check whether sudo itself is hanging.')
+        if r.returncode != 0:
+            refused.append(('fail' if probe[0] == UPGRADE_WRAPPER else 'warn',
+                            'sudo would refuse ' + ' '.join(probe[:3]) + ': '
+                            + (r.stderr or '').strip()[:200]))
+    if refused:
+        status = 'fail' if any(st == 'fail' for st, _ in refused) else 'warn'
+        return _check(name, status, '; '.join(d for _, d in refused), fix)
+    if len(probes) == 1:
+        return _check(name, 'warn', f'upgrade wrapper not at {UPGRADE_WRAPPER}', fix)
+    return _check(name, 'ok', f'sudoers allows the service buttons and {UPGRADE_WRAPPER}')
 
 
 def _check_data_owned_by_service_user(cfg):
@@ -513,6 +526,22 @@ def _check_anetbbs_install_sentinel():
                   'Re-run update.sh, which writes this sentinel.')
 
 
+# What deploy/freebsd/run_upgrade.sh trusts, written by
+# install-freebsd.sh / update-freebsd.sh (deploy/freebsd/common.sh).
+RCD_INSTALL_CONF = '/usr/local/etc/anetbbs/install.conf'
+RCD_RELEASE_STATE = '/var/db/anetbbs/release-state'
+
+
+def _check_upgrade_records_rcd():
+    name = 'web upgrade records'
+    missing = [p for p in (RCD_INSTALL_CONF, RCD_RELEASE_STATE) if not os.path.isfile(p)]
+    if missing:
+        return _check(name, 'warn', 'missing: ' + ', '.join(missing)
+                      + ' -- the Upgrade button will refuse to run',
+                      'Re-run update-freebsd.sh as root, which writes them.')
+    return _check(name, 'ok', f'{RCD_INSTALL_CONF}, {RCD_RELEASE_STATE}')
+
+
 def _run_all(cfg):
     checks: List[dict] = []
     checks.append(_check_version(cfg))
@@ -532,9 +561,9 @@ def _run_all(cfg):
     checks.append(_check_secret_key(cfg))
     if _RUNTIME == 'rcd':
         checks.append(_check_low_ports_rcd(cfg))
-    if _RUNTIME != 'rcd':
-        # The marker only serves the Linux upgrade wrapper; FreeBSD
-        # updates with update-freebsd.sh, run as root.
+    if _RUNTIME == 'rcd':
+        checks.append(_check_upgrade_records_rcd())
+    else:
         checks.append(_check_anetbbs_install_sentinel())
     return checks
 

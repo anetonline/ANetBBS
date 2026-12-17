@@ -228,21 +228,41 @@ class PreflightRcdTests(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
-    def test_probes_the_service_button_command(self):
-        with mock.patch.object(self.pf.subprocess, 'run',
-                               return_value=SimpleNamespace(returncode=0, stdout='', stderr='')) as run:
+    def _sudo_check(self, returncodes, wrapper_present=True):
+        rcs = iter(returncodes)
+        def fake_run(argv, **kw):
+            return SimpleNamespace(returncode=next(rcs), stdout='',
+                                   stderr='sudo: a password is required')
+        with mock.patch.object(self.pf.os.path, 'isfile', return_value=wrapper_present), \
+                mock.patch.object(self.pf.subprocess, 'run', side_effect=fake_run) as run:
             c = self.pf._check_sudo_escalation({})
-        self.assertEqual(c['status'], 'ok')
-        self.assertEqual(run.call_args[0][0],
-                         ['sudo', '-n', '-l', '/usr/sbin/service', 'anetbbs_web', 'onerestart'])
+        return c, [ca[0][0] for ca in run.call_args_list]
 
-    def test_refused_is_a_warning_naming_the_sudoers_file(self):
-        with mock.patch.object(self.pf.subprocess, 'run',
-                               return_value=SimpleNamespace(returncode=1, stdout='',
-                                                            stderr='sudo: a password is required')):
-            c = self.pf._check_sudo_escalation({})
-        self.assertEqual(c['status'], 'warn')
+    def test_probes_the_service_button_and_the_real_upgrade_command(self):
+        from anetbbs.web.upgrades import build_upgrade_cmd
+        c, argvs = self._sudo_check([0, 0])
+        self.assertEqual(c['status'], 'ok')
+        self.assertEqual(argvs[0], ['sudo', '-n', '-l', '/usr/sbin/service', 'anetbbs_web', 'onerestart'])
+        self.assertEqual(argvs[1][:3], ['sudo', '-n', '-l'])
+        self.assertEqual(argvs[1][3:], build_upgrade_cmd(
+            '/usr/local/libexec/anetbbs/run_upgrade.sh', 'v0.0.0-preflight-probe',
+            'https://example.invalid/preflight-probe.tar.gz', '0' * 64))
+
+    def test_refused_upgrade_is_a_failure_the_install_route_stops_on(self):
+        c, _ = self._sudo_check([0, 1])
+        self.assertEqual(c['status'], 'fail')
         self.assertIn('/usr/local/etc/sudoers.d/anetbbs', json_dump(c))
+
+    def test_refused_service_button_alone_is_a_warning(self):
+        c, argvs = self._sudo_check([1, 0])
+        self.assertEqual(c['status'], 'warn')
+        self.assertEqual(len(argvs), 2)   # the upgrade is still probed
+
+    def test_missing_wrapper_is_a_warning(self):
+        c, argvs = self._sudo_check([0], wrapper_present=False)
+        self.assertEqual(c['status'], 'warn')
+        self.assertIn('run_upgrade.sh', json_dump(c))
+        self.assertEqual(len(argvs), 1)
 
     def test_sudoers_path_and_no_linux_upgrade_marker(self):
         with mock.patch.object(self.pf.os.path, 'exists', return_value=False):
@@ -255,9 +275,17 @@ class PreflightRcdTests(unittest.TestCase):
                                  _check_sudo_escalation=stub, _check_port_consistency=stub,
                                  _check_listener=stub, _check_sudoers=stub,
                                  _check_federation_reachable=stub, _check_secret_key=stub,
-                                 _check_anetbbs_install_sentinel=lambda: names.append('sentinel')):
+                                 _check_anetbbs_install_sentinel=lambda: names.append('sentinel'),
+                                 _check_upgrade_records_rcd=lambda: names.append('records'),
+                                 _check_low_ports_rcd=stub):
             self.pf._run_all({})
-        self.assertEqual(names, [])
+        self.assertEqual(names, ['records'])
+
+    def test_upgrade_records_check(self):
+        with mock.patch.object(self.pf.os.path, 'isfile', return_value=False):
+            self.assertEqual(self.pf._check_upgrade_records_rcd()['status'], 'warn')
+        with mock.patch.object(self.pf.os.path, 'isfile', return_value=True):
+            self.assertEqual(self.pf._check_upgrade_records_rcd()['status'], 'ok')
 
 
 def json_dump(obj):
@@ -476,8 +504,18 @@ class SudoersTests(unittest.TestCase):
                 for v in ('onestart', 'onestop', 'onerestart')]
         self.assertEqual(sorted(cmds), sorted(want))
         body = '\n'.join(l for l in text.splitlines() if not l.startswith('#'))
-        self.assertNotIn('*', body)
-        self.assertIn('anetbbs ALL=(root) NOPASSWD: ANETBBS_SERVICES', text)
+        # The only wildcards: the two root-owned helpers' arguments.
+        self.assertEqual(sorted(re.findall(r'(\S+) \*', body)),
+                         ['/usr/local/libexec/anetbbs/run_restore.sh',
+                          '/usr/local/libexec/anetbbs/run_upgrade.sh'])
+        self.assertIn('anetbbs ALL=(root) NOPASSWD: ANETBBS_SERVICES, ANETBBS_HELPERS', text)
+
+    def test_helpers_match_the_web_admins_paths(self):
+        from anetbbs.web import privileged_paths as pp
+        text = (FREEBSD / 'sudoers.anetbbs').read_text()
+        for path in (pp.UPGRADE_WRAPPER, pp.RESTORE_WRAPPER):
+            self.assertIn(path + ' *', text)
+            self.assertTrue((FREEBSD / os.path.basename(path)).is_file(), path)
 
     def test_covers_every_web_admin_verb(self):
         self.assertEqual(set(control._RCD_VERBS), set(control.VALID_ACTIONS))

@@ -1,8 +1,9 @@
 # /usr/local/etc/sudoers.d/anetbbs (FreeBSD)
 #
 # Lets the ANetBBS web admin (running as the anetbbs user) start, stop and
-# restart its own rc.d services, and nothing else. Every allowed command is
-# spelled out in full: no wildcards.
+# restart its own rc.d services, and run the two root-owned helpers behind
+# its Upgrade and Backups pages. The service commands are spelled out in
+# full. The helpers take arguments, and check every one themselves.
 #
 # Check it before installing: visudo -cf deploy/freebsd/sudoers.anetbbs
 
@@ -26,4 +27,10 @@ Cmnd_Alias ANETBBS_SERVICES = \
     /usr/sbin/service anetbbs_mail onestop, \
     /usr/sbin/service anetbbs_mail onerestart
 
-anetbbs ALL=(root) NOPASSWD: ANETBBS_SERVICES
+# /usr/local/libexec/anetbbs is root's, so the service user can't change
+# what these run (install-freebsd.sh / update-freebsd.sh install them).
+Cmnd_Alias ANETBBS_HELPERS = \
+    /usr/local/libexec/anetbbs/run_upgrade.sh *, \
+    /usr/local/libexec/anetbbs/run_restore.sh *
+
+anetbbs ALL=(root) NOPASSWD: ANETBBS_SERVICES, ANETBBS_HELPERS

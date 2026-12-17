@@ -448,7 +448,8 @@ def index():
                            upstream_url=_upstream_url(cfg),
                            upstream_error=err,
                            newer=newer,
-                           rollback_candidates=[])   # web rollback disabled (see rollback())
+                           rollback_candidates=[],   # web rollback disabled (see rollback())
+                           updater='update-freebsd.sh' if _RUNTIME == 'rcd' else 'update.sh')
 
 
 @upgrades_admin_bp.route('/check', methods=['POST'])
@@ -618,12 +619,9 @@ def install():
         return jsonify({'ok': False,
                         'error': 'already at or ahead of upstream'}), 409
 
-    if _RUNTIME == 'rcd':
-        # FreeBSD updates with its own update-freebsd.sh, run from a shell.
-        return jsonify({'ok': False,
-                        'error': 'upgrading from the web admin is not available '
-                                 'on FreeBSD yet: run update-freebsd.sh as root'}), 501
-    if _RUNTIME != 'systemd':
+    # FreeBSD (rcd) upgrades like systemd installs: sudo runs the root-owned
+    # wrapper (deploy/freebsd/run_upgrade.sh), which runs update-freebsd.sh.
+    if _RUNTIME not in ('systemd', 'rcd'):
         return _install_container(target, upstream)
 
     wrapper = _wrapper_path(cfg)

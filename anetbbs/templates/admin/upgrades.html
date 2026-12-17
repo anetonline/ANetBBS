@@ -113,7 +113,7 @@
             Download &amp; install {{ upstream.version }}
           </button>
           <div class="upg-meta mt-2">
-            Runs <code>update.sh</code>. Web service restarts mid-flight —
+            Runs <code>{{ updater|default('update.sh') }}</code>. Web service restarts mid-flight —
             the log panel below stays accessible after gunicorn comes back.
           </div>
         </div>

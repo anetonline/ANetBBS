@@ -131,14 +131,14 @@ if [ "$MODE" = uninstall ]; then
         [ -n "$_rest" ] || sysrc -q -f /boot/loader.conf -x mac_portacl_load >/dev/null 2>&1
     fi
     sysrc -q -x anetbbs_dir anetbbs_service_user anetbbs_portacl_enable anetbbs_portacl_ports >/dev/null 2>&1
-    info "Removing nginx site, sudo rule and log rotation..."
+    info "Removing nginx site, sudo rule, web helpers and log rotation..."
     if [ -f "$NGINX_SITE" ]; then
         rm -f "$NGINX_SITE"
         sed -i '' '/^[[:space:]]*include anetbbs.conf;/d' "$NGINX_CONF" 2>/dev/null
         service nginx onestatus >/dev/null 2>&1 && service nginx reload >/dev/null 2>&1
     fi
-    rm -f "$SUDOERS_FILE" "$NEWSYSLOG_FILE"
-    rm -rf /var/run/anetbbs /var/log/anetbbs /var/db/anetbbs
+    rm -f "$SUDOERS_FILE" "$NEWSYSLOG_FILE" /var/run/anetbbs-upgrade.lock /var/run/anetbbs-restore.lock
+    rm -rf /var/run/anetbbs /var/log/anetbbs /var/db/anetbbs "$WRAPPER_DIR" "$TRUST_DIR"
     info "Removing install directory..."
     rm -rf -- "$REAL_UNI_DIR"
     for n in anetbbs anetbbs-web anetbbs-install anetbbs-upgrade anetbbs-symlinks \
@@ -794,6 +794,7 @@ for s in $SERVICES; do
 done
 
 install_sudoers
+setup_web_upgrade
 install_newsyslog
 apply_low_ports "$ENV_FILE"
 
@@ -941,6 +942,7 @@ fi
 # ---------------------------------------------------------------- health
 
 step "Running health checks"
+record_release "$(tr -d '[:space:]' < "$SOURCE_DIR/VERSION" 2>/dev/null)" || warn "Web upgrades stay off until update-freebsd.sh records the installed release"
 if web_healthy; then
     ok "Web server responding on port $WEB_PORT"; set_status web_health ok
 else
