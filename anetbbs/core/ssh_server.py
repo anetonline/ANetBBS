@@ -59,14 +59,30 @@ class _SshStreamReader:
     """Adapts an asyncssh SSHReader to the asyncio StreamReader interface
     BBSSession expects (read/readline/at_eof returning bytes)."""
 
-    def __init__(self, ssh_reader):
+    def __init__(self, ssh_reader, on_resize=None):
         self._r = ssh_reader
+        # Called with (cols, rows) when the client resizes its window.
+        self.on_resize = on_resize
 
     async def read(self, n=-1):
-        try:
-            data = await self._r.read(n if n > 0 else 4096)
-        except (asyncssh.DisconnectError, asyncssh.ConnectionLost, asyncssh.BreakReceived):
-            return b''
+        while True:
+            try:
+                data = await self._r.read(n if n > 0 else 4096)
+                break
+            except asyncssh.TerminalSizeChanged as exc:
+                # The client resized its window (an SSH window-change
+                # request). asyncssh reports that by raising from the
+                # stdin read; it is not an error and the stream carries
+                # on, so record the new size (as telnet NAWS does) and
+                # keep reading. Letting it escape used to end the
+                # caller's session.
+                if self.on_resize is not None and exc.width > 0 and exc.height > 0:
+                    try:
+                        self.on_resize(exc.width, exc.height)
+                    except Exception:
+                        logger.debug('SSH resize callback failed', exc_info=True)
+            except (asyncssh.DisconnectError, asyncssh.ConnectionLost, asyncssh.BreakReceived):
+                return b''
         if isinstance(data, str):
             data = data.encode('utf-8', errors='replace')
         return data
@@ -192,6 +208,10 @@ def _make_process_handler(bbs_config):
                 session.window_size = (ts[0], ts[1])
         except Exception:
             pass
+
+        def _resized(cols, rows):
+            session.window_size = (cols, rows)
+        reader.on_resize = _resized
         try:
             await session.start()
         except Exception as exc:
