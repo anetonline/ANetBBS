@@ -207,7 +207,7 @@ class PollInProgressVisibilityTests(unittest.TestCase):
         status='running' must exist right after the peer authenticates
         -- well before any file transfer, session completion, or error."""
         from anetbbs.echomail import binkp_server as mod
-        from anetbbs.models import EchomailNetwork, EchomailMessage, EchomailPollLog, HatchQueue, FreqRequest, db
+        from anetbbs.models import BinkPNode, EchomailNetwork, EchomailMessage, EchomailPollLog, HatchQueue, FreqRequest, db
 
         network = _FakeEchomailNetwork(
             id=7, hub_address='1:200/100', network_type='binkp',
@@ -222,6 +222,7 @@ class PollInProgressVisibilityTests(unittest.TestCase):
         ]
 
         EchomailNetwork.query = _FakeQuery([network])
+        BinkPNode.query = _FakeQuery([])
         EchomailMessage.query = _FakeQuery([])
         HatchQueue.query = _FakeQuery([])
         FreqRequest.query = _FakeQuery([])
@@ -240,6 +241,7 @@ class PollInProgressVisibilityTests(unittest.TestCase):
                 asyncio.run(mod._handle_connection(reader, writer, '1:1/1', 'ANetBBS'))
         finally:
             del EchomailNetwork.query
+            del BinkPNode.query
             del EchomailMessage.query
             del EchomailPollLog.query
             del HatchQueue.query

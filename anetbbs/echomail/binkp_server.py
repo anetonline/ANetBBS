@@ -515,6 +515,47 @@ def _select_upstream_network(networks, password, challenge):
     return None, 'link unavailable'
 
 
+def _inbound_file_queue_keys(data_dir, peer_address, *, upstream_id=None, node_id=None):
+    """Return the address and spool directory with unambiguous ownership."""
+    from ..models import BinkPNode, EchomailNetwork
+
+    if not peer_address:
+        return '', ''
+
+    # A configured peer still owns its queued files while inactive. Only
+    # exclude the authenticated row, within its own table.
+    other_addresses = {
+        network.hub_address for network in EchomailNetwork.query.filter_by(network_type='binkp').all()
+        if network.id != upstream_id and network.hub_address
+    }
+    other_addresses.update(
+        node.ftn_address for node in BinkPNode.query.all()
+        if node.id != node_id and node.ftn_address
+    )
+    if peer_address in other_addresses:
+        logger.warning('BinkP: retaining Hatch, FREQ and spool for shared address %s', peer_address)
+        return '', ''
+
+    spool_dir = resolve_outbound_dir(data_dir, peer_address)
+    if not os.path.isdir(spool_dir):
+        return peer_address, ''
+    # Distinct address keys can converge through the sanitizer or filesystem.
+    for other_address in other_addresses:
+        other_dir = resolve_outbound_dir(data_dir, other_address)
+        try:
+            shared = spool_dir == other_dir or os.path.samefile(spool_dir, other_dir)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            logger.warning('BinkP: retaining spool for %s; cannot check directory for %s',
+                           peer_address, other_address)
+            return peer_address, ''
+        if shared:
+            logger.warning('BinkP: retaining shared spool for %s and %s', peer_address, other_address)
+            return peer_address, ''
+    return peer_address, spool_dir
+
+
 # ---------------------------------------------------------------------------
 # Per-connection session
 # ---------------------------------------------------------------------------
@@ -780,8 +821,7 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
     net_default_direct = False
     net_compress_outbound = False
     node_compress_outbound = False
-    # These file queues are keyed by address, without a network_id.
-    upstream_file_address = ''
+    restrict_inbound_files = False
     # id of the EchomailPollLog row created at session start (upstream
     # network sessions only -- see its creation site for why). None means
     # either no such row was created (downstream-node session) or the
@@ -821,12 +861,13 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
             net_id = network.id
             net_name = network.name
             remote_addr = network.hub_address
-            if any(other.id != net_id and other.hub_address.casefold() == remote_addr.casefold()
-                   for other in upstreams):
-                logger.warning('BinkP %s: shared upstream address %s; limiting transfer to mail',
+            restrict_inbound_files = any(
+                other.id != net_id and other.hub_address.casefold() == remote_addr.casefold()
+                for other in upstreams
+            )
+            if restrict_inbound_files:
+                logger.warning('BinkP %s: shared upstream address %s; limiting reception to mail',
                                peer, remote_addr)
-            else:
-                upstream_file_address = remote_addr
             # Capture these as plain scalars NOW, not the ORM object --
             # `network` was loaded inside this app_context, which closes
             # before the outbound .pkt gets built several hundred lines
@@ -1045,7 +1086,7 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
     # try/except/finally.
     try:
         recv_state = {'name': None, 'size': 0, 'buf': bytearray()}
-        if net_id is not None and downstream_node_id is None and not upstream_file_address:
+        if restrict_inbound_files:
             recv_state['mail_only'] = True
         inbound_files = []
         if net_id is not None and app.config.get('BINKP_DURABLE_ECHOMAIL', False):
@@ -1100,13 +1141,11 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
                         logger.warning('Hold-queue .pkt not accepted by %s — '
                                        'leaving pending for retry', remote_addr)
 
-                # Loose outbound-spool files (see binkp.py's
-                # resolve_outbound_dir docstring) keyed the same way as
-                # the HatchQueue lookup just below -- node.ftn_address,
-                # not remote_addr, for the same reason.
-                node_outbound_dir = resolve_outbound_dir(
-                    app.config.get('DATA_DIR') or 'data', node.ftn_address or '')
-                if os.path.isdir(node_outbound_dir):
+                file_address, node_outbound_dir = _inbound_file_queue_keys(
+                    app.config.get('DATA_DIR') or 'data', node.ftn_address,
+                    node_id=downstream_node_id,
+                )
+                if node_outbound_dir:
                     dir_sent, dir_failures = await _send_outbound_dir_items(
                         reader, writer, node_outbound_dir, peer,
                         recv_state, inbound_files, transcript=transcript)
@@ -1123,10 +1162,10 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
                 # only the first AKA the peer happened to claim during
                 # auth and isn't guaranteed byte-identical to it.
                 pending_hatch = (HatchQueue.query
-                                 .filter(HatchQueue.peer_address == (node.ftn_address or ''),
+                                 .filter(HatchQueue.peer_address == file_address,
                                          HatchQueue.status == 'pending')
                                  .order_by(HatchQueue.queued_at)
-                                 .all())
+                                 .all()) if file_address else []
                 if pending_hatch:
                     hatched_ids, hatch_failures = await _send_hatch_items(
                         reader, writer, pending_hatch, matched_our_address,
@@ -1145,12 +1184,12 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
 
                 from ..models import FreqRequest
                 pending_freqs = (FreqRequest.query
-                                 .filter_by(target_address=node.ftn_address or '',
+                                 .filter_by(target_address=file_address,
                                             status='pending')
-                                 .all())
+                                 .all()) if file_address else []
                 if pending_freqs:
                     freq_sent_ids, freq_failed_ids = await _send_freq_requests_async(
-                        reader, writer, pending_freqs, node.ftn_address,
+                        reader, writer, pending_freqs, file_address,
                         peer, recv_state, inbound_files, transcript=transcript)
                     if freq_sent_ids or freq_failed_ids:
                         for rid in freq_sent_ids:
@@ -1216,14 +1255,10 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
                         logger.warning('Outbound .pkt was not accepted by %s — '
                                        'leaving in queue for retry', remote_addr)
 
-                # Loose outbound-spool files (see binkp.py's
-                # resolve_outbound_dir docstring), keyed the same way as
-                # the HatchQueue lookup just below -- upstream_file_address,
-                # our upstream hub calling us instead of us dialing out.
-                net_outbound_dir = resolve_outbound_dir(
-                    app.config.get('DATA_DIR') or 'data', upstream_file_address,
-                ) if upstream_file_address else ''
-                if net_outbound_dir and os.path.isdir(net_outbound_dir):
+                file_address, net_outbound_dir = _inbound_file_queue_keys(
+                    app.config.get('DATA_DIR') or 'data', remote_addr, upstream_id=net_id,
+                )
+                if net_outbound_dir:
                     dir_sent, dir_failures = await _send_outbound_dir_items(
                         reader, writer, net_outbound_dir, peer,
                         recv_state, inbound_files, transcript=transcript)
@@ -1245,10 +1280,10 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
                 # file echo we're subscribed to send upstream just sat in
                 # 'pending' forever unless we happened to poll out first.
                 pending_hatch = (HatchQueue.query
-                                 .filter(HatchQueue.peer_address == upstream_file_address,
+                                 .filter(HatchQueue.peer_address == file_address,
                                          HatchQueue.status == 'pending')
                                  .order_by(HatchQueue.queued_at)
-                                 .all()) if upstream_file_address else []
+                                 .all()) if file_address else []
                 if pending_hatch:
                     hatched_ids, hatch_failures = await _send_hatch_items(
                         reader, writer, pending_hatch, matched_our_address,
@@ -1267,12 +1302,12 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
 
                 from ..models import FreqRequest
                 pending_freqs = (FreqRequest.query
-                                 .filter_by(target_address=upstream_file_address,
+                                 .filter_by(target_address=file_address,
                                             status='pending')
-                                 .all()) if upstream_file_address else []
+                                 .all()) if file_address else []
                 if pending_freqs:
                     freq_sent_ids, freq_failed_ids = await _send_freq_requests_async(
-                        reader, writer, pending_freqs, upstream_file_address,
+                        reader, writer, pending_freqs, file_address,
                         peer, recv_state, inbound_files, transcript=transcript)
                     if freq_sent_ids or freq_failed_ids:
                         for rid in freq_sent_ids:

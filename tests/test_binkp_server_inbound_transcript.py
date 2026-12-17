@@ -201,7 +201,7 @@ def _minimal_fts_packet():
 class InboundTranscriptTests(unittest.TestCase):
     def test_inbound_session_saves_a_frame_by_frame_transcript(self):
         from anetbbs.echomail import binkp_server as mod
-        from anetbbs.models import EchomailNetwork, EchomailMessage, EchomailPollLog, HatchQueue, FreqRequest, db
+        from anetbbs.models import BinkPNode, EchomailNetwork, EchomailMessage, EchomailPollLog, HatchQueue, FreqRequest, db
 
         network = _FakeEchomailNetwork(
             id=1, hub_address='1:200/100', network_type='binkp',
@@ -217,6 +217,7 @@ class InboundTranscriptTests(unittest.TestCase):
         ]
 
         EchomailNetwork.query = _FakeQuery([network])
+        BinkPNode.query = _FakeQuery([])
         EchomailMessage.query = _FakeQuery([])
         session = _CapturingSession()
         EchomailPollLog.query = _LiveRowQuery(session.added, EchomailPollLog)
@@ -236,6 +237,7 @@ class InboundTranscriptTests(unittest.TestCase):
                 asyncio.run(mod._handle_connection(reader, writer, '1:1/1', 'ANetBBS'))
         finally:
             del EchomailNetwork.query
+            del BinkPNode.query
             del EchomailMessage.query
             del EchomailPollLog.query
             del HatchQueue.query

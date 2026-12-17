@@ -221,7 +221,7 @@ class EobSentBeforeReceiveTests(unittest.TestCase):
         patching _receive_files and checking the writer already has a
         CMD_EOB frame queued by the time it runs."""
         from anetbbs.echomail import binkp_server as mod
-        from anetbbs.models import EchomailNetwork, EchomailMessage, HatchQueue, FreqRequest, db
+        from anetbbs.models import BinkPNode, EchomailNetwork, EchomailMessage, HatchQueue, FreqRequest, db
 
         eob_sent_before_receive = []
 
@@ -249,6 +249,7 @@ class EobSentBeforeReceiveTests(unittest.TestCase):
         ]
 
         EchomailNetwork.query = _FakeQuery([network])
+        BinkPNode.query = _FakeQuery([])
         EchomailMessage.query = _FakeQuery([])
         HatchQueue.query = _FakeQuery([])
         FreqRequest.query = _FakeQuery([])
@@ -266,6 +267,7 @@ class EobSentBeforeReceiveTests(unittest.TestCase):
                 asyncio.run(mod._handle_connection(reader, writer, '1:1/1', 'ANetBBS'))
         finally:
             del EchomailNetwork.query
+            del BinkPNode.query
             del EchomailMessage.query
             del HatchQueue.query
             del FreqRequest.query
@@ -281,7 +283,7 @@ class EobSentBeforeReceiveTests(unittest.TestCase):
         file, the peer starts delivering ITS OWN file. Must not be
         silently dropped."""
         from anetbbs.echomail import binkp_server as mod
-        from anetbbs.models import EchomailNetwork, EchomailMessage, HatchQueue, FreqRequest, db
+        from anetbbs.models import BinkPNode, EchomailNetwork, EchomailMessage, HatchQueue, FreqRequest, db
 
         imported = []
 
@@ -309,6 +311,7 @@ class EobSentBeforeReceiveTests(unittest.TestCase):
         ]
 
         EchomailNetwork.query = _FakeQuery([network])
+        BinkPNode.query = _FakeQuery([])
         EchomailMessage.query = _FakeQuery([outbound_msg])
         HatchQueue.query = _FakeQuery([])
         FreqRequest.query = _FakeQuery([])
@@ -326,6 +329,7 @@ class EobSentBeforeReceiveTests(unittest.TestCase):
                 asyncio.run(mod._handle_connection(reader, writer, '1:1/1', 'ANetBBS'))
         finally:
             del EchomailNetwork.query
+            del BinkPNode.query
             del EchomailMessage.query
             del HatchQueue.query
             del FreqRequest.query

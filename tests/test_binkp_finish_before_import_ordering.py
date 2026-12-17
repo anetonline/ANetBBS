@@ -188,7 +188,7 @@ def _minimal_fts_packet():
 class FinishBeforeImportOrderingTests(unittest.TestCase):
     def test_finish_session_runs_before_import_pkt_payload(self):
         from anetbbs.echomail import binkp_server as mod
-        from anetbbs.models import EchomailNetwork, EchomailMessage, HatchQueue, FreqRequest, db
+        from anetbbs.models import BinkPNode, EchomailNetwork, EchomailMessage, HatchQueue, FreqRequest, db
 
         order = []
 
@@ -216,6 +216,7 @@ class FinishBeforeImportOrderingTests(unittest.TestCase):
         ]
 
         EchomailNetwork.query = _FakeQuery([network])
+        BinkPNode.query = _FakeQuery([])
         EchomailMessage.query = _FakeQuery([])
         HatchQueue.query = _FakeQuery([])
         FreqRequest.query = _FakeQuery([])
@@ -234,6 +235,7 @@ class FinishBeforeImportOrderingTests(unittest.TestCase):
                 asyncio.run(mod._handle_connection(reader, writer, '1:1/1', 'ANetBBS'))
         finally:
             del EchomailNetwork.query
+            del BinkPNode.query
             del EchomailMessage.query
             del HatchQueue.query
             del FreqRequest.query

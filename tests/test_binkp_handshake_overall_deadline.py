@@ -130,7 +130,7 @@ class BinkpHandshakeOverallDeadlineTests(unittest.TestCase):
         sends M_ADR + M_PWD right away must not be cut off just because
         the overall-deadline bookkeeping now runs on every iteration."""
         from anetbbs.echomail import binkp_server as mod
-        from anetbbs.models import EchomailNetwork, EchomailMessage, EchomailPollLog, HatchQueue, FreqRequest, db
+        from anetbbs.models import BinkPNode, EchomailNetwork, EchomailMessage, EchomailPollLog, HatchQueue, FreqRequest, db
 
         class _FakeColumn:
             def __init__(self, name):
@@ -230,6 +230,7 @@ class BinkpHandshakeOverallDeadlineTests(unittest.TestCase):
 
         session = _RecordingSession()
         EchomailNetwork.query = _FakeQuery([network])
+        BinkPNode.query = _FakeQuery([])
         EchomailMessage.query = _FakeQuery([])
         EchomailPollLog.query = _LiveRowQuery(session.added, EchomailPollLog)
         HatchQueue.query = _FakeQuery([])
@@ -247,6 +248,7 @@ class BinkpHandshakeOverallDeadlineTests(unittest.TestCase):
                 asyncio.run(mod._handle_connection(reader, writer, '1:1/1', 'ANetBBS'))
         finally:
             del EchomailNetwork.query
+            del BinkPNode.query
             del EchomailMessage.query
             del EchomailPollLog.query
             del HatchQueue.query

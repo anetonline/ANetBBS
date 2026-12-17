@@ -199,7 +199,7 @@ class ServerCrashStillLoggedTests(unittest.TestCase):
         the captured transcript must still be written, not silently
         lost."""
         from anetbbs.echomail import binkp_server as mod
-        from anetbbs.models import EchomailNetwork, EchomailMessage, EchomailPollLog, HatchQueue, FreqRequest, db
+        from anetbbs.models import BinkPNode, EchomailNetwork, EchomailMessage, EchomailPollLog, HatchQueue, FreqRequest, db
 
         async def _raising_receive_files(reader, writer, peer, state, files,
                                          transcript=None):
@@ -216,6 +216,7 @@ class ServerCrashStillLoggedTests(unittest.TestCase):
 
         session = _RecordingSession()
         EchomailNetwork.query = _FakeQuery([network])
+        BinkPNode.query = _FakeQuery([])
         EchomailMessage.query = _FakeQuery([])
         EchomailPollLog.query = _LiveRowQuery(session.added, EchomailPollLog)
         HatchQueue.query = _FakeQuery([])
@@ -235,6 +236,7 @@ class ServerCrashStillLoggedTests(unittest.TestCase):
                     asyncio.run(mod._handle_connection(reader, writer, '1:1/1', 'ANetBBS'))
         finally:
             del EchomailNetwork.query
+            del BinkPNode.query
             del EchomailMessage.query
             del EchomailPollLog.query
             del HatchQueue.query
@@ -260,7 +262,7 @@ class ServerCrashStillLoggedTests(unittest.TestCase):
         success-path logging in _import_and_log(), not the new
         error-path one."""
         from anetbbs.echomail import binkp_server as mod
-        from anetbbs.models import EchomailNetwork, EchomailMessage, EchomailPollLog, HatchQueue, FreqRequest, db
+        from anetbbs.models import BinkPNode, EchomailNetwork, EchomailMessage, EchomailPollLog, HatchQueue, FreqRequest, db
 
         network = _FakeEchomailNetwork(
             id=1, hub_address='1:200/100', network_type='binkp',
@@ -276,6 +278,7 @@ class ServerCrashStillLoggedTests(unittest.TestCase):
 
         session = _RecordingSession()
         EchomailNetwork.query = _FakeQuery([network])
+        BinkPNode.query = _FakeQuery([])
         EchomailMessage.query = _FakeQuery([])
         EchomailPollLog.query = _LiveRowQuery(session.added, EchomailPollLog)
         HatchQueue.query = _FakeQuery([])
@@ -293,6 +296,7 @@ class ServerCrashStillLoggedTests(unittest.TestCase):
                 asyncio.run(mod._handle_connection(reader, writer, '1:1/1', 'ANetBBS'))
         finally:
             del EchomailNetwork.query
+            del BinkPNode.query
             del EchomailMessage.query
             del EchomailPollLog.query
             del HatchQueue.query
