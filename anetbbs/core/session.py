@@ -3935,9 +3935,13 @@ class BBSSession:
                 await ui.list_boards()
             elif resp == 'E' and has_echo:
                 await ui.list_echo_areas()
+        except (CarrierLost, BrokenPipeError, ConnectionResetError,
+                ConnectionAbortedError):
+            # The caller hung up: unwind the session like any other read
+            # does, instead of carrying on into a dead connection.
+            raise
         except Exception:
             logger.exception('Terminal login message scan flow failed')
-            pass
 
     async def _show_pending_broadcasts(self):
         """Render any active sysop broadcasts as a banner on session entry.

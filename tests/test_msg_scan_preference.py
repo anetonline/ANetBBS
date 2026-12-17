@@ -58,7 +58,10 @@ class _FakeSession:
             raise AssertionError(
                 f'_FakeSession.read_line() called with prompt={prompt!r} but '
                 'the scripted response queue is empty')
-        return self._responses.pop(0)
+        response = self._responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        return response
 
     async def read_key_arrow(self):
         # list_pm_inbox()/list_threads() etc. now use the _rss_lightbar
@@ -281,6 +284,28 @@ class MsgScanPreferenceTests(unittest.TestCase):
         self.assertIn('YOU HAVE NEW NOTIFICATIONS', joined)
         self.assertNotIn('Read now?', joined,
                          'PETSCII sessions must not get the ANSI-native jump-in offer')
+
+    def test_caller_hanging_up_at_the_prompt_ends_the_session(self):
+        # A caller who drops at "Scan for new messages?" must unwind the
+        # session, the way every other read does. The scan's own broad
+        # except used to swallow the disconnect, so the session went on
+        # to draw broadcasts and the main menu into the dead connection
+        # and logged an ERROR traceback for an ordinary hang-up.
+        from anetbbs.core.session import CarrierLost
+        self._add_unread_pm()
+        for exc in (CarrierLost('client disconnected'), BrokenPipeError(),
+                    ConnectionResetError(), ConnectionAbortedError()):
+            with self.subTest(exc=type(exc).__name__):
+                session = _FakeSession(self.user_id, [exc], msg_scan_pref='ask')
+                with self.app.app_context(), \
+                        self.assertLogs('anetbbs.core.session', 'DEBUG') as logs:
+                    import logging
+                    logging.getLogger('anetbbs.core.session').debug('marker')
+                    with self.assertRaises(type(exc)):
+                        self._run(session)
+                self.assertEqual(
+                    [r for r in logs.records if r.levelno >= logging.ERROR], [],
+                    'a hang-up is not an error')
 
 
 if __name__ == '__main__':
