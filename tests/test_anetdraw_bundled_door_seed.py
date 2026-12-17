@@ -26,6 +26,7 @@ test_anetbbs_cfg_door_seed.py already uses for its own environment-
 dependent asset.
 """
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -68,13 +69,13 @@ class AnetdrawBinaryNameTests(unittest.TestCase):
         with patch.object(os, 'name', 'posix'), patch.object(sys, 'platform', 'linux'):
             self.assertTrue(_bundled_door_runs_here(sims))
 
-    def test_vendored_builds_are_all_v030(self):
+    def test_vendored_builds_are_all_v031(self):
         for name in ('anetdraw-x64', 'anetdraw-arm64', 'anetdraw-win64.exe',
                      'anetdraw-freebsd-x64'):
             path = REPO_ROOT / 'vendor' / 'games' / 'anetdraw' / name
             if not path.is_file():
                 self.skipTest('vendor/ not present (Docker CI image)')
-            self.assertIn(b'v0.3.0', path.read_bytes(), name)
+            self.assertIn(b'v0.3.1', path.read_bytes(), name)
 
     def test_aarch64_picks_arm64_binary(self):
         from anetbbs.web_app import _anetdraw_binary_name
@@ -93,6 +94,22 @@ class AnetdrawBinaryNameTests(unittest.TestCase):
         with patch.object(os, 'name', 'posix'), patch.object(sys, 'platform', 'linux'), \
                 patch('platform.machine', return_value='x86_64'):
             self.assertEqual(_anetdraw_binary_name(), 'anetdraw-x64')
+
+    def test_windows_bundle_leaves_out_every_non_windows_build(self):
+        # tools/windows/build-windows.ps1 copies the tree into the Windows
+        # bundle; the Linux and FreeBSD ANetDRAW builds must not ride along.
+        script = REPO_ROOT / 'tools' / 'windows' / 'build-windows.ps1'
+        draw = REPO_ROOT / 'vendor' / 'games' / 'anetdraw'
+        if not script.is_file() or not draw.is_dir():
+            self.skipTest('tools/ or vendor/ not present (Docker CI image)')
+        excluded = set()
+        for line in script.read_text(encoding='utf-8').splitlines():
+            if line.startswith('$exclude += @('):
+                excluded.update(re.findall(r"'([^']+)'", line))
+        others = sorted(p.name for p in draw.iterdir()
+                        if p.is_file() and not p.name.endswith('.exe'))
+        self.assertTrue(others)
+        self.assertEqual([n for n in others if n not in excluded], [])
 
     def test_freebsd_amd64_picks_the_native_freebsd_build(self):
         from anetbbs.web_app import _anetdraw_binary_name

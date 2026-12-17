@@ -55,8 +55,9 @@ Step "Copying the program files"
 # Never ship local state: settings, databases, logs, door trees, caches.
 $exclude = @('.env', '*.db', '*.db-wal', '*.db-shm', '*.log', '*.log.*', '__pycache__', '*.pyc', '.git')
 # Also left out: a runtime from an earlier test install, and the bundled
-# doors' Linux builds (ANetSIMS has no Windows build and isn't shipped).
-$exclude += @('anetdraw-x64', 'anetdraw-arm64')
+# doors' Linux and FreeBSD builds (ANetSIMS has no Windows build and isn't
+# shipped).
+$exclude += @('anetdraw-x64', 'anetdraw-arm64', 'anetdraw-freebsd-x64')
 $skipDirs = @('data', 'doors', 'logs', 'venv', 'build', 'python', 'node', 'dosbox-x', 'vendor\games\anetsims') | ForEach-Object { Join-Path $src $_ }
 robocopy $src $stage /E /NFL /NDL /NJH /NJS /NP /XD @skipDirs __pycache__ .git /XF $exclude | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
