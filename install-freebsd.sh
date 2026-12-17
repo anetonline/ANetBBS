@@ -15,43 +15,12 @@
 # ports below 1024 without running as root. The program never runs as
 # root; root only installs packages and system files.
 
-PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
-export PATH
-umask 022
-
-if [ -t 1 ]; then
-    RED=$(printf '\033[0;31m'); GREEN=$(printf '\033[0;32m'); YELLOW=$(printf '\033[1;33m')
-    CYAN=$(printf '\033[0;36m'); BOLD=$(printf '\033[1m'); DIM=$(printf '\033[2m'); NC=$(printf '\033[0m')
-else
-    RED=; GREEN=; YELLOW=; CYAN=; BOLD=; DIM=; NC=
-fi
-info() { printf '%s[INFO]%s  %s\n' "$GREEN" "$NC" "$*"; }
-warn() { printf '%s[WARN]%s  %s\n' "$YELLOW" "$NC" "$*"; }
-fail() { printf '%s[FAIL]%s  %s\n' "$RED" "$NC" "$*"; }
-step() { printf '\n%s%s-- %s --%s\n' "$CYAN" "$BOLD" "$*" "$NC"; }
-ok()   { printf '  %sOK%s   %s\n' "$GREEN" "$NC" "$*"; }
-skip() { printf '  %sskip%s %s\n' "$YELLOW" "$NC" "$*"; }
-bad()  { printf '  %sFAIL%s %s\n' "$RED" "$NC" "$*"; }
-
-# Component results for the summary: set_status KEY ok|fail
-set_status() { eval "STATUS_$(echo "$1" | tr -c 'a-zA-Z0-9\n' '_')=\$2"; }
-get_status() { eval "echo \"\${STATUS_$(echo "$1" | tr -c 'a-zA-Z0-9\n' '_'):-}\""; }
-
 SOURCE_DIR=$(cd "$(dirname "$0")" && pwd)
-PYTHON=/usr/local/bin/python3.12
+. "$SOURCE_DIR/deploy/freebsd/common.sh" || { echo "missing deploy/freebsd/common.sh" >&2; exit 1; }
 MRC_CLIENT_COMPAT_VERSION="1.3.9"   # the MRC hub's own numbering, see install.sh
-RC_DIR=/usr/local/etc/rc.d
-SUDOERS_FILE=/usr/local/etc/sudoers.d/anetbbs
-NEWSYSLOG_FILE=/usr/local/etc/newsyslog.conf.d/anetbbs.conf
-NGINX_SITE=/usr/local/etc/nginx/anetbbs.conf
-NGINX_CONF=/usr/local/etc/nginx/nginx.conf
-LE_DIR=/usr/local/etc/letsencrypt
-SERVICES="anetbbs_web anetbbs anetbbs_mrc_bridge anetbbs_finger anetbbs_binkp anetbbs_mail"
 
 DEF_BBS_NAME="ANetBBS"
 DEF_BBS_DESC="A Modern BBS System"
-DEF_SERVICE_USER="anetbbs"
-DEF_INSTALL_DIR="/usr/local/anetbbs"
 DEF_DOMAIN="localhost"
 DEF_WEB_PORT=5000
 DEF_TELNET_PORT=2233
@@ -60,11 +29,6 @@ DEF_ENABLE_TELNET="y"
 DEF_ENABLE_SSH="y"
 DEF_ENABLE_NGINX="y"
 DEF_ENABLE_SSL="n"
-
-lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
-
-# Run a command as the service user (never as root), with its own HOME.
-as_service() { sudo -u "$SERVICE_USER" -H -- "$@"; }
 
 # ---------------------------------------------------------------- checks
 
@@ -118,43 +82,6 @@ ask_secret() {   # ask_secret VAR "prompt" -- blank means generate one
         if [ "$_p1" = "$_p2" ]; then eval "$1=\$_p1"; return; fi
         warn "Passwords didn't match. Try again."
     done
-}
-
-# rc.conf value, with a default.
-rcvar() { _v=$(sysrc -n "$1" 2>/dev/null); [ -n "$_v" ] && echo "$_v" || echo "$2"; }
-
-# The rc.d grant of low ports (mac_portacl): ports from .env, applied
-# through the anetbbs_portacl rc.d script. Never lowers FreeBSD's own
-# root-only check unless mac_portacl is enforcing (the script checks).
-apply_low_ports() {   # apply_low_ports ENV_FILE
-    _on=-
-    for _s in $SERVICES; do
-        case "$(sysrc -n "${_s}_enable" 2>/dev/null)" in [Yy][Ee][Ss]) _on="$_on $_s" ;; esac
-    done
-    _ports=$("$PYTHON" -I "$SOURCE_DIR/anetbbs/portacl.py" ports "$1" $_on) || {
-        bad "could not read the ports from $1"; return 1; }
-    if [ -z "$_ports" ]; then
-        if [ -f "$RC_DIR/anetbbs_portacl" ]; then
-            service anetbbs_portacl onestop >/dev/null 2>&1
-            sysrc -q -x anetbbs_portacl_enable anetbbs_portacl_ports >/dev/null 2>&1
-            rm -f "$RC_DIR/anetbbs_portacl"
-        fi
-        ok "No ports below 1024 in use: nothing to grant"
-        set_status portacl ok
-        return 0
-    fi
-    install -o root -g wheel -m 555 "$SOURCE_DIR/deploy/freebsd/rc.d/anetbbs_portacl" "$RC_DIR/anetbbs_portacl"
-    sysrc -q -f /boot/loader.conf mac_portacl_load=YES >/dev/null
-    sysrc -q anetbbs_portacl_enable=YES anetbbs_portacl_ports="$_ports" >/dev/null
-    [ "$SERVICE_USER" = anetbbs ] || sysrc -q anetbbs_service_user="$SERVICE_USER" >/dev/null
-    if service anetbbs_portacl restart >/dev/null; then   # its errors still show
-        ok "$SERVICE_USER may bind: $_ports"
-        set_status portacl ok
-    else
-        bad "Could not grant the low ports ($_ports): those listeners will fail to start"
-        set_status portacl fail
-        return 1
-    fi
 }
 
 # ---------------------------------------------------------------- --ports
@@ -211,8 +138,8 @@ if [ "$MODE" = uninstall ]; then
         service nginx onestatus >/dev/null 2>&1 && service nginx reload >/dev/null 2>&1
     fi
     rm -f "$SUDOERS_FILE" "$NEWSYSLOG_FILE"
-    rm -rf /var/run/anetbbs
-    info "Removing install directory (service logs in /var/log/anetbbs are kept)..."
+    rm -rf /var/run/anetbbs /var/log/anetbbs /var/db/anetbbs
+    info "Removing install directory..."
     rm -rf -- "$REAL_UNI_DIR"
     for n in anetbbs anetbbs-web anetbbs-install anetbbs-upgrade anetbbs-symlinks \
              anetbbs-cleanup anetbbs-cfg anetbbs-monitor anetbbs-console; do
@@ -222,7 +149,7 @@ if [ "$MODE" = uninstall ]; then
     done
     info "Removing system user..."
     id "$UNI_USER" >/dev/null 2>&1 && pw userdel -n "$UNI_USER" 2>/dev/null
-    info "ANetBBS has been uninstalled. /var/log/anetbbs was left for you to keep or delete."
+    info "ANetBBS has been uninstalled."
     exit 0
 fi
 
@@ -835,8 +762,7 @@ for s in $SERVICES; do
 done
 install -d -o root -g wheel -m 755 /var/run/anetbbs
 install -d -o root -g "$SERVICE_USER" -m 750 /var/log/anetbbs
-[ "$INSTALL_DIR" = "$DEF_INSTALL_DIR" ] && sysrc -q -x anetbbs_dir >/dev/null 2>&1 || sysrc -q anetbbs_dir="$INSTALL_DIR" >/dev/null
-[ "$SERVICE_USER" = "$DEF_SERVICE_USER" ] && sysrc -q -x anetbbs_service_user >/dev/null 2>&1 || sysrc -q anetbbs_service_user="$SERVICE_USER" >/dev/null
+record_rcconf "$INSTALL_DIR" "$SERVICE_USER"
 
 # The services this install runs, like install.sh's systemd units.
 WANTED="anetbbs_web"
@@ -848,7 +774,7 @@ WANTED="anetbbs_web"
 for s in $SERVICES; do
     case " $WANTED " in
         *" $s "*)
-            install -o root -g wheel -m 555 "$SOURCE_DIR/deploy/freebsd/rc.d/$s" "$RC_DIR/$s"
+            install_rc_script "$s"
             sysrc -q "${s}_enable=YES" >/dev/null
             ok "$s" ;;
         *)
@@ -857,23 +783,8 @@ for s in $SERVICES; do
     esac
 done
 
-# The web admin's start/stop/restart buttons: exactly these commands.
-_sudo_tmp=$(mktemp -t anetbbs-sudoers)
-sed "s/^anetbbs ALL=/$SERVICE_USER ALL=/" "$SOURCE_DIR/deploy/freebsd/sudoers.anetbbs" > "$_sudo_tmp"
-if visudo -cf "$_sudo_tmp" >/dev/null 2>&1; then
-    install -d -m 750 /usr/local/etc/sudoers.d
-    install -o root -g wheel -m 440 "$_sudo_tmp" "$SUDOERS_FILE"
-    ok "sudo rule for the web admin's service buttons ($SUDOERS_FILE)"
-else
-    bad "sudoers rule failed visudo's check -- the web admin's service buttons won't work"
-fi
-rm -f "$_sudo_tmp"
-
-install -d -m 755 /usr/local/etc/newsyslog.conf.d
-sed "s/anetbbs:anetbbs/$SERVICE_USER:$SERVICE_USER/" "$SOURCE_DIR/deploy/freebsd/newsyslog.anetbbs.conf" > "$NEWSYSLOG_FILE"
-chmod 644 "$NEWSYSLOG_FILE"
-ok "Log rotation ($NEWSYSLOG_FILE)"
-
+install_sudoers
+install_newsyslog
 apply_low_ports "$ENV_FILE"
 
 if [ "$(get_status python)" != ok ]; then

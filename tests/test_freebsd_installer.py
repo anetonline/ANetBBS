@@ -22,6 +22,11 @@ from anetbbs import portacl, rcd  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 LINUX = (ROOT / 'install.sh').read_text()
 FREEBSD = (ROOT / 'install-freebsd.sh').read_text()
+COMMON = (ROOT / 'deploy/freebsd/common.sh').read_text()
+UPDATE = (ROOT / 'update-freebsd.sh').read_text()
+LINUX_UPDATE = (ROOT / 'update.sh').read_text()
+SCRIPTS = {'install-freebsd.sh': FREEBSD, 'update-freebsd.sh': UPDATE,
+           'deploy/freebsd/common.sh': COMMON}
 
 
 def _env_keys(script):
@@ -40,7 +45,7 @@ class InstallerParityTests(unittest.TestCase):
         self.assertEqual(dirs(FREEBSD), dirs(LINUX))
 
     def test_installs_every_rcd_service(self):
-        listed = re.search(r'^SERVICES="([^"]*)"', FREEBSD, re.M).group(1).split()
+        listed = re.search(r'^SERVICES="([^"]*)"', COMMON, re.M).group(1).split()
         self.assertEqual(sorted(listed), sorted(rcd.SERVICES.values()))
 
     def test_same_mrc_config_keys_as_linux(self):
@@ -71,31 +76,129 @@ class InstallerParityTests(unittest.TestCase):
             self.assertIn(name, FREEBSD)
 
     def test_posix_sh_only(self):
-        self.assertTrue(FREEBSD.startswith('#!/bin/sh\n'))
-        code = '\n'.join(l for l in FREEBSD.splitlines() if not l.lstrip().startswith('#'))
-        for bashism in ('[[ ', 'local ', 'declare ', 'source ', '<<<', 'echo -e', 'read -rp', '&>'):
-            self.assertNotIn(bashism, code, bashism)
+        for name, text in SCRIPTS.items():
+            if not name.startswith('deploy/'):
+                self.assertTrue(text.startswith('#!/bin/sh\n'), name)
+                self.assertIn('. "$SOURCE_DIR/deploy/freebsd/common.sh"', text, name)
+            code = '\n'.join(l for l in text.splitlines() if not l.lstrip().startswith('#'))
+            for bashism in ('[[ ', 'local ', 'declare ', 'source ', '<<<', 'echo -e',
+                            'read -rp', '&>', '${!', 'shopt', '$((10#'):
+                self.assertNotIn(bashism, code, (name, bashism))
 
     @unittest.skipUnless(shutil.which('sh'), 'no sh')
     def test_shell_syntax(self):
-        for path in (ROOT / 'install-freebsd.sh', ROOT / 'deploy/freebsd/rc.d/anetbbs_portacl'):
+        for path in [ROOT / n for n in SCRIPTS] + [ROOT / 'deploy/freebsd/rc.d/anetbbs_portacl']:
             r = subprocess.run(['sh', '-n', str(path)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, (path.name, r.stderr))
 
     @unittest.skipUnless((ROOT / '.git').exists() and shutil.which('git'), 'not a git checkout')
     def test_installer_executable_in_git(self):
-        out = subprocess.run(['git', 'ls-files', '-s', 'install-freebsd.sh',
+        out = subprocess.run(['git', 'ls-files', '-s', 'install-freebsd.sh', 'update-freebsd.sh',
                               'deploy/freebsd/rc.d/anetbbs_portacl'], cwd=ROOT,
                              capture_output=True, text=True, check=True).stdout
-        self.assertEqual([line.split()[0] for line in out.splitlines()], ['100755', '100755'])
+        self.assertEqual([line.split()[0] for line in out.splitlines()], ['100755'] * 3)
 
     def test_program_never_run_as_root(self):
         # Python only runs as root through the stdlib-only portacl.py,
         # isolated (-I); everything from the install dir runs as the user.
-        for line in FREEBSD.replace('\\\n', ' ').splitlines():
-            if re.search(r'"\$(VENV_DIR/bin/(pip|python)|PYTHON)"', line) and 'as_service' not in line:
-                self.assertIn('portacl.py', line, line)
-                self.assertIn('-I', line, line)
+        for name, text in SCRIPTS.items():
+            for line in text.replace('\\\n', ' ').splitlines():
+                if re.search(r'"\$(VENV_DIR/bin/(pip|python)|PYTHON)"', line) and 'as_service' not in line:
+                    self.assertIn('portacl.py', line, (name, line))
+                    self.assertIn('-I', line, (name, line))
+
+
+class UpdaterParityTests(unittest.TestCase):
+    def _excludes(self, text, marker):
+        return set(re.findall(r"--exclude='?([^'\s\\]+)'?", text[text.index(marker):][:3000]))
+
+    def test_code_sync_excludes_match_linux(self):
+        linux = self._excludes(LINUX_UPDATE, 'Syncing files from')
+        freebsd = set(re.findall(r'--exclude=(\S+)', UPDATE[UPDATE.index('CODE_EXCLUDES='):].split('"')[1]))
+        # the Linux sync's excludes are a subset of the snapshot/rollback set FreeBSD uses for all three
+        self.assertLessEqual(linux, freebsd)
+        snapshot = self._excludes(LINUX_UPDATE, 'Snapshotting current application code')
+        self.assertEqual(snapshot, freebsd)
+
+    def test_same_safety_aborts(self):
+        for path in ('data/anetbbs_dev.db', 'data/uploads', 'data/avatars', 'data/echomail',
+                     'data/personal_pages', 'data/ftp_root'):
+            self.assertIn(path, LINUX_UPDATE, path)
+            self.assertIn(path, UPDATE, path)
+        self.assertIn('-gt 500', UPDATE)
+
+    def test_same_trust_switches(self):
+        for name in ('ANETBBS_ALLOW_SERVICE_OWNED_SOURCE', 'ANETBBS_EXPECTED_VERSION',
+                     'ANETBBS_ALLOW_LETSENCRYPT_GROUP'):
+            self.assertIn(name, LINUX_UPDATE, name)
+            self.assertIn(name, UPDATE, name)
+
+    def test_backs_up_before_stopping(self):
+        self.assertLess(UPDATE.index('Step 2/9'), UPDATE.index('Step 3/9'))
+        for what in ('.env.bak', 'anetbbs.db.bak', 'anetbbs_dev.db.bak', '/code/', 'MANIFEST'):
+            self.assertIn(what, UPDATE, what)
+            self.assertIn(what, LINUX_UPDATE, what)
+
+    def test_rolls_back_everything_it_backed_up(self):
+        rollback = UPDATE[UPDATE.index('if $CRITICAL_FAILED; then'):]
+        for what in ('.env.bak', 'anetbbs.db.bak', 'anetbbs_dev.db.bak', '$BACKUP_DIR/code/',
+                     'rc.$f', '/sudoers', '/newsyslog'):
+            self.assertIn(what, rollback, what)
+
+    def test_uninstall_removes_what_install_and_update_create(self):
+        block = FREEBSD[FREEBSD.index('if [ "$MODE" = uninstall ]'):FREEBSD.index('# ---------------------------------------------------------------- questions')]
+        for what in ('"$SUDOERS_FILE"', '"$NEWSYSLOG_FILE"', '"$NGINX_SITE"', 'include anetbbs.conf',
+                     '/var/run/anetbbs', '/var/log/anetbbs', 'VAR_DIR_PLACEHOLDER',
+                     'anetbbs_portacl onestop', 'mac_portacl_load', 'pw userdel', '/usr/local/bin/$n'):
+            what = what.replace('VAR_DIR_PLACEHOLDER', re.search(r'^VAR_DIR=(\S+)', UPDATE, re.M).group(1))
+            self.assertIn(what, block, what)
+
+    def test_web_upgrade_points_here(self):
+        upgrades = (ROOT / 'anetbbs/web/upgrades.py').read_text()
+        self.assertIn('update-freebsd.sh', upgrades)
+
+
+class DbSchemaTests(unittest.TestCase):
+    def test_adds_missing_columns_only(self):
+        import sqlalchemy as sa
+        from anetbbs.installer import dbschema
+        md = sa.MetaData()
+        sa.Table('t', md, sa.Column('id', sa.Integer, primary_key=True),
+                 sa.Column('name', sa.String(20)),
+                 sa.Column('flag', sa.Boolean, nullable=False, default=True),
+                 sa.Column('count', sa.Integer, nullable=False, default=0),
+                 sa.Column('note', sa.Text, default="it's"),
+                 sa.Column('strict', sa.String, nullable=False))      # no default
+        sa.Table('new_table', md, sa.Column('id', sa.Integer, primary_key=True))
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'x.db')
+            import sqlite3
+            c = sqlite3.connect(path)
+            c.execute('create table t (id integer primary key, name text)')
+            c.execute("insert into t (name) values ('kept')")
+            c.commit(); c.close()
+            added = dbschema.add_missing_columns(path, md)
+            self.assertEqual(added, ['t.flag', 't.count', 't.note', 't.strict'])
+            c = sqlite3.connect(path)
+            row = c.execute('select name, flag, count, note, strict from t').fetchone()
+            tables = {r[0] for r in c.execute("select name from sqlite_master where type='table'")}
+            c.close()
+            self.assertEqual(row, ('kept', 1, 0, "it's", None))
+            self.assertNotIn('new_table', tables)      # create_all() makes new tables
+            self.assertEqual(dbschema.add_missing_columns(path, md), [])   # idempotent
+
+    def test_runs_against_the_real_models(self):
+        import sqlite3
+        from anetbbs.installer import dbschema
+        from anetbbs.models import db
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'x.db')
+            c = sqlite3.connect(path)
+            c.execute('create table users (id integer primary key, username text)')
+            c.commit(); c.close()
+            added = dbschema.add_missing_columns(path, db.metadata)
+            self.assertIn('users.is_admin', added)
+            self.assertTrue(all(a.startswith('users.') for a in added))
 
 
 class PortaclModuleTests(unittest.TestCase):

@@ -305,8 +305,8 @@ else
             && ok "cryptography reinstalled" || warn "cryptography reinstall failed"
     fi
     as_service find "$INSTALL_DIR" -xdev -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null
-    IMPORT_ERR=$(cd /tmp && as_service "$VENV_DIR/bin/python" -c "from anetbbs.main import main; from anetbbs.web_app import create_app; from anetbbs.core.ssh_server import start_ssh_server; print('OK')" 2>&1 | tail -5)
-    if [ "$IMPORT_ERR" = OK ]; then ok "Package imports verified"
+    IMPORT_ERR=$(cd /tmp && as_service env PYTHONWARNINGS=ignore "$VENV_DIR/bin/python" -c "from anetbbs.main import main; from anetbbs.web_app import create_app; from anetbbs.core.ssh_server import start_ssh_server; print('OK')" 2>&1 | tail -5)
+    if printf '%s\n' "$IMPORT_ERR" | grep -qx OK; then ok "Package imports verified"
     else warn "Package import check failed:"; printf '%s\n' "$IMPORT_ERR" | sed 's/^/    /'; fi
 fi
 
@@ -436,16 +436,21 @@ for s in $TO_START; do
         [ "$s" = anetbbs_web ] && CRITICAL_FAILED=true
     fi
 done
-case " $TO_START " in *" anetbbs_web "*)
-    WEB_PORT=$(env_port WEB_PORT 5000)
-    _health=false
+WEB_PORT=$(env_port WEB_PORT 5000)
+web_healthy() {   # up to ~30 s for /healthz to answer
     for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
         if _body=$(fetch -q -T 3 -o - "http://127.0.0.1:$WEB_PORT/healthz" 2>/dev/null) && [ -n "$_body" ]; then
-            _health=true; ok "Web health OK: $(printf '%s' "$_body" | cut -c1-120)"; break
+            return 0
         fi
         sleep 2
     done
-    $_health || { bad "The web service is not answering on port $WEB_PORT"; CRITICAL_FAILED=true; } ;;
+    return 1
+}
+case " $TO_START " in *" anetbbs_web "*)
+    # (service status reports daemon(8)'s supervisor, which keeps
+    # restarting a broken child: the health probe is the real check)
+    if web_healthy; then ok "Web health OK: $(printf '%s' "$_body" | cut -c1-120)"
+    else bad "The web service is not answering on port $WEB_PORT"; CRITICAL_FAILED=true; fi ;;
 esac
 case " $TO_START " in *" anetbbs_mrc_bridge "*)
     MRC_PORT=$(env_port MRC_BRIDGE_PORT 8080)
@@ -477,8 +482,11 @@ if $CRITICAL_FAILED; then
     [ -f "$ROLLBACK_DIR/newsyslog" ] && cp -p "$ROLLBACK_DIR/newsyslog" "$NEWSYSLOG_FILE"
     ok "rc.d scripts, sudo rule and log rotation restored"
     for s in $TO_START; do service "$s" onestart >/dev/null 2>&1; done
-    fail "Rollback complete. The pip packages were not rolled back (they are compatible either way)."
-    echo "  Logs: /var/log/anetbbs/anetbbs-web.log. To retry: sh update-freebsd.sh (as root)."
+    if web_healthy; then ok "The web service is answering again on the previous version"
+    else bad "The web service is still not answering -- see /var/log/anetbbs/anetbbs-web.log"; fi
+    fail "Rollback complete (.env, database, code and system files; the Python packages pip"
+    echo "  updated were not rolled back). Logs: /var/log/anetbbs/anetbbs-web.log."
+    echo "  To retry: sh update-freebsd.sh (as root)."
     exit 1
 fi
 
