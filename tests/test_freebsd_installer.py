@@ -149,7 +149,8 @@ class UpdaterParityTests(unittest.TestCase):
         block = FREEBSD[FREEBSD.index('if [ "$MODE" = uninstall ]'):FREEBSD.index('# ---------------------------------------------------------------- questions')]
         for what in ('"$SUDOERS_FILE"', '"$NEWSYSLOG_FILE"', '"$NGINX_SITE"', 'include anetbbs.conf',
                      '/var/run/anetbbs', '/var/log/anetbbs', 'VAR_DIR_PLACEHOLDER',
-                     'anetbbs_portacl onestop', 'mac_portacl_load', 'pw userdel', '/usr/local/bin/$n'):
+                     'anetbbs_portacl onestop', 'mac_portacl_load', 'pw userdel', '/usr/local/bin/$n',
+                     'renewal-hooks/deploy/anetbbs-ssl-cert-perms.sh'):
             what = what.replace('VAR_DIR_PLACEHOLDER', re.search(r'^VAR_DIR=(\S+)', UPDATE, re.M).group(1))
             self.assertIn(what, block, what)
 

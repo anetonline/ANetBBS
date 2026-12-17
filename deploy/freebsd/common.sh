@@ -109,3 +109,15 @@ apply_low_ports() {   # apply_low_ports ENV_FILE
         return 1
     fi
 }
+
+# Up to ~30 s for the web service's /healthz on WEB_PORT to answer (it
+# takes several seconds to start); the reply is left in $_body.
+web_healthy() {
+    for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        if _body=$(fetch -q -T 3 -o - "http://127.0.0.1:$WEB_PORT/healthz" 2>/dev/null) && [ -n "$_body" ]; then
+            return 0
+        fi
+        sleep 2
+    done
+    return 1
+}

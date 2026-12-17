@@ -437,15 +437,6 @@ for s in $TO_START; do
     fi
 done
 WEB_PORT=$(env_port WEB_PORT 5000)
-web_healthy() {   # up to ~30 s for /healthz to answer
-    for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-        if _body=$(fetch -q -T 3 -o - "http://127.0.0.1:$WEB_PORT/healthz" 2>/dev/null) && [ -n "$_body" ]; then
-            return 0
-        fi
-        sleep 2
-    done
-    return 1
-}
 case " $TO_START " in *" anetbbs_web "*)
     # (service status reports daemon(8)'s supervisor, which keeps
     # restarting a broken child: the health probe is the real check)

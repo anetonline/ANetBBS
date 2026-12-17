@@ -149,7 +149,17 @@ if [ "$MODE" = uninstall ]; then
     done
     info "Removing system user..."
     id "$UNI_USER" >/dev/null 2>&1 && pw userdel -n "$UNI_USER" 2>/dev/null
+    # Our certbot renewal hook goes; the certificate, the ssl-cert group
+    # and certbot's weekly renewal may serve other sites, so they stay.
+    for _le in "$LE_DIR" /etc/letsencrypt; do
+        rm -f "$_le/renewal-hooks/deploy/anetbbs-ssl-cert-perms.sh"
+    done
     info "ANetBBS has been uninstalled."
+    if [ -d "$LE_DIR/live" ]; then
+        echo "  Left in place: the Let's Encrypt certificate(s) in $LE_DIR, the ssl-cert group"
+        echo "  and weekly_certbot_enable in /etc/periodic.conf. To remove a certificate:"
+        echo "    certbot delete --cert-name <domain>"
+    fi
     exit 0
 fi
 
@@ -931,8 +941,7 @@ fi
 # ---------------------------------------------------------------- health
 
 step "Running health checks"
-sleep 2
-if fetch -q -T 5 -o /dev/null "http://127.0.0.1:${WEB_PORT}/" 2>/dev/null; then
+if web_healthy; then
     ok "Web server responding on port $WEB_PORT"; set_status web_health ok
 else
     bad "Web server not responding on port $WEB_PORT"; set_status web_health fail
