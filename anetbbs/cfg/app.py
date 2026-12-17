@@ -85,8 +85,29 @@ def _main_menu(stdscr):
         by_key[choice](stdscr)
 
 
+def log_to_file(app):
+    """Send log records to the BBS log file while the full-screen tool
+    runs. With no handler set up, Python writes warnings and errors to
+    stderr, which lands on top of the curses screen (a failed poll's
+    error line used to appear in the middle of a dialog). If the log
+    file can't be opened, the records are dropped instead; the screens
+    already report each action's outcome."""
+    import logging
+    from logging.handlers import RotatingFileHandler
+    try:
+        handler = RotatingFileHandler(app.config.get("LOG_FILE") or "bbs.log",
+                                      maxBytes=20 * 1024 * 1024, backupCount=5)
+        handler.setFormatter(logging.Formatter(
+            "%(asctime)s - %(name)s - %(levelname)s - %(message)s"))
+    except OSError:
+        handler = logging.NullHandler()
+    logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
+    return handler
+
+
 def main():
     app = create_minimal_app()
+    log_to_file(app)
     with app.app_context():
         try:
             curses.wrapper(_main_menu)
