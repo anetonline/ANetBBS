@@ -12,6 +12,7 @@ anetbbs-cfg; both use the same rules (anetbbs/core/*) as the web admin.
     anetbbs-admin poll NETWORK              poll an echomail network now
     anetbbs-admin door-errors [--clear]
     anetbbs-admin connection-test HOST [--ports SPEC]
+    anetbbs-admin addon list|install|enable|disable [ID]
 
 Started as root, it switches to the account that owns the BBS data first
 (see anetbbs/core/run_as.py). Run any command with --help for details.
@@ -322,6 +323,55 @@ def cmd_connection_test(app, args):
     return EXIT_OK if results and all(r["ok"] for r in results) else EXIT_FAIL
 
 
+# ---------------------------------------------------------------- add-ons
+
+def cmd_addon(app, args):
+    from anetbbs.web import addons as ad
+    if args.action == "list":
+        rows = []
+        for e in ad.ADDONS:
+            try:
+                installed = bool(e["installed_check"](app))
+            except Exception:
+                installed = False
+            mod = ad._toggle_module(e["id"]) if e.get("toggleable") else None
+            rows.append({"id": e["id"], "name": e["name"], "installed": installed,
+                         "enabled": bool(mod and mod.enabled(app.config)) if mod else None,
+                         "configured": bool(app.config.get(e["url_config_key"])),
+                         "url_setting": e["url_config_key"]})
+        _out(args, rows, "\n".join(
+            f"{r['id']:<16} {r['name']:<22} {'installed' if r['installed'] else 'not installed':<14}"
+            + ("" if r["enabled"] is None else ("on " if r["enabled"] else "off"))
+            + ("" if r["configured"] else f"  ({r['url_setting']} not set)") for r in rows))
+        return EXIT_OK
+    entry = ad.find_addon(args.id or "")
+    if entry is None:
+        raise CommandError(f"No add-on {args.id!r}; see: anetbbs-admin addon list")
+    if args.action == "install":
+        try:
+            installed, skipped = ad.install_addon_files(app, entry)
+        except ad.AddonInstallError as exc:
+            raise CommandError(str(exc)) from None
+        print(f"{entry['name']}: {installed} file(s) installed"
+              + (f", {skipped} skipped." if skipped else "."))
+        hint = ad.restart_hint(entry)
+        if hint:
+            print(hint)
+        if entry.get("usage"):
+            print(ad._os_text(entry["usage"]))
+        return EXIT_OK
+    mod = ad._toggle_module(entry["id"]) if entry.get("toggleable") else None
+    if mod is None:
+        raise CommandError(f"{entry['name']} has no on/off switch.")
+    on = args.action == "enable"
+    if on and not entry["installed_check"](app):
+        raise CommandError(f"Install {entry['name']} before enabling it.")
+    mod.set_enabled(app.config, on)
+    print(ad._os_text(entry.get("toggle_on_msg" if on else "toggle_off_msg")) or
+          f"{entry['name']} {'enabled' if on else 'disabled'}.")
+    return EXIT_OK
+
+
 # ---------------------------------------------------------------- argument parsing
 
 def build_parser():
@@ -403,6 +453,11 @@ def build_parser():
     s.add_argument("host")
     s.add_argument("--ports", default="", help='e.g. "Telnet:23,SSH:22" (default: the usual BBS ports)')
     s.set_defaults(fn=cmd_connection_test)
+
+    s = sub.add_parser("addon", help="list, install, enable or disable add-ons")
+    s.add_argument("action", choices=["list", "install", "enable", "disable"])
+    s.add_argument("id", nargs="?", help="add-on id, from: anetbbs-admin addon list")
+    s.set_defaults(fn=cmd_addon)
     return p
 
 

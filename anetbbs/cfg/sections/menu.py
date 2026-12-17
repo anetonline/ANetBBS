@@ -1,8 +1,12 @@
 """BBS Menu editor section (anetbbs-cfg) -- telnet/SSH/rlogin terminal
 menus. Two-level list like the Echomail section: pick a menu, drill into
-its items. `ansi_screen` (raw ANSI art banner) is web-admin-only, same
-"known gap" pattern as Board.ansi_banner.
+its items. A menu's ANSI screen is loaded from a .ans file (key I) or
+cleared (key C); drawing one needs the web ANSI editor, or any ANSI
+editor and then I. A file at data/mods/text/menus/<name>.ans is shown
+instead of the stored screen, as the BBS always did.
 """
+import os
+
 from sqlalchemy.exc import IntegrityError
 
 from anetbbs.cfg import ui
@@ -17,7 +21,8 @@ MENU_FIELDS = [
     {"key": "min_access", "label": "Min Access Level", "kind": "int"},
 ]
 
-MENU_HELP = ["ANSI banner screen editing: web admin only (Admin -> Menus)."]
+MENU_HELP = ["ANSI screen: from the menu list, I loads a .ans file, C clears it."]
+SCREEN_MAX_BYTES = 1024 * 1024
 
 MENU_NEW_DEFAULTS = {
     "name": "", "title": "", "prompt": "Choice: ", "is_default": False, "min_access": 0,
@@ -28,6 +33,7 @@ MENU_COLUMNS = [
     ("Title", 24, lambda m: m.title),
     ("Default", 8, lambda m: "Yes" if m.is_default else "No"),
     ("MinAccess", 10, lambda m: m.min_access),
+    ("Screen", 7, lambda m: "yes" if m.ansi_screen else ""),
 ]
 
 # Derived from the same canonical (value, label) list the web admin
@@ -132,6 +138,45 @@ def reorder_item(menu, i, direction):
         db.session.commit()
 
 
+def load_screen_file(m, path):
+    """Store a .ans file as the menu's ANSI screen, the way the menu
+    engine reads art files: SAUCE record stripped, bytes kept as-is
+    (latin-1). Returns the number of bytes stored."""
+    from anetbbs.features.sauce import strip as strip_sauce
+    path = os.path.expanduser((path or "").strip())
+    if not os.path.isfile(path):
+        raise ValueError(f"No file at {path}.")
+    if os.path.getsize(path) > SCREEN_MAX_BYTES:
+        raise ValueError("That file is over 1 MiB; menu screens are a screenful or two.")
+    with open(path, "rb") as fh:
+        data = strip_sauce(fh.read())
+    m.ansi_screen = data.decode("latin-1")
+    db.session.commit()
+    return len(data)
+
+
+def clear_screen(m):
+    m.ansi_screen = ""
+    db.session.commit()
+
+
+def _import_screen(stdscr, m):
+    path = ui.prompt_text(stdscr, f"ANSI file for menu '{m.name}': ")
+    if not path:
+        return
+    try:
+        n = load_screen_file(m, path)
+    except (OSError, ValueError) as exc:
+        ui.show_message(stdscr, str(exc), error=True)
+        return
+    ui.show_message(stdscr, f"Loaded {n} bytes as the screen for '{m.name}'.")
+
+
+def _clear_screen(stdscr, m):
+    if m.ansi_screen and ui.confirm(stdscr, f"Clear the ANSI screen of menu '{m.name}'?"):
+        clear_screen(m)
+
+
 def _add_menu(stdscr):
     data = ui.run_form(stdscr, "New Menu", MENU_FIELDS, dict(MENU_NEW_DEFAULTS), help_lines=MENU_HELP)
     if data is None:
@@ -203,5 +248,7 @@ def run(stdscr):
     ui.run_list(
         stdscr, "BBS Menus", MENU_COLUMNS, list_menus,
         on_add=_add_menu, on_edit=_manage_items, on_delete=_delete_menu,
-        extra_actions={"s": ("Settings", _edit_menu_settings)},
+        extra_actions={"s": ("Settings", _edit_menu_settings),
+                       "i": ("Load screen", _import_screen),
+                       "c": ("Clear screen", _clear_screen)},
     )

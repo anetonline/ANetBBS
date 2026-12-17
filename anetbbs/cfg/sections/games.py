@@ -1,10 +1,8 @@
 """Games section (anetbbs-cfg) -- door games, categories, active sessions.
 
-Mirrors anetbbs/web/games_admin.py's GameForm field set. msgbase_area_id
-(InterBBS score-sharing EchoArea) is a raw nullable FK id here rather
-than a grouped picker like the web admin's dropdown -- check the
-Echomail section for area ids. Same "known gap" pattern as other
-sections' web-admin-only fields.
+Mirrors anetbbs/web/games_admin.py's GameForm field set. The InterBBS
+score-sharing area (msgbase_area_id) is entered by its echo tag, or
+NETWORK/TAG when two networks carry the same tag.
 """
 import os
 from datetime import datetime
@@ -12,7 +10,7 @@ from datetime import datetime
 from sqlalchemy.exc import IntegrityError
 
 from anetbbs.cfg import ui
-from anetbbs.models import db, Game, GameCategory, GameSession
+from anetbbs.models import db, Game, GameCategory, GameSession, EchoArea, EchomailNetwork
 
 GAME_TYPE_CHOICES = [
     "builtin_web", "builtin_python", "door_dos_browser", "door_dos", "door_dosemu",
@@ -54,7 +52,7 @@ GAME_FIELDS = [
     {"key": "mystic_script_path", "label": "Mystic Script Path (.mpy)", "kind": "text_nullable"},
     {"key": "synchronet_script_path", "label": "Synchronet Script Path (.js)", "kind": "text_nullable"},
     {"key": "synchronet_exec_dir", "label": "Synchronet Exec Dir", "kind": "text_nullable"},
-    {"key": "msgbase_area_id", "label": "InterBBS Score-Sharing Area ID", "kind": "int_nullable"},
+    {"key": "msgbase_area_id", "label": "InterBBS Score Area (echo tag)", "kind": "text_nullable"},
     {"key": "web_game_module", "label": "Web Game Module Name", "kind": "text_nullable"},
     {"key": "web_game_url", "label": "Web Game URL", "kind": "text_nullable"},
 ]
@@ -115,23 +113,66 @@ SESSION_COLUMNS = [
 ]
 
 
+class GameFormError(ValueError):
+    """A form value that can't be saved; shown to the sysop as is."""
+
+
+def area_label(area_id):
+    """The tag the form shows for an EchoArea id: TAG, or NETWORK/TAG
+    when another network has an area with the same tag."""
+    a = db.session.get(EchoArea, area_id) if area_id else None
+    if a is None:
+        return None
+    if EchoArea.query.filter(EchoArea.tag == a.tag, EchoArea.id != a.id).count():
+        return f"{a.network.name}/{a.tag}" if a.network else a.tag
+    return a.tag
+
+
+def resolve_area(text):
+    """TAG or NETWORK/TAG -> EchoArea id; blank -> None."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    net_name, _, tag = text.rpartition("/")
+    q = EchoArea.query.filter(db.func.upper(EchoArea.tag) == tag.strip().upper())
+    if net_name:
+        q = q.join(EchomailNetwork, EchoArea.network_id == EchomailNetwork.id).filter(
+            db.func.lower(EchomailNetwork.name) == net_name.strip().lower())
+    areas = q.all()
+    if not areas:
+        raise GameFormError(f"No echo area {text!r} (see Echomail Networks & Areas).")
+    if len(areas) > 1:
+        raise GameFormError(f"More than one network has {tag!r}; write it as NETWORK/{tag}.")
+    return areas[0].id
+
+
+def _from_form(data):
+    data = dict(data)
+    if "msgbase_area_id" in data:
+        data["msgbase_area_id"] = resolve_area(data["msgbase_area_id"])
+    return data
+
+
 def list_games():
     return Game.query.order_by(Game.sort_order, Game.name).all()
 
 
 def values_from_game(g):
-    return {f["key"]: getattr(g, f["key"]) for f in GAME_FIELDS}
+    vals = {f["key"]: getattr(g, f["key"]) for f in GAME_FIELDS}
+    if "msgbase_area_id" in vals:
+        vals["msgbase_area_id"] = area_label(g.msgbase_area_id)
+    return vals
 
 
 def create_game(data):
-    g = Game(**data)
+    g = Game(**_from_form(data))
     db.session.add(g)
     db.session.commit()
     return g
 
 
 def update_game(g, data):
-    for k, v in data.items():
+    for k, v in _from_form(data).items():
         setattr(g, k, v)
     db.session.commit()
 
@@ -198,6 +239,8 @@ def _add_game(stdscr):
         return
     try:
         create_game(data)
+    except GameFormError as exc:
+        ui.show_message(stdscr, str(exc), error=True)
     except IntegrityError:
         db.session.rollback()
         ui.show_message(stdscr, "A game with that slug already exists.", error=True)
@@ -209,6 +252,8 @@ def _edit_game(stdscr, g):
         return
     try:
         update_game(g, data)
+    except GameFormError as exc:
+        ui.show_message(stdscr, str(exc), error=True)
     except IntegrityError:
         db.session.rollback()
         ui.show_message(stdscr, "A game with that slug already exists.", error=True)

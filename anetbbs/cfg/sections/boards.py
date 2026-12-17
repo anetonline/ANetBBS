@@ -23,7 +23,6 @@ FIELDS = [
 
 HELP = [
     "Min Write Level blank = same as Min Read Level.",
-    "ANSI banner editing: web admin only (Admin -> Boards).",
 ]
 
 COLUMNS = [

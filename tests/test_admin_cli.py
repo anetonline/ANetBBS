@@ -138,6 +138,43 @@ class AdminCliTests(unittest.TestCase):
             self.app.config["INSTALL_DIR"] = d
             self.assertIn("no door errors", self.run_cli("door-errors")[1])
 
+    def test_addon_install_enable_and_errors(self):
+        import tarfile
+        with tempfile.TemporaryDirectory() as d:
+            self.app.config["DATA_DIR"] = os.path.join(d, "data")
+            self.app.config["INSTALL_DIR"] = d
+            self.app.config["LIGHTBAR_DOORS_ADDON_URL"] = ""
+            code, _, err = self.run_cli("addon", "install", "lightbar_doors")
+            self.assertEqual(code, 1)
+            self.assertIn("LIGHTBAR_DOORS_ADDON_URL is not configured", err)
+            code, _, err = self.run_cli("addon", "enable", "lightbar_doors")
+            self.assertIn("Install Lightbar Door Menus before enabling it", err)
+            self.assertIn("No add-on", self.run_cli("addon", "install", "nope")[2])
+            archive = os.path.join(d, "pack.tar.gz")
+            with tarfile.open(archive, "w:gz") as t:
+                for name, body in (("anetbbs/addons/lightbar_doors/__init__.py", b""),
+                                   ("anetbbs/addons/lightbar_doors/renderer.py", b"# r"),
+                                   ("anetbbs/addons/lightbar_doors/evil.py", b"# not allowed")):
+                    info = tarfile.TarInfo("ANetBBS-LightbarDoors-addon-9.9.9/" + name)   # versioned top folder, as releases have
+                    info.size = len(body)
+                    t.addfile(info, io.BytesIO(body))
+            self.app.config["LIGHTBAR_DOORS_ADDON_URL"] = "https://example.com/pack.tar.gz"
+            with mock.patch("anetbbs.web.addons.pinned_download", return_value=archive):
+                code, out, err = self.run_cli("addon", "install", "lightbar_doors")
+            self.assertEqual(code, 0, err)
+            self.assertIn("2 file(s) installed, 1 skipped", out)
+            dest = os.path.join(d, "data", "addons", "lightbar_doors")
+            self.assertTrue(os.path.isfile(os.path.join(dest, "renderer.py")))
+            self.assertFalse(os.path.exists(os.path.join(dest, "evil.py")))
+            self.assertEqual(self.run_cli("addon", "enable", "lightbar_doors")[0], 0)
+            code, out, _ = self.run_cli("--json", "addon", "list")
+            row = next(r for r in json.loads(out) if r["id"] == "lightbar_doors")
+            self.assertEqual((row["installed"], row["enabled"]), (True, True))
+            self.run_cli("addon", "disable", "lightbar_doors")
+            code, out, _ = self.run_cli("--json", "addon", "list")
+            self.assertFalse(next(r for r in json.loads(out) if r["id"] == "lightbar_doors")["enabled"])
+            self.assertIn("no on/off switch", self.run_cli("addon", "enable", "tdf_fonts")[2])
+
 
 class RunAsTests(unittest.TestCase):
     def test_sqlite_path(self):
