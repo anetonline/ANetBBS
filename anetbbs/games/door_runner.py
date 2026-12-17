@@ -1200,11 +1200,18 @@ def _build_dos_command(game, node_number, cwd, token_ctx=None,
         # on xvfb's X11 display without requiring OpenGL.  dosbox-x also accepts
         # 'texture'.  'auto' would fall back to opengl as well, so we pin it.
         sdl_output = 'output=texture\n' if headless else ''
+        # A door never uses the mouse. Without a desktop (no xvfb-run, as
+        # on FreeBSD, where SDL falls back to its offscreen driver)
+        # dosbox-staging aborts at startup with "SDL: Error putting the
+        # mouse into relative mode" unless capture is off.
+        mouse_section = ('[mouse]\nmouse_capture=nomouse\n\n'
+                         if headless and dosbox == dosbox_staging else '')
         conf = (
             "[sdl]\n"
             + sdl_output +
             "fullscreen=false\n"
             "\n"
+            + mouse_section
             + serial_section +
             "\n"
             "[dos]\n"
