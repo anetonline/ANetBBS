@@ -10,7 +10,7 @@ Synchronet `.js` doors (LORD ships pre-installed and plays out of the box).
 
 ## Install — pick your path
 
-All four paths land on the same BBS; pick whichever fits your box.
+All five paths land on the same BBS; pick whichever fits your box.
 
 | Your setup                          | Use |
 |--------------------------------------|-----|
@@ -18,6 +18,7 @@ All four paths land on the same BBS; pick whichever fits your box.
 | Linux, but no root/sudo access       | [`docs/01b-no-root-install.md`](docs/01b-no-root-install.md) — everything (web, telnet, SSH) using only your own account |
 | Docker (any OS)                      | [Quick install (Docker)](#quick-install-docker) below |
 | Windows                              | [`docs/INSTALL-WINDOWS.md`](docs/INSTALL-WINDOWS.md) — native Windows installer, or WSL2 / Docker Desktop |
+| FreeBSD                              | [`docs/INSTALL-FREEBSD.md`](docs/INSTALL-FREEBSD.md) — `install-freebsd.sh`, rc.d services, and every admin task from the command line |
 
 ## Quick install (Linux)
 
@@ -300,6 +301,7 @@ what each command actually does, and troubleshooting).
 - [`docs/INSTALL.md`](docs/INSTALL.md) — full install
 - [`docs/INSTALL-PI.md`](docs/INSTALL-PI.md) — Raspberry Pi install guide (hardware, DDNS, SSD, troubleshooting)
 - [`docs/INSTALL-WINDOWS.md`](docs/INSTALL-WINDOWS.md) — Windows install guide (native installer, WSL2, Docker Desktop)
+- [`docs/INSTALL-FREEBSD.md`](docs/INSTALL-FREEBSD.md) — FreeBSD install guide, plus every admin task from the command line
 - [`docs/PORTS.md`](docs/PORTS.md) — every port the BBS uses
 - [`docs/SECURITY.md`](docs/SECURITY.md) — security defaults + production hardening
 - [`docs/CHANGELOG.md`](docs/CHANGELOG.md) — version history

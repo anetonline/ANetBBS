@@ -451,6 +451,7 @@ if as_service rsync -a \
     --exclude='/mrc/bridge/config/' --exclude='/mrc/bridge/data/' \
     --exclude='/mrc/bridge/data-*/' --exclude='/mrc/bridge/logs/' \
     --exclude='/mrc/bridge/*.db' --exclude='/mrc/bridge/*.db-shm' --exclude='/mrc/bridge/*.db-wal' \
+    --exclude='/.cache/' --exclude='/.cargo/' --exclude='/.rustup/' --exclude='/.npm/' \
     "$INSTALL_DIR/" "$CODE_BACKUP_DIR/"; then
     ok "Code snapshot stored"
 else
@@ -2705,6 +2706,7 @@ if [[ "${CRITICAL_FAILED:-false}" == "true" ]]; then
                 --exclude='/mrc/bridge/config/' --exclude='/mrc/bridge/data/' \
                 --exclude='/mrc/bridge/data-*/' --exclude='/mrc/bridge/logs/' \
                 --exclude='/mrc/bridge/*.db' --exclude='/mrc/bridge/*.db-shm' --exclude='/mrc/bridge/*.db-wal' \
+                --exclude='/.cache/' --exclude='/.cargo/' --exclude='/.rustup/' --exclude='/.npm/' \
                 "$BACKUP_DIR/code/" "$INSTALL_DIR/"; then
                 ok "Application code rolled back"
             else

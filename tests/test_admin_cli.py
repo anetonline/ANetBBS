@@ -112,14 +112,21 @@ class AdminCliTests(unittest.TestCase):
     def test_restore_needs_yes_and_a_real_snapshot(self):
         code, _, err = self.run_cli("restore", "db", "../../etc", "--yes")
         self.assertIn("No backup named", err)
-        with mock.patch("anetbbs.web.backups_admin._safe_backup_dir", return_value="/x/anetbbs-backup-1"), \
-                mock.patch("anetbbs.web.backups_admin._run_restore", return_value=(True, "")) as run:
-            code, _, err = self.run_cli("restore", "db", "anetbbs-backup-20261217000000")
-            self.assertIn("--yes", err)
-            run.assert_not_called()
-            code, out, _ = self.run_cli("restore", "db", "anetbbs-backup-20261217000000", "--yes")
-            run.assert_called_once_with("db", "/x/anetbbs-backup-1")
-            self.assertEqual(code, 0)
+        with tempfile.TemporaryDirectory() as d:
+            snap = os.path.join(d, "anetbbs-backup-20261217000000")
+            os.makedirs(snap)
+            Path(snap, "anetbbs.db.bak").write_bytes(b"x")
+            with mock.patch("anetbbs.web.backups_admin._safe_backup_dir", return_value=snap), \
+                    mock.patch("anetbbs.web.backups_admin._run_restore", return_value=(True, "")) as run:
+                code, _, err = self.run_cli("restore", "db", "anetbbs-backup-20261217000000")
+                self.assertIn("--yes", err)
+                run.assert_not_called()
+                code, _, err = self.run_cli("restore", "env", "anetbbs-backup-20261217000000", "--yes")
+                self.assertIn("has no .env.bak", err)            # not in this snapshot
+                run.assert_not_called()
+                code, out, _ = self.run_cli("restore", "db", "anetbbs-backup-20261217000000", "--yes")
+                run.assert_called_once_with("db", snap)
+                self.assertEqual(code, 0)
 
     def test_preflight_exit_codes(self):
         fail = [{"name": "disk", "status": "fail", "detail": "full", "fix": "free space"}]

@@ -131,15 +131,15 @@ def cmd_backups(app, args):
 
 
 def cmd_restore(app, args):
-    from anetbbs.web.backups_admin import _safe_backup_dir, _run_restore
-    path = _safe_backup_dir(args.name)
-    if not path:
+    from anetbbs.cfg.sections.backups import restore_backup
+    from anetbbs.web.backups_admin import _safe_backup_dir
+    if not _safe_backup_dir(args.name):
         raise CommandError(f"No backup named {args.name!r} (see: anetbbs-admin backups).")
     if not args.yes:
         raise CommandError("Restoring replaces the current "
                            + (".env" if args.what == "env" else "database, restarting every ANetBBS service")
                            + "; add --yes to go ahead.")
-    ok, msg = _run_restore(args.what, path)
+    ok, msg = restore_backup(args.name, args.what)
     if not ok:
         raise CommandError("Restore failed: " + msg)
     print((".env restored; restart the services to use it. " if args.what == "env" else

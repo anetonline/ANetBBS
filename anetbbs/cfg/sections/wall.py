@@ -1,9 +1,7 @@
 """Graffiti Wall section (anetbbs-cfg) -- post moderation (soft-delete/
-restore/clear-all). InterBBS Wall sharing settings (color scheme, which
-BinkP network relays it, auto-creating the ANET_WALL echo area) involve
-writing .env keys AND provisioning a real echomail area together in one
-web-admin route -- left web-admin-only for now (Admin -> Wall) rather
-than partially reimplementing that multi-step flow.
+restore/clear-all). InterBBS Wall sharing settings are under Games ->
+InterBBS Sharing (games_extra.py), which uses the same shared rules as
+the web admin (core/games_ops.py).
 """
 from anetbbs.cfg import ui
 from anetbbs.models import db, WallPost

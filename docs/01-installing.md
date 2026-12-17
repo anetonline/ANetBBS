@@ -13,6 +13,8 @@ This page covers the full-featured `install.sh` path on Linux with
 > - **On Windows?** See
 >   **[INSTALL-WINDOWS.md](INSTALL-WINDOWS.md)** — the native Windows
 >   installer (requirements below), or WSL2 / Docker Desktop.
+> - **On FreeBSD?** See **[INSTALL-FREEBSD.md](INSTALL-FREEBSD.md)** —
+>   `install-freebsd.sh`, in the same release archive.
 >
 > The rest of this page assumes Linux with `sudo`.
 

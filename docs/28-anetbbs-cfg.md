@@ -8,15 +8,14 @@ admin — changes made here take effect the same way a web admin change
 would (immediately for DB-backed settings; after a service restart for
 `.env` settings, exactly like the web admin's own Settings page says).
 
-It is **not** a superset of the web admin. Seventeen sections cover
-most of the day-to-day surface (message areas, echomail, files, users,
-games, menus, events, and more), but anything that needs a rich
-canvas (the ANSI art/theme editor), a file upload, or a genuinely
-dangerous multi-step flow (backup *restore*, in-place upgrades, the
-full network-join applicant-approval email flow) is deliberately left
-web-only. Every section that has a gap like this says so directly in
-its own help text or docstring — this doc calls out each one too, so
-you know before you go looking.
+It covers everything the web admin changes, apart from jobs that are
+visual by nature: drawing ANSI art and building a theme's colours (use
+the web editors, or any ANSI editor and load the file here). For
+scripts and cron, the companion command `anetbbs-admin` does the common
+jobs one command at a time; see [Scriptable commands](#scriptable-commands-anetbbs-admin)
+below. [INSTALL-FREEBSD.md](INSTALL-FREEBSD.md#do-it-from-the-command-line)
+has a table of every sysop task and its command-line way; it applies
+to every platform.
 
 ## Launching it
 
@@ -31,6 +30,10 @@ Two ways in, both landing in the exact same tool:
    ```
    No login prompt of its own — whoever can already run a command on
    the box has at least as much access as this tool could grant them.
+   Run it as the BBS's service account or as root. Started as root, it
+   switches to the account that owns the database first, so SQLite's
+   `-wal`/`-shm` files and anything else it writes never end up
+   root-owned (which would lock the services out of their own database).
 
 2. **From inside a live BBS session**, via the in-BBS Sysop Tools menu
    (`Sysop Tools → [X] Config Tool`). This runs the *same* `anetbbs-cfg`
@@ -99,55 +102,42 @@ A blank value on a "nullable" field (shown as `(none)`) means
 "unset," not the empty string — that distinction matters for a few
 fields (e.g. a file area's `Min Upload Level` blank vs. `0`).
 
-## The 18 sections
+## The sections
 
 ### Boards & Message Areas
 Local message boards: name, description, category, sort order, read/write
-access levels, active flag. **Web admin only:** the ANSI banner shown
-above the board (needs the rich art editor).
+access levels, active flag. `M` on a board manages its moderators.
 
 ### Echomail Networks & Areas
-Two-level: pick a network (BinkP or QWK transport), then drill into
-its echo areas. Network-level editing (`[S]ettings` from the network
-list) covers host/port/password, AreaFix password, poll interval, and
-active flag. **Web admin only:** TLS, CRAM-MD5, the FTS-0001 packet
-password, hub-identity assignment, and per-network outbound-bundle
-compression (`compress_outbound`) — all grouped as "advanced/rare"
-fields on this same network-settings form, deliberately kept out of
-the terminal form to keep it from growing unwieldy. If you need those,
-use the web admin's Echomail → Networks page.
+Pick a network (BinkP or QWK) to get its own menu: echo areas, every
+network setting the web admin has (including TLS, CRAM-MD5, the packet
+password and netmail defaults), poll now, test the connection, import
+areas from an echolist/backbone file, AreaFix (+TAG/-TAG), custom
+AreaFix/FileFix commands, subscribe/unsubscribe/rescan everything, and
+for QWK, adding conferences by number. In the area list, `U` toggles
+the subscription, `R` rescans and `B` applies a change to every area
+matching a pattern (like `FSX_*`).
 
-Per-area fields here: tag, name, description, category, sort order,
-minimum access level, sysop-only flag, active/subscribed flags,
-require-real-name flag.
+Also here: **Bad Areas** (subscribe to one in a key), **Unclaimed
+Netmail** (assign or clear), **Private Message Owners to Review**,
+**FTN AKAs** and **File Requests (FREQ)**.
 
 ### Echomail Hub (AreaFix/Poll Log/QWK Requests)
-Read-only log browsing for the AreaFix request log and the echomail
-poll log, plus full approve/deny handling for incoming QWK node
-requests (mirrors the web admin's own approval logic exactly — packet
-ID validation, uniqueness check, random password generation).
-
-**Known gap:** this section does not manage `BinkPNode` rows
-(downstream peers who poll you as a hub) at all — creating, editing,
-or deleting a downstream node, including its per-node outbound
-compression preference and dial-out schedule, is web-admin-only today
-(Admin → Hub Management). A peer's own sysop can still turn
-compression on/off remotely for themselves via the AreaFix
-`%COMPRESS GZIP` / `%COMPRESS OFF` command without any admin action on
-either side — see [06 — Echomail](06-echomail.md).
+The AreaFix log, the echomail poll log, and approve/deny for incoming
+QWK node requests. When this install is a hub (`REGISTRY_MODE_ENABLED`),
+it also manages downstream BinkP and QWK nodes (including per-node
+compression and dial-out), the hold queue, network join requests, the
+join form and infopack, hub identities, and generating the nodelist.
 
 ### File Areas
-Two sub-screens, mirroring the Games section's own shape: **File
-Areas** (tag, name, description, storage path, category, sort order,
-access/upload levels, upload permission (users/sysop/none),
-active/subscribed/sysop-only flags, area password, and WaZOO FREQ
-settings — allow-FREQ toggle + optional FREQ password, see
-[06 — Echomail](06-echomail.md) for what FREQ is) and **Categories**
-(name, slug, sort order, submenu flag — see
+**File Areas** (tag, name, description, storage path, category, sort
+order, access and upload levels, who may upload, flags, area password,
+WaZOO FREQ settings, and the echomail network for TIC routing) and
+**Categories** (name, slug, sort order, submenu flag — see
 [07 — File Areas](07-file-areas.md#categories-and-submenu-sections)).
-**Web admin only:** which echomail network a file area's TIC routing
-belongs to (reassigning it is rare and interacts with routing, so it's
-read-only here).
+Also the **Upload Review Queue** (publish or reject), **Download
+Quotas**, **File-Echo Subscriptions**, the **Inbound TIC Log** and
+**Outbound Hatch Log**, and **Virus Scan All Files**.
 
 ### File Bulletins
 Files dropped into `FILE_BULLETINS_DIR` are auto-registered here the
@@ -157,17 +147,26 @@ access level) for files already found on disk; it doesn't manage file
 content itself.
 
 ### Users & Security
-Five sub-screens under one menu:
-- **Users** — search by username, edit display name/access
-  level/admin flag/active flag/lock flag, reset a password (generates
-  and shows a random temporary one, once).
-- **IP Bans** — add/edit/delete, with an optional expiry date.
-- **Word Filters** — pattern/replacement pairs, active flag.
-- **Login Auto-Ban Settings** — the single shared config row (enabled,
-  attempt limit, time window, ban duration).
-- **Registration Attempts** — read-only log.
+- **Users** — search, then per account: status, level and flags;
+  username and email; reset (random) or set a password; access flags
+  (block echomail, chat, games ...); time budget; sysop notes; custom
+  profile values; activity log; approve; delete (safe, or purge with
+  the username typed back).
+- **Awaiting Approval**, **Inactive Users**, **Online Now / Kick Web
+  Session**, **Activity Log**.
+- **IP Bans**, **IP Allowlist**, **Word Filters**, **Login Auto-Ban
+  Settings**, **Registration Attempts** (read-only).
+- **Custom Profile Fields**, **Built-in Profile Fields**, **New-User
+  Questionnaire**, **Security Questions**, **Password Recovery
+  Settings**, **Password Reset Links**.
 
-**Web admin only:** the `IpWhitelist` table (rarely touched).
+The last active admin can't be demoted, locked or deleted, the same
+rule the web admin enforces.
+
+### Messaging & Announcements
+Taglines, Message of the Day, sysop broadcasts (with an expiry),
+newsletters (sent as private mail to every account), chat bans and IRC
+presets.
 
 ### Internet Mail
 The policy settings stored in the database, the same ones as the web
@@ -180,17 +179,21 @@ Settings → Internet Mail (SMTP receiver)** and take effect when the
 `anetbbs-mail` service restarts. See [19 — Internet Mail](19-email.md).
 
 ### Games
-Three sub-screens: **Games** (the full `Game` field set — type, drop
-file, executable/script paths, DOSBox/FOSSIL flags, InterBBS
-score-sharing area, web/terminal enablement, and more — mirrors the
-web admin's own game form field-for-field, including all eleven
-`game_type` values), **Categories** (name, slug, sort order, submenu
-flag), and **Active Sessions** (disconnect one, or mark every active
-session stale after an unclean shutdown).
+**Games** (the full `Game` field set, mirroring the web admin's game
+form; the InterBBS score-sharing area is entered by echo tag, or
+`NETWORK/TAG` when two networks share a tag), **Categories**, and
+**Active Sessions** (disconnect one, or mark every active session stale
+after an unclean shutdown). Also **InterBBS Sharing** (Graffiti Wall,
+Last Callers, scores, fsxNet, and the fsxNet data received),
+**DoorParty**, **The Shattered Realm (MUD) World** (rooms and exits,
+items, monsters, quests), the **Door Error Log**, and the TW2 universe
+reset.
 
-**Known gap:** the InterBBS score-sharing area is entered as a raw
-numeric `EchoArea` id here rather than a picker — check the Echomail
-section for the id you want first.
+### Website & Directory
+Web themes, webhooks, RSS feeds, the social posting queue (Bluesky /
+Mastodon), the BBS directory, dial-out destinations, a connection test
+against any host, and this BBS's own listing in the federation
+directory. On a hub it also manages the federation registry.
 
 ### Image Galleries
 Not database-backed — this edits the same `gallery-config.json` file
@@ -203,9 +206,10 @@ UIs.
 Two-level, like Echomail: pick a menu (name, title, prompt, default
 flag, minimum access), drill into its items (hotkey, label, action
 type, action args, minimum access, sort order, visible flag). All 54
-action types are covered. **Web admin only:** the raw ANSI art banner
-shown above the menu prompt (same reasoning as the Boards section's
-gap — needs the art editor).
+action types are covered. In the menu list, `I` loads a menu's ANSI
+screen from a `.ans` file and `C` clears it. A file at
+`data/mods/text/menus/<name>.ans` is shown instead of the stored screen
+(see [35 — mods directory](35-mods-directory.md)).
 
 ### PETSCII Menus
 The equivalent tree for Commodore 64/128 sessions — a completely
@@ -224,10 +228,8 @@ code path the web admin's "Run now" button uses.
 
 ### Graffiti Wall
 Post moderation: browse/delete/restore individual posts, or clear
-every active post at once. **Web admin only:** InterBBS Wall-sharing
-settings (which BinkP network relays it, color scheme) — turning this
-on provisions a real echomail area as part of the same flow, which
-isn't something to partially reimplement here.
+every active post at once. Sharing the wall between BBSes is set up
+under Games → InterBBS Sharing.
 
 ### Login Modules
 Logon/logoff action chains (wall prompt, ANSI screen, file bulletin,
@@ -246,20 +248,18 @@ a program as a shell command and shows what it prints, with no drop
 file, no caller input and a 30-second limit.
 
 ### Last Callers
-Read-only login-history viewer (most recent 300). **Web admin only:**
-InterBBS Last-Callers sharing settings, same reasoning as the Wall
-section's gap.
+Read-only login-history viewer (most recent 300). Sharing it between
+BBSes is set up under Games → InterBBS Sharing.
 
 ### Backups
-Browse and delete `update.sh`'s pre-update snapshots (created/from
-version/to version/size/file list). **Deliberately excluded:**
-*restoring* a backup — that's a genuine "can corrupt a live install"
-operation gated behind a privileged, sudoers-controlled helper script,
-and stays web-admin-only (Admin → Backups) where that confirmation
-flow already lives. A backup created by an older `update.sh` version
-may also be root-owned on disk; deleting one of those here will fail
-with a clear message pointing you at the web admin's privileged-helper
-fallback instead.
+Browse, delete and restore the update scripts' pre-update snapshots
+(created, from and to version, size, file list). `R` restores the
+`.env` or the database from one, after you type the snapshot's name
+back; it runs the same privileged helper as the web admin's Restore
+buttons. A database restore stops every ANetBBS service, puts the copy
+in place and starts them again. A backup made by an older `update.sh`
+may be root-owned; deleting one of those here fails with a message
+pointing at the web admin, which can.
 
 ### Translations
 CRUD over `MenuTranslation` rows — the `(language, key) → text`
@@ -273,34 +273,56 @@ same rules, just a curses front end instead of a browser.
 ### System / Network Settings
 The odd one out — not database-backed at all, this is a grouped editor
 directly over your install's `.env` file, organized into: Server
-Ports, Application Settings, Logging, BinkP, MSP/Finger, MRC Bridge,
-Files/FTP, Games, Echomail, New User Verification, and Wiki Edit Gate.
+Ports, Application Settings, Logging, BinkP, MSP/Finger, Federation
+Registry, Social Posting, Internet Mail, MRC Bridge, Files/FTP, Games,
+Echomail, New User Verification, and Wiki Edit Gate. A setting that
+isn't in `.env` yet shows the program's real default, and saving writes
+only the settings already in `.env` or changed.
 Editing here writes straight to `.env` with the same round-trip
 guarantee the web admin's Settings page has — comments and unrelated
 lines elsewhere in the file are never disturbed.
 
 **This tool does not restart any service.** Like Synchronet's `SCFG`
 or Mystic's `-cfg`, most of these settings are read once at process
-start — after saving a change here, restart the affected systemd
-unit(s) yourself (the tool tells you this on every save).
+start — after saving a change here, restart the affected service(s)
+yourself (the tool tells you this on every save).
 
-## Known gaps, all in one place
+## Scriptable commands: `anetbbs-admin`
 
-For quick reference, everything currently web-admin-only across every
-section:
-- Board/menu ANSI art banners (needs the rich canvas editor)
-- `BinkPNode` (downstream hub-peer) management — create/edit/delete, including per-node outbound compression
-- EchomailNetwork's advanced fields: TLS, CRAM-MD5, packet password, hub-identity assignment, per-network outbound compression
-- File area → echomail network (TIC routing) reassignment
-- `IpWhitelist` management
-- Wall and Last-Callers InterBBS-sharing settings (each provisions a real echomail area as part of turning it on)
-- Backup *restore* (backup browsing/deletion works fine here)
-- The ANSI art/theme editor, avatar/file uploads, in-place upgrades, and the full network-join applicant-approval email flow
+One command per job, for scripts, cron and quick fixes. Every command
+takes `--help`; `--json` before the command gives machine-readable
+output where it makes sense. Like `anetbbs-cfg`, it switches from root
+to the database's owner first.
 
-None of these are oversights — each is a deliberate scope call made
-when that section was built, usually because the excluded thing needs
-either a rich canvas UI a terminal can't provide, or because it's
-genuinely dangerous enough to want the web admin's confirmation flow
-specifically. If one of these becomes a real day-to-day need for
-console-only/no-root use, it's worth raising rather than working
-around.
+| Command | What it does |
+|---|---|
+| `anetbbs-admin preflight` | the health checks; exit status 1 if any fails |
+| `anetbbs-admin backup db [--out FILE]` | a checked copy of the SQLite database, owner-only, never overwriting |
+| `anetbbs-admin backup env [--out FILE]` | a copy of `.env`, owner-only |
+| `anetbbs-admin backups` | list the update snapshots |
+| `anetbbs-admin restore env\|db NAME --yes` | restore from a snapshot |
+| `anetbbs-admin broadcast TEXT [--minutes N]` | a sysop broadcast |
+| `anetbbs-admin user list [--search S] [--pending] [--inactive-days N]` | list accounts |
+| `anetbbs-admin user show\|approve NAME` | one account; approve it |
+| `anetbbs-admin user create NAME EMAIL [--admin]` | a new account |
+| `anetbbs-admin user passwd NAME [--prompt\|--password-stdin]` | a new password (random if neither) |
+| `anetbbs-admin user set NAME level=50 locked=no ...` | admin, active, locked, verified, hide-from-last-callers, level, display-name |
+| `anetbbs-admin user rename\|email NAME NEW` | change the username or email |
+| `anetbbs-admin user delete NAME [--purge --confirm NAME]` | delete an account |
+| `anetbbs-admin poll NETWORK` | poll an echomail network; exit status 1 if it failed |
+| `anetbbs-admin door-errors [--clear]` | the door error log |
+| `anetbbs-admin connection-test HOST [--ports SPEC]` | which of a host's ports answer |
+| `anetbbs-admin addon list\|install\|enable\|disable [ID]` | the add-ons on the web Add-ons page |
+
+Passwords are read from standard input or a no-echo prompt, or made up
+and shown once; never taken from the command line, where other users of
+the box could see them.
+
+## What stays in the browser
+
+- Drawing ANSI art (the web ANSI editor) and designing a theme's
+  colours. Load finished art with the BBS Menus `I` key or the
+  `data/mods/` files; theme rows themselves are editable here.
+- The Pulse dashboard. `anetbbs-monitor` is the shell's live view.
+- Uploading an avatar or a file through the website. From a shell,
+  files go in by FTP or the terminal file areas.

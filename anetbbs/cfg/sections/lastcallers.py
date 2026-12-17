@@ -1,8 +1,6 @@
 """Last Callers section (anetbbs-cfg) -- read-only login log viewer.
-InterBBS Last Callers sharing settings (which network relays it) are
-web-admin-only (Admin -> Last Callers), same reasoning as the Wall
-section's InterBBS settings gap -- involves .env writes plus echomail
-area provisioning together.
+InterBBS Last Callers sharing settings are under Games -> InterBBS
+Sharing (games_extra.py).
 """
 from anetbbs.cfg import ui
 from anetbbs.models import CallerLog

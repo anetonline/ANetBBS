@@ -142,6 +142,7 @@ once.
 - [Installing (general)](INSTALL.md)
 - [Installing on a Raspberry Pi](INSTALL-PI.md)
 - [Installing on Windows (WSL2 / Docker Desktop)](INSTALL-WINDOWS.md)
+- [Installing on FreeBSD](INSTALL-FREEBSD.md)
 - [Ports reference](PORTS.md)
 - [Security notes](SECURITY.md)
 - [Changelog](CHANGELOG.md) / [beta build-number history](CHANGELOG-beta.md)

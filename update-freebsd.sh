@@ -179,7 +179,12 @@ CODE_EXCLUDES="--exclude=.git --exclude=venv --exclude=__pycache__ --exclude=*.p
  --exclude=/gallery-config.json --exclude=/mrc/bridge/config.json
  --exclude=/mrc/bridge/config/ --exclude=/mrc/bridge/data/ --exclude=/mrc/bridge/data-*/
  --exclude=/mrc/bridge/logs/ --exclude=/mrc/bridge/*.db --exclude=/mrc/bridge/*.db-shm
- --exclude=/mrc/bridge/*.db-wal"
+ --exclude=/mrc/bridge/*.db-wal
+ --exclude=/.cache/ --exclude=/.cargo/ --exclude=/.rustup/ --exclude=/.npm/"
+# The service account's home is the install folder, so pip, Rust (Pillow
+# and cryptography are built from source here) and npm keep their caches
+# in it. They aren't code: the snapshot leaves them out, and a rollback
+# leaves them alone.
 set -f   # the excludes are patterns for rsync, not for the shell
 if as_service rsync -a $CODE_EXCLUDES "$INSTALL_DIR/" "$BACKUP_DIR/code/"; then
     set +f; ok "Code snapshot stored"
