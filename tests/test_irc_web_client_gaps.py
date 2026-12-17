@@ -153,6 +153,33 @@ class IrcWebClientGapsTests(unittest.TestCase):
         self.assertEqual(notice_event, 'irc_notice')
         self.assertEqual(notice_payload['target'], 'NickServ')
 
+    def test_server_notices_go_to_the_server_pane(self):
+        """Pre-registration notices are addressed to "*" and server
+        notices carry a bare server-name prefix; both used to open a
+        tab of their own ("*", "irc.example.net")."""
+        from anetbbs.web.irc_web import _IrcSession
+        sess = _IrcSession('sid', 'irc.example.net', 6667, False, 'MyNick', 'u', 'r')
+        captured = []
+        with patch.object(_IrcSession, '_emit',
+                          lambda self, event, payload: captured.append((event, payload))):
+            sess._handle_line(':irc.example.net NOTICE * :*** Looking up your hostname...')
+            sess._handle_line(':irc.example.net NOTICE MyNick :*** You are connected using TLS')
+            sess._handle_line('NOTICE AUTH :*** Checking ident')
+            sess._handle_line(':NickServ!services@example.com NOTICE MyNick :Hi.')
+            sess._handle_line(':someone!u@h NOTICE #chan :channel notice')
+        self.assertEqual([p['target'] for _e, p in captured],
+                         ['(server)', '(server)', '(server)', 'NickServ', '#chan'])
+
+    def test_join_says_whether_it_is_our_own(self):
+        from anetbbs.web.irc_web import _IrcSession
+        sess = _IrcSession('sid', 'irc.example.net', 6667, False, 'MyNick', 'u', 'r')
+        captured = []
+        with patch.object(_IrcSession, '_emit',
+                          lambda self, event, payload: captured.append((event, payload))):
+            sess._handle_line(':MyNick!u@h JOIN #chan')
+            sess._handle_line(':other!u@h JOIN #chan')
+        self.assertEqual([p['self'] for _e, p in captured], [True, False])
+
     def test_channel_message_target_unaffected_by_self_dm_routing_fix(self):
         from anetbbs.web.irc_web import _IrcSession
 

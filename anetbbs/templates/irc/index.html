@@ -406,7 +406,11 @@
         if (!channelNames[d.channel]) channelNames[d.channel] = new Set();
         channelNames[d.channel].add(d.nick);
         addLine(d.channel, `→ ${escapeHtml(d.nick)} joined ${escapeHtml(d.channel)}`, 'joinpart');
-        if (d.channel === currentChannel) refreshUsersPanel();
+        // Our own join while still on the server pane (the configured
+        // channels joined at connect): open that channel so the user can
+        // talk in it at once. Never pulls them out of another tab.
+        if (d.self && !d.replayed && currentChannel === '(server)') switchChannel(d.channel);
+        else if (d.channel === currentChannel) refreshUsersPanel();
     });
     socket.on('irc_part', d => {
         const r = d.reason ? ` (${escapeHtml(d.reason)})` : '';

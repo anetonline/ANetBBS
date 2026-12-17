@@ -440,6 +440,12 @@ class _IrcSession:
             # replies are conventionally sent as NOTICE, not PRIVMSG.
             if notice_target == self.nick and sender:
                 notice_target = sender
+            # The server's own notices (a prefix with no nick!user@host
+            # part, or none) and those addressed to "*" before
+            # registration belong in the server pane, not in a tab named
+            # after the server or "*".
+            if notice_target == '*' or '!' not in prefix:
+                notice_target = '(server)'
             self._emit('irc_notice', {
                 'from': sender or 'server',
                 'target': notice_target,
@@ -451,7 +457,8 @@ class _IrcSession:
                 self.channels.add(chan)
                 self.current_channel = chan
             _log_irc(self.user_id, self.server, chan, sender, 'join', '')
-            self._emit('irc_join', {'nick': sender, 'channel': chan})
+            self._emit('irc_join', {'nick': sender, 'channel': chan,
+                                    'self': sender == self.nick})
         elif command == 'PART':
             chan = params[0] if params else trailing
             if sender == self.nick:
