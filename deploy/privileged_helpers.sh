@@ -385,8 +385,10 @@ anetbbs_valid_port() {
 anetbbs_link_console_scripts() {
     local install_dir="$1" bin="${2:-/usr/local/bin}" n src
     [[ -d "$bin" ]] || return 1
+    # Same list as installer/symlinks.py WRAPPERS (a test keeps them equal).
     for n in anetbbs anetbbs-web anetbbs-install anetbbs-upgrade \
-             anetbbs-symlinks anetbbs-cleanup anetbbs-cfg anetbbs-monitor; do
+             anetbbs-symlinks anetbbs-cleanup anetbbs-cfg anetbbs-admin \
+             anetbbs-monitor anetbbs-console; do
         src="$install_dir/venv/bin/$n"
         [[ -e "$src" ]] || continue
         ln -sfn "$src" "$bin/$n"

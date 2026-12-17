@@ -332,7 +332,12 @@ class SystemdWizardsRefuseTests(unittest.TestCase):
 
 class ConsoleAddonRcdTests(unittest.TestCase):
     def setUp(self):
-        from anetbbs.addons.console import data
+        # The add-on ships separately: the Docker image (.dockerignore)
+        # has no anetbbs/addons/console, as in test_console_addon_data.
+        try:
+            from anetbbs.addons.console import data
+        except ModuleNotFoundError:
+            self.skipTest('ANetBBS Console add-on not in this tree')
         self.data = data
 
     def test_service_rows(self):
