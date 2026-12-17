@@ -5,7 +5,6 @@ import sys
 import os
 import json
 import re
-import shlex
 from datetime import datetime, timedelta
 from time import monotonic
 from flask import Blueprint, render_template, redirect, url_for, flash, request, abort, current_app
@@ -14,7 +13,6 @@ from wtforms import StringField, TextAreaField, SubmitField, BooleanField, Passw
 from wtforms.validators import (DataRequired, Length, Optional, ValidationError,
                                 NumberRange, Regexp)
 from flask_wtf import FlaskForm
-import sqlalchemy as sa
 
 from sqlalchemy.exc import IntegrityError
 
@@ -33,110 +31,15 @@ admin_bp = Blueprint('admin', __name__, url_prefix='/admin')
 from .access_control import require_admin as admin_required
 
 
-def _user_delete_blocked_message(username):
-    """Explain the safe hard-delete path when history prevents ORM deletion."""
-    username_arg = shlex.quote(username)
-    return (f'Could not delete {username}: related account history must be '
-            'removed explicitly. From the ANetBBS install directory, first '
-            f'preview it with `python -m tools.delete_user_and_related_data {username_arg}`. '
-            'Review the rows carefully; add `--apply` only if you intend to '
-            'permanently remove that account and its related records. '
-            'Ban/Deactivate keeps the history and disables the account.')
-
-
-def _detach_messages(user_id):
-    """Unlink the account from private messages first (kept for review;
-    see messaging/recipients.detach_user_from_messages)."""
-    from ..messaging.recipients import detach_user_from_messages
-    return detach_user_from_messages(db.session.connection(), user_id)
-
-
-def _try_delete_user(user):
-    """Delete only accounts with no dependent history; never leak an SQL 500."""
-    try:
-        _detach_messages(user.id)
-        db.session.delete(user)
-        db.session.commit()
-        return True
-    except IntegrityError:
-        db.session.rollback()
-        return False
-
-
-# Columns that record which sysop *acted* on someone else's row. Purging
-# that sysop must keep the row (it belongs to another user) and only
-# clear the reference; deleting it erased other users' review history.
-_NULLIFY_USER_REFS = {('file_queue', 'reviewed_by_id')}
-
-
-def _user_fk_columns(conn):
-    """Find every schema column with an FK to users.id, except the
-    message-party columns that deletion unlinks instead of deleting
-    (fresh installs declare those FKs, upgraded ones don't)."""
-    from ..messaging.recipients import PRESERVED_USER_REFS
-    inspector = sa.inspect(conn)
-    refs = []
-    for table_name in inspector.get_table_names():
-        if table_name == 'users':
-            continue
-        for fk in inspector.get_foreign_keys(table_name):
-            if fk.get('referred_table') != 'users':
-                continue
-            for local_col, remote_col in zip(
-                    fk.get('constrained_columns') or [],
-                    fk.get('referred_columns') or []):
-                if remote_col == 'id' and \
-                        (table_name, local_col) not in PRESERVED_USER_REFS:
-                    refs.append((table_name, local_col))
-    return sorted(set(refs))
-
-
-def _user_related_row_counts(user_id):
-    """Return a schema-derived preview of rows directly owned by a user."""
-    conn = db.session.connection()
-    refs = _user_fk_columns(conn)
-    metadata = sa.MetaData()
-    rows = []
-    for table_name, column_name in refs:
-        if (table_name, column_name) in _NULLIFY_USER_REFS:
-            continue  # only the reference is cleared, nothing is deleted
-        table = sa.Table(table_name, metadata, autoload_with=conn)
-        count = conn.execute(
-            sa.select(sa.func.count()).select_from(table).where(
-                table.c[column_name] == user_id)).scalar_one()
-        if count:
-            rows.append((table_name, column_name, int(count)))
-    return rows
-
-
-def _purge_user_and_related_rows(user_id):
-    """Delete a user's FK-linked rows and account in one DB transaction.
-
-    The caller requires an exact-username confirmation first. If another
-    table depends on these records without a direct user FK, the database
-    rejects the operation and the transaction rolls back atomically.
-    """
-    conn = db.session.connection()
-    refs = _user_fk_columns(conn)
-    metadata = sa.MetaData()
-    deleted = 0
-    try:
-        _detach_messages(user_id)
-        for table_name, column_name in refs:
-            table = sa.Table(table_name, metadata, autoload_with=conn)
-            if (table_name, column_name) in _NULLIFY_USER_REFS:
-                conn.execute(sa.update(table).where(
-                    table.c[column_name] == user_id).values({column_name: None}))
-                continue
-            result = conn.execute(sa.delete(table).where(
-                table.c[column_name] == user_id))
-            deleted += max(0, result.rowcount or 0)
-        conn.execute(sa.delete(User.__table__).where(User.id == user_id))
-        db.session.commit()
-        return deleted
-    except Exception:
-        db.session.rollback()
-        raise
+# Account deletion is shared with the command-line tools
+# (anetbbs/core/user_admin.py); the old names stay for callers and tests.
+from ..core.user_admin import (  # noqa: E402
+    delete_blocked_message as _user_delete_blocked_message,
+    detach_messages as _detach_messages,
+    try_delete_user as _try_delete_user,
+    user_related_row_counts as _user_related_row_counts,
+    purge_user_and_related_rows as _purge_user_and_related_rows,
+)
 
 
 # ---- Forms ----

@@ -1,9 +1,12 @@
 """Users & Security section (anetbbs-cfg).
 
-Two sub-screens off one menu: Users (search-by-username, edit access
-level/flags, reset password) and IP Bans (add/edit/delete). The
-IpWhitelist table is rarely touched and stays web-admin-only for v1,
-same "known gap" pattern as the other sections.
+Everything the web admin's user pages do: accounts (add, edit, rename,
+passwords, access flags, time budgets, notes, custom profile values,
+delete), new-user approval, inactive users, the IP allowlist, custom
+profile fields, new-user questions, password-reset links, web sessions
+and the activity log, plus IP bans, word filters, auto-ban and
+password-recovery settings. The rules live in anetbbs/core/user_admin.py,
+shared with the web admin and the anetbbs-admin command.
 """
 import secrets
 from datetime import datetime
@@ -11,6 +14,7 @@ from datetime import datetime
 from sqlalchemy.exc import IntegrityError
 
 from anetbbs.cfg import ui
+from anetbbs.core import user_admin as ua
 from anetbbs.models import (db, User, IpBan, WordFilter, AutoBanConfig,
                             RegistrationAttempt, SecurityQuestion,
                             PasswordRecoverySettings, SmtpConfig)
@@ -21,6 +25,8 @@ USER_FIELDS = [
     {"key": "is_admin", "label": "Admin", "kind": "bool"},
     {"key": "is_active", "label": "Active", "kind": "bool"},
     {"key": "is_locked", "label": "Locked (sysop lock-out)", "kind": "bool"},
+    {"key": "is_verified", "label": "Verified (new-user approval)", "kind": "bool"},
+    {"key": "hide_from_last_callers", "label": "Hide from Last Callers", "kind": "bool"},
 ]
 
 USER_HELP = [
@@ -52,10 +58,7 @@ BAN_COLUMNS = [
 
 
 def search_users(term, limit=50):
-    q = User.query
-    if term:
-        q = q.filter(User.username.ilike(f"%{term}%"))
-    return q.order_by(User.username).limit(limit).all()
+    return ua.search_users(term, limit)
 
 
 def values_from_user(u):
@@ -63,9 +66,8 @@ def values_from_user(u):
 
 
 def update_user(u, data):
-    for k, v in data.items():
-        setattr(u, k, v)
-    db.session.commit()
+    """Refuses (ua.LastAdminError) to leave the board without an active admin."""
+    ua.set_status(u, **data)
 
 
 def reset_password(user):
@@ -118,7 +120,7 @@ def _edit_user(stdscr, u):
     data = ui.run_form(stdscr, f"Edit User: {u.username}", USER_FIELDS, values_from_user(u), help_lines=USER_HELP)
     if data is None:
         return
-    update_user(u, data)
+    _guard(stdscr, update_user, u, data)
 
 
 def _reset_password(stdscr, u):
@@ -132,6 +134,195 @@ def _reset_password(stdscr, u):
     )
 
 
+def _guard(stdscr, fn, *a, **k):
+    """Run fn; show a refused request (or a database error) instead of crashing."""
+    try:
+        return fn(*a, **k)
+    except (ua.UserAdminError, IntegrityError) as exc:
+        db.session.rollback()
+        ui.show_message(stdscr, str(exc) if isinstance(exc, ua.UserAdminError)
+                        else "The database refused that change.", error=True)
+        return None
+
+
+def _when(dt):
+    return dt.strftime("%Y-%m-%d %H:%M") if dt else ""
+
+
+def _acting_admin():
+    """The account recorded as having done something (a note's author, a
+    welcome PM's sender): the first active admin, as the web admin
+    records the signed-in one."""
+    return (User.query.filter_by(is_admin=True, is_active=True)
+            .order_by(User.id).first())
+
+
+def _add_user(stdscr):
+    fields = [
+        {"key": "username", "label": "Username", "kind": "text"},
+        {"key": "email", "label": "Email", "kind": "text"},
+        {"key": "password", "label": "Password (blank = random)", "kind": "text_nullable"},
+        {"key": "is_admin", "label": "Admin", "kind": "bool"},
+    ]
+    data = ui.run_form(stdscr, "Add User", fields,
+                       {"username": "", "email": "", "password": None, "is_admin": False})  # nosec B105 -- empty form default
+    if data is None:
+        return
+    made = _guard(stdscr, ua.create_user, data["username"], data["email"],
+                  data["password"], data["is_admin"])
+    if made is not None:
+        user, password = made
+        shown = "" if data["password"] else f"\n\nPassword: {password}\n(shown once)"
+        ui.show_message(stdscr, f"Created {user.username}.{shown}")
+
+
+def _rename(stdscr, u):
+    fields = [{"key": "username", "label": "Username", "kind": "text"},
+              {"key": "email", "label": "Email", "kind": "text"}]
+    data = ui.run_form(stdscr, f"Username / Email: {u.username}", fields,
+                       {"username": u.username, "email": u.email or ""},
+                       help_lines=["A new email cancels any emailed links sent to the old one."])
+    if data is not None:
+        _guard(stdscr, ua.set_identity, u, data["username"], data["email"])
+
+
+def _set_password(stdscr, u):
+    pw = ui.prompt_text(stdscr, f"New password for {u.username} (6+ characters):")
+    if pw is None:
+        return
+    if _guard(stdscr, ua.set_password, u, pw) is not None:
+        ui.show_message(stdscr, f"Password set for {u.username}.")
+
+
+def _access_flags(stdscr, u):
+    labels = {"no_echomail": "Block echomail", "no_mrc": "Block MRC chat",
+              "no_irc": "Block IRC", "no_games": "Block door games",
+              "no_qwk": "Block QWK", "no_files": "Block file areas"}
+    fields = [{"key": f, "label": labels[f], "kind": "bool"} for f in ua.ACCESS_FLAGS]
+    data = ui.run_form(stdscr, f"Access Flags: {u.username}", fields, ua.get_access_flags(u))
+    if data is not None:
+        _guard(stdscr, ua.set_access_flags, u, data, updated_by="anetbbs-cfg")
+
+
+def _time_budget(stdscr, u):
+    fields = [
+        {"key": "time_limit_min", "label": "Per-call limit, minutes (0 = none)", "kind": "int"},
+        {"key": "daily_limit_min", "label": "Daily limit, minutes (0 = none)", "kind": "int"},
+        {"key": "bank_minutes", "label": "Time bank, minutes", "kind": "int"},
+    ]
+    data = ui.run_form(stdscr, f"Time Budget: {u.username}", fields, ua.get_time_budget(u),
+                       help_lines=["Admins and users with no budget have unlimited time."])
+    if data is not None:
+        _guard(stdscr, ua.set_time_budget, u, **data)
+
+
+def _notes(stdscr, u):
+    def _add(s):
+        text = ui.edit_text_block(s, f"New note on {u.username} (sysops only)")
+        if text:
+            _guard(s, ua.add_note, u, text, _acting_admin())
+
+    def _view(s, n):
+        ui.show_message(s, n.note)
+
+    def _delete(s, n):
+        if ui.confirm(s, "Delete this note?"):
+            _guard(s, ua.delete_note, u, n)
+    ui.run_list(stdscr, f"Sysop Notes: {u.username}",
+                [("Date", 16, lambda n: _when(n.created_at)),
+                 ("By", 14, lambda n: n.author.username if n.author else ""),
+                 ("Note", 46, lambda n: n.note.replace("\n", " / "))],
+                lambda: ua.list_notes(u), on_add=_add, on_edit=_view, on_delete=_delete)
+
+
+def _custom_values(stdscr, u):
+    def _edit(s, pair):
+        field, value = pair
+        new = ui.prompt_text(s, f"{field.label} (blank clears):", value)
+        if new is not None:
+            _guard(s, ua.set_custom_value, u, field, new)
+    ui.run_list(stdscr, f"Profile Fields: {u.username}",
+                [("Field", 24, lambda p: p[0].label), ("Value", 50, lambda p: p[1])],
+                lambda: ua.get_custom_values(u), on_edit=_edit,
+                empty_hint="(no custom profile fields -- add them under Custom Profile Fields)")
+
+
+def _delete_user(stdscr, u):
+    """Return True when the account is gone."""
+    choice = ui.run_menu(stdscr, f"Delete {u.username}", [
+        ("safe", "Delete (only if the account has no history)"),
+        ("purge", "Purge the account and all of its records"),
+        ("ban", "Deactivate instead (keeps history)"),
+    ])
+    if choice == "ban":
+        _guard(stdscr, ua.set_status, u, is_active=False)
+        return False
+    if choice == "safe":
+        if not ui.confirm(stdscr, f"Delete {u.username}?"):
+            return False
+        return _guard(stdscr, ua.delete_user, u) is not None
+    if choice == "purge":
+        try:
+            rows = ua.user_related_row_counts(u.id)
+        except Exception:
+            db.session.rollback()
+            rows = []
+        listing = "\n".join(f"  {t}.{c}: {n}" for t, c, n in rows[:12]) or "  (none)"
+        if len(rows) > 12:
+            listing += f"\n  ... and {len(rows) - 12} more tables"
+        ui.show_message(stdscr, f"Purging {u.username} permanently removes:\n{listing}")
+        typed = ui.prompt_text(stdscr, f"Type the username ({u.username}) to purge:")
+        if typed is None:
+            return False
+        n = _guard(stdscr, ua.delete_user, u, purge=True, confirm_username=typed)
+        if n is not None:
+            ui.show_message(stdscr, f"Purged {typed} and {n} related record(s).")
+            return True
+    return False
+
+
+def _user_menu(stdscr, u):
+    while True:
+        items = [("edit", "Status, level and flags"),
+                 ("identity", "Username / email"),
+                 ("resetpw", "Reset password (random)"),
+                 ("setpw", "Set password"),
+                 ("flags", "Access flags (block echomail, chat, games...)"),
+                 ("time", "Time budget"),
+                 ("notes", "Sysop notes"),
+                 ("custom", "Custom profile values"),
+                 ("activity", "Activity log")]
+        if not u.is_verified:
+            items.insert(0, ("approve", "Approve new user"))
+        items.append(("delete", "Delete..."))
+        choice = ui.run_menu(stdscr, f"User: {u.username} (id {u.id})", items)
+        if choice is None:
+            return
+        if choice == "approve":
+            _guard(stdscr, ua.approve_user, u, _acting_admin())
+        elif choice == "edit":
+            _edit_user(stdscr, u)
+        elif choice == "identity":
+            _rename(stdscr, u)
+        elif choice == "resetpw":
+            _reset_password(stdscr, u)
+        elif choice == "setpw":
+            _set_password(stdscr, u)
+        elif choice == "flags":
+            _access_flags(stdscr, u)
+        elif choice == "time":
+            _time_budget(stdscr, u)
+        elif choice == "notes":
+            _notes(stdscr, u)
+        elif choice == "custom":
+            _custom_values(stdscr, u)
+        elif choice == "activity":
+            _activity(stdscr, u)
+        elif choice == "delete":
+            if _delete_user(stdscr, u):
+                return
+
+
 def _run_users(stdscr):
     term = [""]
 
@@ -139,15 +330,220 @@ def _run_users(stdscr):
         return search_users(term[0])
 
     def _search(stdscr):
-        new = ui.prompt_text(stdscr, "Search username: ", term[0])
+        new = ui.prompt_text(stdscr, "Search username or email: ", term[0])
         if new is not None:
             term[0] = new
 
     ui.run_list(
-        stdscr, "Users" + (f" (search: {term[0]})" if term[0] else ""), USER_COLUMNS, fetch,
-        on_edit=_edit_user,
+        stdscr, "Users (Enter = all actions)", USER_COLUMNS, fetch,
+        on_add=_add_user, on_edit=_user_menu,
         extra_actions={"/": ("Search", _search), "r": ("ResetPW", _reset_password)},
     )
+
+
+def _pending(stdscr):
+    def _approve(s, u):
+        _guard(s, ua.approve_user, u, _acting_admin())
+
+    def _reject(s, u):
+        if ui.confirm(s, f"Reject {u.username}? (deactivates, keeps the account)"):
+            _guard(s, ua.reject_user, u)
+    ui.run_list(stdscr, "Awaiting Approval",
+                [("Username", 20, lambda u: u.username), ("Email", 30, lambda u: u.email or ""),
+                 ("Joined", 16, lambda u: _when(u.created_at)),
+                 ("Active", 6, lambda u: "yes" if u.is_active else "no")],
+                ua.pending_users, on_edit=_user_menu,
+                extra_actions={"p": ("Approve", _approve), "x": ("Reject", _reject)},
+                empty_hint="(nobody is waiting for approval)")
+
+
+def _inactive(stdscr):
+    days = [90]
+
+    def _days(s):
+        v = ui.prompt_text(s, "Not seen for how many days?", str(days[0]))
+        if v and v.strip().isdigit() and int(v) > 0:
+            days[0] = int(v)
+
+    def _message_all(s):
+        rows = ua.inactive_users(days[0])
+        if not rows:
+            return
+        subject = ui.prompt_text(s, "Subject:", "We miss you!")
+        if subject is None:
+            return
+        body = ui.edit_text_block(s, f"Message to {len(rows)} inactive user(s)")
+        if body and ui.confirm(s, f"Send this to {len(rows)} user(s)?"):
+            n = _guard(s, ua.message_users, rows, subject, body, _acting_admin())
+            if n:
+                ui.show_message(s, f"Sent {n} message(s).")
+
+    def _deactivate(s, u):
+        if ui.confirm(s, f"Deactivate {u.username}?"):
+            _guard(s, ua.set_status, u, is_active=False)
+    ui.run_list(stdscr, f"Inactive Users (not seen in {days[0]}+ days, admins excluded)",
+                [("Username", 20, lambda u: u.username),
+                 ("Last login", 16, lambda u: _when(u.last_login) or "never"),
+                 ("Email", 36, lambda u: u.email or "")],
+                lambda: ua.inactive_users(days[0]), on_edit=_user_menu,
+                extra_actions={"n": ("Days", _days), "m": ("MessageAll", _message_all),
+                               "x": ("Deactivate", _deactivate)},
+                empty_hint="(nobody inactive -- press N to change the number of days)")
+
+
+def _whitelist(stdscr):
+    def _add(s):
+        cidr = ui.prompt_text(s, "IP or CIDR to exempt from bans and auto-ban:")
+        if not cidr:
+            return
+        note = ui.prompt_text(s, "Note (optional):")
+        _guard(s, ua.add_whitelist, cidr, note, _acting_admin())
+
+    def _delete(s, row):
+        if ui.confirm(s, f"Remove {row.cidr} from the allowlist?"):
+            db.session.delete(row)
+            db.session.commit()
+    ui.run_list(stdscr, "IP Allowlist (never banned or auto-banned)",
+                [("IP / CIDR", 24, lambda r: r.cidr), ("Note", 36, lambda r: r.note or ""),
+                 ("Added", 16, lambda r: _when(r.created_at))],
+                ua.list_whitelist, on_add=_add, on_delete=_delete)
+
+
+CUSTOM_FIELD_FIELDS = [
+    {"key": "name", "label": "Name (letters, digits, _)", "kind": "text"},
+    {"key": "label", "label": "Label shown to users", "kind": "text"},
+    {"key": "field_type", "label": "Type", "kind": "choice", "choices": list(ua.FIELD_TYPES)},
+    {"key": "choices", "label": "Choices (comma-separated, select only)", "kind": "text_nullable"},
+    {"key": "required", "label": "Required", "kind": "bool"},
+    {"key": "show_in_profile", "label": "Show on public profile", "kind": "bool"},
+    {"key": "sort_order", "label": "Sort order", "kind": "int"},
+]
+
+
+def _custom_fields(stdscr):
+    def _add(s):
+        data = ui.run_form(s, "New Profile Field", CUSTOM_FIELD_FIELDS,
+                           {"name": "", "label": "", "field_type": "text", "choices": None,
+                            "required": False, "show_in_profile": True, "sort_order": 0})
+        if data is not None:
+            _guard(s, ua.save_custom_field, data)
+
+    def _edit(s, f):
+        fields = [x for x in CUSTOM_FIELD_FIELDS if x["key"] != "name"]
+        ftype = f.field_type if f.field_type in ua.FIELD_TYPES else "text"
+        data = ui.run_form(s, f"Edit Profile Field: {f.name}", fields,
+                           {"label": f.label, "field_type": ftype,
+                            "choices": ua.field_choices_text(f) or None,
+                            "required": bool(f.required),
+                            "show_in_profile": bool(f.show_in_profile),
+                            "sort_order": f.sort_order or 0})
+        if data is not None:
+            _guard(s, ua.save_custom_field, data, f)
+
+    def _delete(s, f):
+        if ui.confirm(s, f"Delete the field '{f.label}' and every user's value for it?"):
+            db.session.delete(f)
+            db.session.commit()
+
+    ui.run_list(stdscr, "Custom Profile Fields",
+                [("Name", 18, lambda f: f.name), ("Label", 24, lambda f: f.label),
+                 ("Type", 9, lambda f: f.field_type), ("Req", 4, lambda f: "yes" if f.required else ""),
+                 ("Order", 5, lambda f: f.sort_order)],
+                ua.list_custom_fields, on_add=_add, on_edit=_edit, on_delete=_delete)
+
+
+def _builtin_fields(stdscr):
+    while True:
+        items = [(name, f"[{'x' if on else ' '}] {label}")
+                 for name, label, on in ua.builtin_fields()]
+        choice = ui.run_menu(stdscr, "Built-in Profile Fields (Enter toggles)", items)
+        if choice is None:
+            return
+        _guard(stdscr, ua.toggle_builtin_field, choice)
+
+
+def _newuser_questions(stdscr):
+    def _add(s):
+        fields = [{"key": "prompt", "label": "Question", "kind": "text"},
+                  {"key": "is_required", "label": "Required", "kind": "bool"},
+                  {"key": "sort_order", "label": "Sort order", "kind": "int"}]
+        data = ui.run_form(s, "New Question for New Users", fields,
+                           {"prompt": "", "is_required": False, "sort_order": 0})
+        if data is not None:
+            _guard(s, ua.add_newuser_question, **data)
+
+    def _toggle(s, q):
+        q.is_active = not bool(q.is_active)
+        db.session.commit()
+
+    def _delete(s, q):
+        if ui.confirm(s, "Delete this question?"):
+            db.session.delete(q)
+            db.session.commit()
+    ui.run_list(stdscr, "New-User Questionnaire",
+                [("Active", 7, lambda q: "yes" if q.is_active else "no"),
+                 ("Req", 4, lambda q: "yes" if q.is_required else ""),
+                 ("Order", 5, lambda q: q.sort_order or 0),
+                 ("Question", 60, lambda q: q.prompt)],
+                ua.list_newuser_questions, on_add=_add, on_delete=_delete,
+                extra_actions={"t": ("Toggle", _toggle)})
+
+
+def _reset_links(stdscr):
+    def _revoke(s, t):
+        if ui.confirm(s, f"Revoke the reset link for {t.user.username}?"):
+            ua.revoke_reset_token(t)
+    ui.run_list(stdscr, "Password Reset Links (unused, unexpired)",
+                [("User", 20, lambda t: t.user.username if t.user else "?"),
+                 ("Created", 16, lambda t: _when(t.created_at)),
+                 ("Expires", 16, lambda t: _when(t.expires_at))],
+                ua.pending_reset_tokens, on_delete=_revoke,
+                empty_hint="(no pending reset links; D revokes one)")
+
+
+def _sessions(stdscr):
+    def _kick(s, pair):
+        row, protocol = pair
+        if protocol != "web":
+            ui.show_message(s, f"That is a {protocol} session: kick it from anetbbs-monitor.",
+                            error=True)
+            return
+        reason = ui.prompt_text(s, "Reason (shown to the user):", "Disconnected by sysop")
+        if reason is not None:
+            _guard(s, ua.kick_web_session, row, reason, _acting_admin())
+            ui.show_message(s, "Kick requested: it takes effect on their next page load.")
+
+    def _name(pair):
+        u = db.session.get(User, pair[0].user_id) if pair[0].user_id else None
+        return u.username if u else "?"
+    ui.run_list(stdscr, "Online Now (X kicks a web session; terminals: anetbbs-monitor)",
+                [("User", 18, _name), ("Via", 8, lambda p: p[1]),
+                 ("Where", 24, lambda p: (p[0].page or "")[:24]),
+                 ("IP", 16, lambda p: p[0].ip_address or ""),
+                 ("Seen", 16, lambda p: _when(p[0].last_seen))],
+                ua.online_sessions, extra_actions={"x": ("Kick", _kick)},
+                empty_hint="(nobody online in the last 5 minutes)")
+
+
+def _activity(stdscr, user=None):
+    kind = [None]
+
+    def _filter(s, _row=None):
+        v = ui.prompt_text(s, "Show only this activity type (blank = all):", kind[0] or "")
+        if v is not None:
+            kind[0] = v.strip() or None
+
+    def _view(s, a):
+        ui.show_message(s, f"{_when(a.created_at)}  {a.activity_type}  via {a.service or '?'}\n"
+                           f"IP {a.ip_address or '-'}\n\n{a.details or ''}")
+    title = "Activity Log" + (f": {user.username}" if user else "")
+    ui.run_list(stdscr, title + "  (F = filter by type)",
+                [("When", 16, lambda a: _when(a.created_at)),
+                 ("User", 14, lambda a: a.user.username if a.user else ""),
+                 ("Type", 18, lambda a: a.activity_type),
+                 ("Details", 28, lambda a: (a.details or "").replace("\n", " "))],
+                lambda: ua.recent_activity(user, kind[0]), on_edit=_view,
+                extra_actions={"f": ("Filter", _filter)}, empty_hint="(no activity recorded)")
 
 
 def _add_ban(stdscr):
@@ -430,31 +826,31 @@ def _run_password_recovery(stdscr):
     db.session.commit()
 
 
+SCREENS = [
+    ("users", "Users", _run_users),
+    ("pending", "Awaiting Approval", _pending),
+    ("inactive", "Inactive Users", _inactive),
+    ("sessions", "Online Now / Kick Web Session", _sessions),
+    ("activity", "Activity Log", _activity),
+    ("bans", "IP Bans", _run_bans),
+    ("whitelist", "IP Allowlist", _whitelist),
+    ("filters", "Word Filters", _run_word_filters),
+    ("autoban", "Login Auto-Ban Settings", _run_auto_ban_config),
+    ("regattempts", "Registration Attempts", _run_registration_attempts),
+    ("customfields", "Custom Profile Fields", _custom_fields),
+    ("builtinfields", "Built-in Profile Fields", _builtin_fields),
+    ("nuquestions", "New-User Questionnaire", _newuser_questions),
+    ("secquestions", "Security Questions", _run_security_questions),
+    ("pwrecovery", "Password Recovery Settings", _run_password_recovery),
+    ("resetlinks", "Password Reset Links", _reset_links),
+]
+
+
 def run(stdscr):
-    items = [
-        ("users", "Users"),
-        ("bans", "IP Bans"),
-        ("filters", "Word Filters"),
-        ("autoban", "Login Auto-Ban Settings"),
-        ("regattempts", "Registration Attempts"),
-        ("secquestions", "Security Questions"),
-        ("pwrecovery", "Password Recovery Settings"),
-    ]
+    items = [(key, label) for key, label, _fn in SCREENS]
+    screens = {key: fn for key, _label, fn in SCREENS}
     while True:
         choice = ui.run_menu(stdscr, "Users & Security", items)
         if choice is None:
             return
-        if choice == "users":
-            _run_users(stdscr)
-        elif choice == "bans":
-            _run_bans(stdscr)
-        elif choice == "filters":
-            _run_word_filters(stdscr)
-        elif choice == "autoban":
-            _run_auto_ban_config(stdscr)
-        elif choice == "regattempts":
-            _run_registration_attempts(stdscr)
-        elif choice == "secquestions":
-            _run_security_questions(stdscr)
-        elif choice == "pwrecovery":
-            _run_password_recovery(stdscr)
+        screens[choice](stdscr)
