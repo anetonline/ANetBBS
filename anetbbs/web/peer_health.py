@@ -22,7 +22,7 @@ from flask import (Blueprint, current_app, jsonify, render_template)
 from flask_login import login_required
 
 from ..core.net_safety import resolve_safe_destination
-from ..models import db, RegistryEntry
+from ..models import RegistryEntry
 from .access_control import require_admin_or_403 as _require_admin
 
 
@@ -121,14 +121,8 @@ def index():
 @login_required
 def probe_now(peer_id):
     _require_admin()
+    from ..core.site_admin import probe_registry_entry
     p = RegistryEntry.query.get_or_404(peer_id)
-    ok, ms, detail = _systat_probe(p.host, p.systat_port or 11)
-    p.last_probe_at = datetime.utcnow()
-    p.last_probe_ok = ok
-    if ok:
-        p.consecutive_probe_failures = 0
-    else:
-        p.consecutive_probe_failures = (p.consecutive_probe_failures or 0) + 1
-    db.session.commit()
+    ok, ms, detail = probe_registry_entry(p)
     return jsonify({'ok': ok, 'ms': round(ms, 1), 'detail': detail,
                     'failures': p.consecutive_probe_failures})

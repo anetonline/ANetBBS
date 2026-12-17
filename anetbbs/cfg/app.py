@@ -42,7 +42,7 @@ from anetbbs.cfg.db_bootstrap import create_minimal_app
 from anetbbs.cfg.sections import (
     boards, echomail, files, users, system, games, hub, file_bulletins,
     gallery, menu, petscii_menu, events, wall, login_modules, lastcallers,
-    backups, i18n, internet_mail, messaging,
+    backups, i18n, internet_mail, messaging, site,
 )
 
 
@@ -55,6 +55,7 @@ SECTIONS = [
     ("users", "Users & Security", users.run),
     ("messaging", "Messaging & Announcements", messaging.run),
     ("internet_mail", "Internet Mail", internet_mail.run),
+    ("site", "Website & Directory (themes, webhooks, RSS, social, dial-out)", site.run),
     ("games", "Games", games.run),
     ("gallery", "Image Galleries", gallery.run),
     ("menu", "BBS Menus", menu.run),

@@ -15,7 +15,6 @@ Routes:
     POST /admin/social/<id>/approve -- post to every configured+enabled platform
     POST /admin/social/<id>/skip   -- mark skipped, never posted
 """
-import json
 import logging
 import os
 
@@ -172,45 +171,12 @@ def approve(post_id):
     if post.status != 'pending':
         abort(400)
 
-    image_bytes = None
-    if post.image_path and os.path.isfile(post.image_path):
-        with open(post.image_path, 'rb') as f:
-            image_bytes = f.read()
-
-    results = {}
-    any_attempted = False
-    any_success = False
-
-    cfg = current_app.config
-    if cfg.get('BLUESKY_HANDLE') and cfg.get('BLUESKY_APP_PASSWORD'):
-        any_attempted = True
-        from ..features import social_bluesky
-        ok, detail = social_bluesky.post(
-            cfg['BLUESKY_HANDLE'], cfg['BLUESKY_APP_PASSWORD'],
-            post.text, image_bytes, post.trigger_label or '')
-        results['bluesky'] = detail if ok else f'error: {detail}'
-        any_success = any_success or ok
-
-    if cfg.get('MASTODON_INSTANCE_URL') and cfg.get('MASTODON_ACCESS_TOKEN'):
-        any_attempted = True
-        from ..features import social_mastodon
-        ok, detail = social_mastodon.post(
-            cfg['MASTODON_INSTANCE_URL'], cfg['MASTODON_ACCESS_TOKEN'],
-            post.text, image_bytes, post.trigger_label or '')
-        results['mastodon'] = detail if ok else f'error: {detail}'
-        any_success = any_success or ok
-
-    if not any_attempted:
-        flash('No platform is configured — set Bluesky and/or Mastodon '
-             'credentials first.', 'danger')
+    from ..core.site_admin import publish_social_post, SiteAdminError
+    try:
+        any_success, results = publish_social_post(post, current_app.config)
+    except SiteAdminError as exc:
+        flash(str(exc), 'danger')
         return redirect(url_for('social_admin.index'))
-
-    import datetime as _dt
-    post.result_json = json.dumps(results)
-    post.status = 'posted' if any_success else 'failed'
-    post.posted_at = _dt.datetime.utcnow()
-    db.session.commit()
-    _remove_post_image(post)
 
     if any_success:
         flash('Posted: ' + ', '.join(f'{k}: {v}' for k, v in results.items()), 'success')

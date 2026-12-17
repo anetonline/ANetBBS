@@ -1037,15 +1037,14 @@ def registry_probe_settings():
 @login_required
 @admin_required
 def registry_approve(entry_id):
-    from ..models import db, RegistryEntry
+    from ..models import RegistryEntry
+    from ..core.site_admin import approve_registry_entry, SiteAdminError
     e = RegistryEntry.query.get_or_404(entry_id)
-    if not e.is_verified:
-        flash(f'{e.host}: cannot approve — registrant has not '
-              f'verified their contact email yet.', 'warning')
+    try:
+        approve_registry_entry(e)
+    except SiteAdminError as exc:
+        flash(str(exc), 'warning')
         return redirect(url_for('admin.registry_index'))
-    e.is_approved = True
-    e.is_listed = True
-    db.session.commit()
     flash(f'Approved + listed {e.host}.', 'success')
     return redirect(url_for('admin.registry_index'))
 
@@ -1124,21 +1123,14 @@ def registry_edit(entry_id):
     verification state are immutable from here — fixing those requires
     a delete + re-register (intentional to prevent sysop typos from
     masquerading as ownership transfers)."""
-    from ..models import db, RegistryEntry
+    from ..models import RegistryEntry
+    from ..core.site_admin import edit_registry_entry, SiteAdminError
     e = RegistryEntry.query.get_or_404(entry_id)
-    e.name = (request.form.get('name') or e.name).strip()
-    e.sysop = (request.form.get('sysop') or '').strip()
-    e.location = (request.form.get('location') or '').strip()
-    e.software = (request.form.get('software') or 'ANetBBS').strip()
-    e.software_version = (request.form.get('software_version') or '').strip()
-    e.notes = (request.form.get('notes') or '').strip()
     try:
-        e.msp_port = int(request.form.get('msp_port', e.msp_port))
-        e.systat_port = int(request.form.get('systat_port', e.systat_port))
-    except (TypeError, ValueError):
-        flash('Ports must be integers.', 'danger')
+        edit_registry_entry(e, request.form)
+    except SiteAdminError as exc:
+        flash(str(exc), 'danger')
         return redirect(url_for('admin.registry_index'))
-    db.session.commit()
     flash(f'Updated {e.host}.', 'success')
     return redirect(url_for('admin.registry_index'))
 
@@ -1148,28 +1140,15 @@ def registry_edit(entry_id):
 @admin_required
 def add_theme():
     """Add theme"""
+    from ..core.site_admin import save_theme, SiteAdminError
     form = ThemeForm()
     if form.validate_on_submit():
-        # Validate JSON
         try:
-            json.loads(form.css_variables.data)
-        except json.JSONDecodeError:
-            flash('CSS Variables must be valid JSON.', 'danger')
+            save_theme(None, form.data)
+        except SiteAdminError as exc:
+            db.session.rollback()
+            flash(str(exc), 'danger')
             return render_template('admin/theme_form.html', form=form, title='Add Theme')
-
-        if form.is_default.data:
-            Theme.query.update({'is_default': False}, synchronize_session='fetch')
-
-        theme = Theme(
-            name=form.name.data,
-            display_name=form.display_name.data,
-            description=form.description.data,
-            css_variables=form.css_variables.data,
-            is_default=form.is_default.data,
-            is_active=form.is_active.data
-        )
-        db.session.add(theme)
-        db.session.commit()
         flash('Theme created!', 'success')
         return redirect(url_for('admin.themes'))
     return render_template('admin/theme_form.html', form=form, title='Add Theme')
@@ -1184,22 +1163,13 @@ def edit_theme(theme_id):
     form = ThemeForm(obj=theme)
 
     if form.validate_on_submit():
+        from ..core.site_admin import save_theme, SiteAdminError
         try:
-            json.loads(form.css_variables.data)
-        except json.JSONDecodeError:
-            flash('CSS Variables must be valid JSON.', 'danger')
+            save_theme(theme, form.data)
+        except SiteAdminError as exc:
+            db.session.rollback()
+            flash(str(exc), 'danger')
             return render_template('admin/theme_form.html', form=form, title='Edit Theme', theme=theme)
-
-        if form.is_default.data and not theme.is_default:
-            Theme.query.update({'is_default': False}, synchronize_session='fetch')
-
-        theme.name = form.name.data
-        theme.display_name = form.display_name.data
-        theme.description = form.description.data
-        theme.css_variables = form.css_variables.data
-        theme.is_default = form.is_default.data
-        theme.is_active = form.is_active.data
-        db.session.commit()
         flash('Theme updated!', 'success')
         return redirect(url_for('admin.themes'))
     elif request.method == 'GET':
@@ -1231,15 +1201,13 @@ def toggle_theme_active(theme_id):
 @admin_required
 def delete_theme(theme_id):
     """Delete a theme — refuses if it is the default."""
-    from ..models import User as _User
+    from ..core.site_admin import delete_theme as _delete_theme, SiteAdminError
     theme = Theme.query.get_or_404(theme_id)
-    if theme.is_default:
-        flash('Cannot delete the default theme. Set another theme as default first.', 'danger')
+    try:
+        _delete_theme(theme)
+    except SiteAdminError as exc:
+        flash(str(exc), 'danger')
         return redirect(url_for('admin.themes'))
-    # Null out any user references so the FK doesn't block the delete
-    _User.query.filter_by(theme_id=theme_id).update({'theme_id': None}, synchronize_session='fetch')
-    db.session.delete(theme)
-    db.session.commit()
     flash(f'Theme "{theme.display_name}" deleted.', 'success')
     return redirect(url_for('admin.themes'))
 
@@ -3245,73 +3213,13 @@ def connection_test():
     """Quick connectivity probe: test telnet/SSH/web/finger/IRC ports against
     a remote host. Useful for diagnosing 'is bbs.a-net.online up?' from the
     sysop dashboard."""
-    import socket as _socket
+    from ..core.site_admin import parse_probe_ports, connection_test as _run_test
     DEFAULT_HOST = 'bbs.a-net.online'
-    DEFAULT_PROBES = [
-        ('Web HTTP',  80,    'GET / HTTP/1.0\r\nHost: {host}\r\n\r\n'),
-        ('Web HTTPS', 443,   None),  # SSL handshake only
-        ('Telnet',    2233,  None),
-        ('Telnet',    23,    None),
-        ('SSH',       2234,  None),
-        ('SSH',       22,    None),
-        ('Rlogin',    513,   None),
-        ('Finger',    79,    '\r\n'),
-        ('IRC',       6667,  None),
-        ('BinkP',     24554, None),
-    ]
-
     host = DEFAULT_HOST
     results = []
     if request.method == 'POST':
         host = (request.form.get('host') or DEFAULT_HOST).strip()
-        ports_arg = (request.form.get('ports') or '').strip()
-        probes = []
-        if ports_arg:
-            # Custom port list, comma-sep with optional name: "Telnet:2233,IRC:6667"
-            for spec in ports_arg.split(','):
-                spec = spec.strip()
-                if not spec:
-                    continue
-                if ':' in spec:
-                    nm, _, p = spec.partition(':')
-                    try:
-                        probes.append((nm.strip() or 'TCP', int(p.strip()), None))
-                    except ValueError:
-                        continue
-                else:
-                    try:
-                        probes.append(('TCP', int(spec), None))
-                    except ValueError:
-                        continue
-        else:
-            probes = DEFAULT_PROBES
-
-        for label, port, banner in probes:
-            entry = {'label': label, 'port': port, 'ok': False,
-                     'ms': None, 'note': ''}
-            try:
-                t0 = datetime.utcnow()
-                sock = _socket.create_connection((host, port), timeout=5)
-                t1 = datetime.utcnow()
-                entry['ms'] = int((t1 - t0).total_seconds() * 1000)
-                # Optional banner read
-                if banner:
-                    try:
-                        sock.sendall(banner.format(host=host).encode())
-                    except OSError:
-                        pass
-                try:
-                    sock.settimeout(2)
-                    data = sock.recv(256)
-                    if data:
-                        entry['note'] = data[:120].decode('utf-8', errors='replace').replace('\r', '\\r').replace('\n', '\\n')
-                except OSError:
-                    pass
-                sock.close()
-                entry['ok'] = True
-            except (OSError, _socket.gaierror) as exc:
-                entry['note'] = str(exc)
-            results.append(entry)
+        results = _run_test(host, parse_probe_ports(request.form.get('ports')))
 
     return render_template('admin/connection_test.html',
                            host=host, results=results)

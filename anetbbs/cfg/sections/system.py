@@ -24,6 +24,9 @@ ENV_PATH = BASE_DIR / ".env"
 
 _KV_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 
+# A field's "default" is what its reader uses when the key is not in .env
+# (shown in the form only; the 0.0.0.0 ones are the services' existing
+# listen defaults, not a new bind).
 GROUPS = [
     {"key": "ports", "label": "Server Ports", "fields": [
         {"key": "TELNET_ENABLED", "label": "Telnet Enabled", "kind": "bool"},
@@ -39,7 +42,7 @@ GROUPS = [
         {"key": "PETSCII40_PORT", "label": "PETSCII 40-col Port", "kind": "int"},
         {"key": "PETSCII80_ENABLED", "label": "PETSCII 80-col Enabled", "kind": "bool"},
         {"key": "PETSCII80_PORT", "label": "PETSCII 80-col Port", "kind": "int"},
-        {"key": "WEB_BIND", "label": "Web Bind Address", "kind": "text"},
+        {"key": "WEB_BIND", "label": "Web Bind Address", "kind": "text", "default": "0.0.0.0"},  # nosec B104
         {"key": "WEB_PORT", "label": "Web Port", "kind": "int"},
         {"key": "FINGER_LISTEN_HOST", "label": "Finger Host", "kind": "text"},
         {"key": "FINGER_LISTEN_PORT", "label": "Finger Port", "kind": "int"},
@@ -74,7 +77,7 @@ GROUPS = [
         {"key": "BBS_NODES", "label": "Concurrent Nodes (1-100)", "kind": "int"},
         {"key": "IDLE_TIMEOUT_SECONDS", "label": "Idle Kick (seconds, 0=never)", "kind": "int"},
         {"key": "AFK_WARNING_SECONDS", "label": "AFK Warning (seconds, 0=off)", "kind": "int"},
-        {"key": "BOT_GATE_TIMEOUT", "label": "Bot-Gate Timeout (seconds, pre-login challenge)", "kind": "int"},
+        {"key": "BOT_GATE_TIMEOUT", "label": "Bot-Gate Timeout (seconds, pre-login challenge)", "kind": "int", "default": 30},
         {"key": "PERSONAL_PAGES_ENABLED", "label": "Personal Web Pages Enabled", "kind": "bool"},
         {"key": "PUBLIC_WATCH_ENABLED", "label": "Public \"Watch It Live\" Page Enabled", "kind": "bool"},
         {"key": "SOCIAL_POSTING_ENABLED", "label": "Auto-Social-Posting Queue Enabled", "kind": "bool"},
@@ -85,14 +88,28 @@ GROUPS = [
          "choices": ["DEBUG", "INFO", "WARNING", "ERROR"]},
     ]},
     {"key": "binkp", "label": "BinkP (FidoNet Mailer)", "fields": [
-        {"key": "BINKP_LISTEN_HOST", "label": "Listen Host", "kind": "text"},
-        {"key": "BINKP_LISTEN_PORT", "label": "Listen Port", "kind": "int"},
+        {"key": "BINKP_LISTEN_HOST", "label": "Listen Host", "kind": "text", "default": "0.0.0.0"},  # nosec B104
+        {"key": "BINKP_LISTEN_PORT", "label": "Listen Port", "kind": "int", "default": 24554},
         {"key": "BINKP_OUR_ADDRESS", "label": "Our Primary AKA", "kind": "text"},
-        {"key": "BINKP_SYSTEM_NAME", "label": "System Name", "kind": "text"},
+        {"key": "BINKP_SYSTEM_NAME", "label": "System Name", "kind": "text", "default": "ANetBBS"},
     ]},
     {"key": "msp", "label": "MSP / Finger (Inter-BBS Presence)", "fields": [
         {"key": "MSP_ENABLED", "label": "MSP Enabled (needs CAP_NET_BIND_SERVICE for port 18)", "kind": "bool"},
         {"key": "MSP_PORT", "label": "MSP Port", "kind": "int"},
+    ]},
+    {"key": "registry", "label": "Federation Registry (BBS directory)", "fields": [
+        {"key": "REGISTRY_SELF_REGISTER", "label": "List this BBS with the directory hub", "kind": "bool"},
+        {"key": "REGISTRY_URL", "label": "Directory hub URL", "kind": "text"},
+        {"key": "REGISTRY_MODE_ENABLED", "label": "This BBS IS the directory hub", "kind": "bool"},
+        {"key": "REGISTRY_HEARTBEAT_STALE_HOURS", "label": "Hub: heartbeat stale after (hours)", "kind": "int"},
+        {"key": "REGISTRY_PROBE_INTERVAL_SEC", "label": "Hub: probe every (seconds)", "kind": "int"},
+        {"key": "REGISTRY_PROBE_FAILURE_THRESHOLD", "label": "Hub: delist after N failed probes", "kind": "int"},
+    ]},
+    {"key": "social", "label": "Social Posting (Bluesky / Mastodon)", "fields": [
+        {"key": "BLUESKY_HANDLE", "label": "Bluesky handle", "kind": "text"},
+        {"key": "BLUESKY_APP_PASSWORD", "label": "Bluesky app password", "kind": "text"},
+        {"key": "MASTODON_INSTANCE_URL", "label": "Mastodon instance URL", "kind": "text"},
+        {"key": "MASTODON_ACCESS_TOKEN", "label": "Mastodon access token", "kind": "text"},
     ]},
     {"key": "mail", "label": "Internet Mail (SMTP receiver)", "fields": [
         {"key": "SMTP_LISTEN_HOST", "label": "Listen Host", "kind": "text"},
@@ -115,7 +132,7 @@ GROUPS = [
         {"key": "FTP_TLS_KEYFILE", "label": "FTP TLS Key Path (blank=plain FTP)", "kind": "text"},
         {"key": "FTP_ROOT_DIR", "label": "FTP Root Dir", "kind": "text"},
         {"key": "FTP_BANNER", "label": "FTP Banner", "kind": "text"},
-        {"key": "RATIO_MIN", "label": "Min Upload:Download Ratio (0=off)", "kind": "int"},
+        {"key": "RATIO_MIN", "label": "Min upload:download ratio (0.05 = 5%, 0 = off)", "kind": "text"},
         {"key": "FILE_MOD_QUEUE_ENABLED", "label": "Upload Moderation Queue (quarantine pending approval)", "kind": "bool"},
         {"key": "CLAMSCAN_PATH", "label": "ClamAV clamscan Path", "kind": "text"},
         {"key": "CLAMSCAN_TIMEOUT", "label": "ClamAV Scan Timeout (seconds per file)", "kind": "int"},
@@ -129,10 +146,10 @@ GROUPS = [
         {"key": "NODEJS_PATH", "label": "Node.js Path", "kind": "text"},
         {"key": "MYSTIC_PYTHON_PATH", "label": "Mystic Python Interpreter", "kind": "text"},
         {"key": "MYSTIC_BBS_PATH", "label": "Mystic BBS Runtime Path", "kind": "text"},
-        {"key": "CASINO_BLACKJACK_START", "label": "Casino Blackjack Weekly Start Balance", "kind": "int"},
-        {"key": "CASINO_SLOTS_START", "label": "Casino Slots Weekly Start Balance", "kind": "int"},
-        {"key": "CASINO_VIDEOPOKER_START", "label": "Casino Video Poker Weekly Start Balance", "kind": "int"},
-        {"key": "CASINO_HOLDEM_START", "label": "Casino Hold'em Weekly Start Balance", "kind": "int"},
+        {"key": "CASINO_BLACKJACK_START", "label": "Casino Blackjack Weekly Start Balance", "kind": "int", "default": 500},
+        {"key": "CASINO_SLOTS_START", "label": "Casino Slots Weekly Start Balance", "kind": "int", "default": 200},
+        {"key": "CASINO_VIDEOPOKER_START", "label": "Casino Video Poker Weekly Start Balance", "kind": "int", "default": 200},
+        {"key": "CASINO_HOLDEM_START", "label": "Casino Hold'em Weekly Start Balance", "kind": "int", "default": 1000},
     ]},
     {"key": "echomail", "label": "Echomail", "fields": [
         {"key": "ECHOMAIL_ENABLED", "label": "Echomail Enabled", "kind": "bool"},
@@ -241,6 +258,20 @@ def _to_env_value(kind, value):
     return str(value)
 
 
+def _config_default(key):
+    """config.py's effective value for a key, as .env text; None if unknown."""
+    try:
+        from flask import current_app
+        v = current_app.config.get(key)
+    except RuntimeError:
+        return None
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    return str(v)
+
+
 def _edit_group(stdscr, group):
     lines = load_env_lines()
     current = env_dict(lines)
@@ -251,14 +282,26 @@ def _edit_group(stdscr, group):
         if f["kind"] == "choice":
             form_field["choices"] = f["choices"]
         fields.append(form_field)
-        values[f["key"]] = _to_form_value(f["kind"], current.get(f["key"]))
+        raw = current.get(f["key"])
+        if raw is None:
+            # Not in .env: show the value the BBS actually uses (config.py's
+            # default, or the reader's own default listed in the field).
+            raw = _config_default(f["key"])
+            if raw is None and "default" in f:
+                raw = str(f["default"])
+        values[f["key"]] = _to_form_value(f["kind"], raw)
 
     data = ui.run_form(stdscr, group["label"], fields, values)
     if data is None:
         return
 
     kind_by_key = {f["key"]: f["kind"] for f in group["fields"]}
-    updates = {k: _to_env_value(kind_by_key[k], v) for k, v in data.items()}
+    # Only keys already in .env, or ones the sysop changed. A key left out
+    # of .env keeps its reader's own default; writing back the shown value
+    # used to replace it with 0, false or blank (BINKP_LISTEN_PORT=0, or a
+    # blank that os.environ.get(key, default) returns instead of default).
+    updates = {k: _to_env_value(kind_by_key[k], v) for k, v in data.items()
+               if k in current or v != values[k]}
     write_env(apply_updates(lines, updates))
     ui.show_message(
         stdscr,

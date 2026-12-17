@@ -1,6 +1,4 @@
 """Admin CRUD for RSS feeds — sysop adds/edits/removes feeds."""
-from urllib.parse import urlparse
-
 from flask import (Blueprint, render_template, request, redirect, url_for,
                    flash)
 from flask_login import login_required
@@ -41,53 +39,20 @@ def edit(feed_id):
 
 def _save(feed):
     """Shared form-save for add/edit."""
-    name = (request.form.get('name') or '').strip()
-    url = (request.form.get('url') or '').strip()
-    site_url = (request.form.get('site_url') or '').strip()
-    description = (request.form.get('description') or '').strip()
-    category = (request.form.get('category') or 'general').strip()
-    sort_order = int(request.form.get('sort_order') or 0)
-    is_active = request.form.get('is_active') == 'on'
-    min_access_level = int(request.form.get('min_access_level') or 0)
-
-    if not name or not url:
-        flash('Name and URL are required.', 'danger')
+    from ..core.site_admin import save_feed, SiteAdminError
+    try:
+        feed = save_feed(feed, request.form.to_dict())
+    except SiteAdminError as exc:
+        db.session.rollback()
+        flash(str(exc), 'danger')
+        dup = 'already exists' in str(exc)
+        return redirect(url_for('rss_admin.index') if dup
+                        else (request.referrer or url_for('rss_admin.index')))
+    except ValueError:
+        db.session.rollback()
+        flash('Sort order and access level must be whole numbers.', 'danger')
         return redirect(request.referrer or url_for('rss_admin.index'))
-
-    # Real gap reported live: a feed URL was only ever validated at the
-    # NEXT background fetch (rss/poller.py's own identical scheme/host
-    # check), with the result stashed in feed.last_error -- no immediate
-    # feedback on save, so a non-http(s) URL (webcal://, feed://, or a
-    # bare domain with no scheme at all -- all common on real "subscribe"
-    # buttons) silently failed with the only sign being a field a sysop
-    # has to go check afterward. Reject it here instead, with the exact
-    # same check poller.py uses, so the sysop finds out immediately.
-    parsed = urlparse(url)
-    if parsed.scheme not in ('http', 'https'):
-        flash('Feed URL must start with http:// or https:// '
-             '(got no scheme, or an unsupported one like webcal://).', 'danger')
-        return redirect(request.referrer or url_for('rss_admin.index'))
-    if not parsed.hostname:
-        flash('Feed URL has no host.', 'danger')
-        return redirect(request.referrer or url_for('rss_admin.index'))
-
-    if feed is None:
-        # Adding — check for URL collision
-        if RssFeed.query.filter_by(url=url).first():
-            flash('A feed with that URL already exists.', 'danger')
-            return redirect(url_for('rss_admin.index'))
-        feed = RssFeed(url=url)
-        db.session.add(feed)
-
-    feed.name = name
-    feed.url = url
-    feed.site_url = site_url or None
-    feed.description = description or None
-    feed.category = category or 'general'
-    feed.sort_order = sort_order
-    feed.is_active = is_active
-    feed.min_access_level = min_access_level
-    db.session.commit()
+    name = feed.name
     flash(f'Feed "{name}" saved.', 'success')
 
     # Trigger an immediate fetch so the user sees items right away.
