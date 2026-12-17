@@ -50,7 +50,7 @@
             <tbody>
             {% for f in files %}
                 <tr>
-                    <td>
+                    <td style="white-space:nowrap;">
                         {% if f.is_image %}
                         <img src="{{ url_for('file_areas.thumbnail', area_id=area.id, filename=f.name) }}"
                              alt="" style="max-height:48px;max-width:64px;vertical-align:middle;margin-right:8px;border:1px solid #444;">
@@ -59,9 +59,12 @@
                             <i class="bi bi-download"></i> {{ f.name }}
                         </a>
                     </td>
-                    <td>{{ '%.1f'|format(f.size / 1024) }} KB</td>
-                    <td>{{ f.mtime|eastern('%Y-%m-%d') }}</td>
-                    <td>
+                    <td style="white-space:nowrap;">{{ '%.1f'|format(f.size / 1024) }} KB</td>
+                    <td style="white-space:nowrap;">{{ f.mtime|eastern('%Y-%m-%d') }}</td>
+                    {# width:100% + max-width:0: the cell takes the room left over and
+                       never grows to fit its content, so a wide ANSI description
+                       scrolls inside its own box instead of widening the page. #}
+                    <td style="width:100%;max-width:0;">
                         {% if f.description %}
                         {% set short_desc = f.description.split('\n')[0][:120] %}
                         <small class="text-muted file-description-preview">{{ short_desc | strip_ansi }}</small>

@@ -30,16 +30,27 @@
 {% if logs %}
 <div class="card">
     <div class="card-body p-0">
-        <table class="table table-striped mb-0">
+        {# One poll can take two rows (its error goes on a full-width line
+           below it), so rows are striped per poll here rather than by
+           table-striped's every-other-row rule. #}
+        <style>
+            .poll-log > tbody > tr.poll-odd > * { --bs-table-bg-type: var(--bs-table-striped-bg); }
+            .poll-log > tbody > tr.poll-has-detail > * { border-bottom-width: 0; }
+            .poll-log .poll-detail { font-size: 0.8rem; color: #ff6600; padding-top: 0;
+                                     white-space: pre-wrap; overflow-wrap: anywhere; }
+        </style>
+        <div class="table-responsive">
+        <table class="table mb-0 poll-log">
             <thead>
                 <tr>
                     <th>Network</th><th>Node</th><th>Started</th><th>Completed</th>
-                    <th>Type</th><th>Status</th><th>Session</th><th>Sent</th><th title="Messages offered in this poll that remain unacknowledged">Pending for peer</th><th>Received</th><th>Detail</th><th></th>
+                    <th>Type</th><th>Status</th><th>Session</th><th>Sent</th><th title="Messages offered in this poll that remain unacknowledged">Pending for peer</th><th>Received</th><th></th>
                 </tr>
             </thead>
             <tbody>
                 {% for log in logs %}
-                <tr data-status="{{ log.status }}" {% if log.status == 'running' %}class="table-warning"{% endif %}>
+                {% set stripe = 'poll-odd' if loop.index is odd else 'poll-even' %}
+                <tr data-status="{{ log.status }}" class="{{ stripe }}{% if log.error_message %} poll-has-detail{% endif %}{% if log.status == 'running' %} table-warning{% endif %}">
                     <td>{{ log.network.name }}</td>
                     <td>{{ log.node.name if log.node else '—' }}</td>
                     <td style="font-size:0.8rem; white-space:nowrap;">{{ log.started_at|eastern('%Y-%m-%d %H:%M:%S') }}</td>
@@ -59,10 +70,6 @@
                     <td>{{ log.messages_sent or 0 }}{% if log.messages_pending is not none %} <small title="Messages acknowledged by the BinkP peer">GOT</small>{% endif %}</td>
                     <td>{{ log.messages_pending if log.messages_pending is not none else '—' }}</td>
                     <td>{{ log.messages_received or 0 }}</td>
-                    <td style="font-size:0.8rem; color:#ff6600; max-width:300px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"
-                        title="{{ log.error_message or '' }}">
-                        {{ log.error_message or '' }}
-                    </td>
                     <td style="white-space:nowrap;">
                         {% if log.transcript %}
                         <a href="{{ url_for('echomail_admin.poll_log_transcript', log_id=log.id) }}"
@@ -79,9 +86,15 @@
                         {% endif %}
                     </td>
                 </tr>
+                {% if log.error_message %}
+                <tr class="{{ stripe }}{% if log.status == 'running' %} table-warning{% endif %}">
+                    <td colspan="11" class="poll-detail">{{ log.error_message }}</td>
+                </tr>
+                {% endif %}
                 {% endfor %}
             </tbody>
         </table>
+        </div>
     </div>
 </div>
 
