@@ -283,6 +283,14 @@ def _extract_packets(name, payload):
         yield (name, payload)
 
 
+def _contains_mail_packets(name, payload):
+    from .freq import is_req_filename
+
+    return not is_req_filename(name) and any(
+        _is_fts_packet(packet) for _, packet in _extract_packets(name, payload)
+    )
+
+
 def _new_app():
     """Build a fresh, disposable Flask app for one connection's DB access.
 
@@ -488,6 +496,23 @@ def _verify_binkp_password(stored_password, remote_pwd, challenge_bytes):
     # comparison.
     return hmac.compare_digest(stored.encode('latin-1', errors='replace'),
                                remote.encode('latin-1', errors='replace'))
+
+
+def _select_upstream_network(networks, password, challenge):
+    """Return the uniquely authenticated upstream row, or an admission error."""
+    protected = [network for network in networks
+                 if network.is_active and (network.binkp_password or '').strip()]
+    authorized = [network for network in protected
+                  if _verify_binkp_password(network.binkp_password, password, challenge)]
+    if len(authorized) == 1:
+        return authorized[0], None
+    if protected and not authorized:
+        return None, 'bad password'
+    # Keep the legacy non-secure route for an unknown peer or a lone active,
+    # passwordless link. Inactive and ambiguous matches fail closed.
+    if not networks or (len(networks) == 1 and networks[0].is_active and not protected):
+        return None, None
+    return None, 'link unavailable'
 
 
 # ---------------------------------------------------------------------------
@@ -755,11 +780,8 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
     net_default_direct = False
     net_compress_outbound = False
     node_compress_outbound = False
-    # HatchQueue.peer_address for this network's hub, captured as a plain
-    # scalar for the same detached-instance reason as the fields above --
-    # needed later (net_id branch, file-echo hatch-out) to look up any
-    # pending TIC/file-echo items queued FOR our upstream hub.
-    net_hub_address = ''
+    # These file queues are keyed by address, without a network_id.
+    upstream_file_address = ''
     # id of the EchomailPollLog row created at session start (upstream
     # network sessions only -- see its creation site for why). None means
     # either no such row was created (downstream-node session) or the
@@ -780,37 +802,31 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
 
     with app.app_context():
         # 3a. Check upstream networks first.
-        network = (EchomailNetwork.query
-                   .filter_by(network_type='binkp')
-                   .filter(EchomailNetwork.hub_address.in_(candidates))
-                   .first()) if candidates else None
-        # A disabled known link is refused, rather than treated as an
-        # unconfigured caller eligible for anonymous crashmail.
-        if network is not None and not network.is_active:
-            logger.info('BinkP %s: refusing inactive upstream %s', peer, remote_addr)
-            await _send_cmd(writer, CMD_ERR, 'link unavailable', transcript=transcript)
+        upstreams = (EchomailNetwork.query
+                     .filter_by(network_type='binkp')
+                     .filter(EchomailNetwork.hub_address.in_(candidates))
+                     .all()) if candidates else []
+        network, denial = _select_upstream_network(upstreams, remote_pwd, cram_challenge_bytes)
+        if denial:
+            logger.warning('BinkP %s: refusing upstream %s (%s)', peer, remote_addr, denial)
+            await _send_cmd(writer, CMD_ERR, denial, transcript=transcript)
             writer.close()
             _dispose_app_engine()
             return
-        # Audit M-4: a configured link with NO session password proves
-        # nothing about the caller -- anyone can claim the hub's address.
-        # Such a match is treated exactly like an unknown caller: a
-        # non-secure session with no peer identity or privileges.
-        if network and not (network.binkp_password or '').strip():
+        if upstreams and network is None:
             logger.warning('BinkP %s: %s matches network %r, which has no session '
                            'password -- treating the session as NON-SECURE',
-                           peer, remote_addr, network.name)
-            network = None
-        if network:
-            if not _verify_binkp_password(network.binkp_password, remote_pwd,
-                                          cram_challenge_bytes):
-                logger.warning('BinkP %s: bad password for upstream %s', peer, remote_addr)
-                await _send_cmd(writer, CMD_ERR, 'bad password', transcript=transcript)
-                writer.close()
-                _dispose_app_engine()
-                return
+                           peer, remote_addr, upstreams[0].name)
+        if network is not None:
             net_id = network.id
             net_name = network.name
+            remote_addr = network.hub_address
+            if any(other.id != net_id and other.hub_address.casefold() == remote_addr.casefold()
+                   for other in upstreams):
+                logger.warning('BinkP %s: shared upstream address %s; limiting transfer to mail',
+                               peer, remote_addr)
+            else:
+                upstream_file_address = remote_addr
             # Capture these as plain scalars NOW, not the ORM object --
             # `network` was loaded inside this app_context, which closes
             # before the outbound .pkt gets built several hundred lines
@@ -824,7 +840,6 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
             net_default_hold = bool(getattr(network, 'default_hold', False))
             net_default_direct = bool(getattr(network, 'default_direct', False))
             net_compress_outbound = bool(getattr(network, 'compress_outbound', False))
-            net_hub_address = network.hub_address or ''
             # Create the EchomailPollLog row NOW, at the start of the
             # session, not only after it completes (the prior behavior --
             # see step "9." far below). Real FR from a sysop: "no place to
@@ -1030,6 +1045,8 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
     # try/except/finally.
     try:
         recv_state = {'name': None, 'size': 0, 'buf': bytearray()}
+        if net_id is not None and downstream_node_id is None and not upstream_file_address:
+            recv_state['mail_only'] = True
         inbound_files = []
         if net_id is not None and app.config.get('BINKP_DURABLE_ECHOMAIL', False):
             def persist_echomail(filename, packet):
@@ -1201,11 +1218,12 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
 
                 # Loose outbound-spool files (see binkp.py's
                 # resolve_outbound_dir docstring), keyed the same way as
-                # the HatchQueue lookup just below -- net_hub_address,
+                # the HatchQueue lookup just below -- upstream_file_address,
                 # our upstream hub calling us instead of us dialing out.
                 net_outbound_dir = resolve_outbound_dir(
-                    app.config.get('DATA_DIR') or 'data', net_hub_address or '')
-                if net_hub_address and os.path.isdir(net_outbound_dir):
+                    app.config.get('DATA_DIR') or 'data', upstream_file_address,
+                ) if upstream_file_address else ''
+                if net_outbound_dir and os.path.isdir(net_outbound_dir):
                     dir_sent, dir_failures = await _send_outbound_dir_items(
                         reader, writer, net_outbound_dir, peer,
                         recv_state, inbound_files, transcript=transcript)
@@ -1227,10 +1245,10 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
                 # file echo we're subscribed to send upstream just sat in
                 # 'pending' forever unless we happened to poll out first.
                 pending_hatch = (HatchQueue.query
-                                 .filter(HatchQueue.peer_address == net_hub_address,
+                                 .filter(HatchQueue.peer_address == upstream_file_address,
                                          HatchQueue.status == 'pending')
                                  .order_by(HatchQueue.queued_at)
-                                 .all()) if net_hub_address else []
+                                 .all()) if upstream_file_address else []
                 if pending_hatch:
                     hatched_ids, hatch_failures = await _send_hatch_items(
                         reader, writer, pending_hatch, matched_our_address,
@@ -1249,12 +1267,12 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
 
                 from ..models import FreqRequest
                 pending_freqs = (FreqRequest.query
-                                 .filter_by(target_address=net_hub_address,
+                                 .filter_by(target_address=upstream_file_address,
                                             status='pending')
-                                 .all()) if net_hub_address else []
+                                 .all()) if upstream_file_address else []
                 if pending_freqs:
                     freq_sent_ids, freq_failed_ids = await _send_freq_requests_async(
-                        reader, writer, pending_freqs, net_hub_address,
+                        reader, writer, pending_freqs, upstream_file_address,
                         peer, recv_state, inbound_files, transcript=transcript)
                     if freq_sent_ids or freq_failed_ids:
                         for rid in freq_sent_ids:
@@ -1865,6 +1883,15 @@ async def _consume_inbound_file_frame(is_cmd, payload, peer, writer, state, file
     if len(state['buf']) >= state['size']:
         filename = state['name']
         packet = bytes(state['buf'][:state['size']])
+        if state.get('mail_only') and not await asyncio.to_thread(
+                _contains_mail_packets, filename, packet):
+            logger.info('BinkP %s: deferring non-mail file %s on a shared address', peer, filename)
+            await _send_cmd(writer, CMD_SKIP,
+                            f"{filename} {state['size']} {state.get('mtime', '0')}",
+                            transcript=transcript)
+            state['name'] = None
+            state['buf'] = bytearray()
+            return True
         persist_echomail = state.get('persist_echomail')
         # Only real FTS-0001 packets take the import-before-GOT path; a
         # ZIP bundle named .pkt goes the normal way and gets unpacked.
@@ -2217,8 +2244,8 @@ def _import_pkt_payload(pkt_bytes: bytes, network_id: int, filename: str,
     real network membership (NetmailMessage.network_id is nullable,
     EchomailMessage/EchoArea's is not).
 
-    `peer_address` is the connecting session's own claimed FTN address
-    (this function's caller's `remote_addr`) -- passed through to the
+    `peer_address` is the session's configured upstream address or the
+    advertised address for other callers. It is passed through to the
     post-import toss_message() calls as an extra loop-prevention
     fallback on top of SEEN-BY. See tosser.py's toss_message() for why
     this can't just reuse the message's own from_address field.

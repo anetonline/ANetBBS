@@ -1,5 +1,6 @@
 import asyncio
 import sqlite3
+import struct
 from contextlib import closing, nullcontext
 from unittest.mock import AsyncMock, patch
 
@@ -254,15 +255,31 @@ def test_durable_packet_keeps_legacy_netmail_and_bad_area_handling(tmp_path, bad
         engine.dispose()
 
 
-@pytest.mark.parametrize('durable_enabled,storage_fails', [(True, False), (True, True), (False, False)])
+@pytest.mark.parametrize(
+    'durable_enabled,storage_fails,other_hub,active_row_first,active_aka_first',
+    [
+        pytest.param(True, False, None, True, True, id='durable'),
+        pytest.param(True, True, None, True, True, id='storage-failure'),
+        pytest.param(False, False, None, True, True, id='legacy'),
+        pytest.param(True, False, '1:114/9', True, True, id='mixed-active-row-and-aka-first'),
+        pytest.param(True, False, '1:114/9', True, False, id='mixed-active-row-first'),
+        pytest.param(True, False, '1:114/9', False, True, id='mixed-active-aka-first'),
+        pytest.param(True, False, '1:114/9', False, False, id='mixed-inactive-row-and-aka-first'),
+        pytest.param(True, False, '1:114/0', True, True, id='duplicate-active-row-first'),
+        pytest.param(True, False, '1:114/0', False, True, id='duplicate-inactive-row-first'),
+    ],
+)
 def test_listener_opt_in_imports_once_before_got_and_counts_receipt(
-        tmp_path, monkeypatch, durable_enabled, storage_fails):
+        tmp_path, monkeypatch, durable_enabled, storage_fails, other_hub, active_row_first,
+        active_aka_first):
     from flask import Flask
 
     from anetbbs.echomail import poller
-    from anetbbs.models import db, EchoArea, EchomailMessage, EchomailNetwork, EchomailPollLog
+    from anetbbs.models import (
+        db, EchoArea, EchomailMessage, EchomailNetwork, EchomailPollLog, FreqRequest, NetmailMessage,
+    )
     from tests.test_binkp_finish_before_import_ordering import (
-        _FakeWriter, _ScriptedReader, _cmd_payload,
+        _FakeWriter, _ScriptedReader, _cmd_payload, _frame,
     )
 
     database = tmp_path / 'listener.db'
@@ -280,6 +297,8 @@ def test_listener_opt_in_imports_once_before_got_and_counts_receipt(
         return app
 
     area_tags = ('ANN.INTRO', 'ANN.TEST') if durable_enabled and not storage_fails else ('TEST',)
+    active_hub = '1:114/0'
+    our_address = '1:114/30'
     app = new_app()
     with patch.object(poller, 'threading') as scheduler:
         poller.start_poller(app)
@@ -288,25 +307,49 @@ def test_listener_opt_in_imports_once_before_got_and_counts_receipt(
     with app.app_context():
         db.create_all()
         network = EchomailNetwork(
-            name='TestNet', network_type='binkp', our_address='1:114/30',
-            hub_address='1:114/0', binkp_password='secret', is_active=True,
+            name='TestNet', network_type='binkp', our_address=our_address,
+            hub_address=active_hub, binkp_password='secret', is_active=True,
             default_hold=True,
         )
-        db.session.add(network)
+        networks = [network]
+        inactive = None
+        if other_hub is not None:
+            inactive = EchomailNetwork(
+                name='Inactive link', network_type='binkp', our_address='1:114/31',
+                hub_address=other_hub, binkp_password='other-link-test-secret', is_active=False,
+            )
+            networks.append(inactive)
+        db.session.add_all(networks if active_row_first else networks[::-1])
         db.session.flush()
         network_id = network.id
-        for tag in area_tags:
-            db.session.add(EchoArea(network_id=network_id, tag=tag, name=tag,
-                                    is_active=True, is_subscribed=True))
+        inactive_id = inactive.id if inactive is not None else None
+        for link in networks:
+            for tag in area_tags:
+                db.session.add(EchoArea(network_id=link.id, tag=tag, name=tag,
+                                        is_active=True, is_subscribed=True))
+            if other_hub is not None:
+                db.session.add(NetmailMessage(
+                    network_id=link.id, from_address=link.our_address, to_address=link.hub_address,
+                    from_name='Local Sysop', to_name='Peer', subject=f'Hold for {link.name}',
+                    body='Synthetic held message', is_hold=True, direction='outbound', status='queued',
+                ))
+        if other_hub == active_hub:
+            db.session.add(FreqRequest(target_address=active_hub, filename_pattern='synthetic.txt'))
         db.session.commit()
 
+    advertised_akas = [active_hub]
+    if other_hub is not None and other_hub != active_hub:
+        advertised_akas.append(other_hub)
+    if not active_aka_first:
+        advertised_akas.reverse()
+
     messages = [
-        _FakeMsg(area=_FakeArea(tag), msg_id=f'1:114/0 {tag}-listener', body=f'Hello {tag}')
+        _FakeMsg(area=_FakeArea(tag), msg_id=f'{active_hub} {tag}-listener', body=f'Hello {tag}')
         for tag in area_tags
     ]
-    packet = binkp_server._build_ftn_packet(messages, '1:114/0', '1:114/30')
+    packet = binkp_server._build_ftn_packet(messages, active_hub, our_address)
     frames = [
-        (True, _cmd_payload(binkp_server.CMD_ADR, '1:114/0')),
+        (True, _cmd_payload(binkp_server.CMD_ADR, ' '.join(advertised_akas))),
         (True, _cmd_payload(binkp_server.CMD_PWD, 'secret')),
         (True, _cmd_payload(binkp_server.CMD_FILE, f'test.pkt {len(packet)} 17 0')),
         (False, packet),
@@ -329,6 +372,7 @@ def test_listener_opt_in_imports_once_before_got_and_counts_receipt(
         ]
     got_arguments = []
     skipped_arguments = []
+    reader = _ScriptedReader(frames)
 
     class Writer(_FakeWriter):
         def write(self, data):
@@ -338,7 +382,8 @@ def test_listener_opt_in_imports_once_before_got_and_counts_receipt(
                 # the native listener writes GOT, before session completion.
                 with closing(sqlite3.connect(database)) as connection:
                     rows = connection.execute(
-                        'SELECT msg_id, from_name, body, echo_areas.tag FROM echomail_messages '
+                        'SELECT msg_id, from_name, body, echo_areas.tag, echomail_messages.network_id '
+                        'FROM echomail_messages '
                         'JOIN echo_areas ON echomail_messages.area_id = echo_areas.id '
                         'ORDER BY echo_areas.tag',
                     ).fetchall()
@@ -348,13 +393,16 @@ def test_listener_opt_in_imports_once_before_got_and_counts_receipt(
                 elif storage_fails and argument.startswith(bundle_name + ' '):
                     assert rows == [], 'Bundle import remains deferred until the session ends'
                 elif storage_fails:
-                    assert rows == [('1:114/0 listener-good', 'Tester', 'Hello', 'TEST')]
+                    assert rows == [('1:114/0 listener-good', 'Tester', 'Hello', 'TEST', network_id)]
                 else:
                     assert rows == [
-                        (message.msg_id, message.from_name, message.body, message.area.tag)
+                        (message.msg_id, message.from_name, message.body, message.area.tag, network_id)
                         for message in messages
                     ]
                 got_arguments.append(argument)
+            elif int.from_bytes(data[:2], 'big') & 0x8000 and data[2] == binkp_server.CMD_FILE:
+                filename, size, mtime, _ = data[3:].decode('latin-1').split()
+                reader._buf += _frame(True, _cmd_payload(binkp_server.CMD_GOT, f'{filename} {size} {mtime}'))
             elif int.from_bytes(data[:2], 'big') & 0x8000 and data[2] == binkp_server.CMD_SKIP:
                 skipped_arguments.append(data[3:].decode('latin-1'))
             super().write(data)
@@ -378,7 +426,7 @@ def test_listener_opt_in_imports_once_before_got_and_counts_receipt(
         with patch.object(binkp_server, '_import_pkt_payload',
                           wraps=binkp_server._import_pkt_payload) as importer:
             asyncio.run(binkp_server._handle_connection(
-                _ScriptedReader(frames), writer, '1:114/30', 'Test BBS',
+                reader, writer, our_address, 'Test BBS',
             ))
         assert importer.call_count == (2 if storage_fails else 1), 'Each accepted packet is imported once'
         assert any(frame[2:] == _cmd_payload(binkp_server.CMD_OK, 'secure') for frame in writer.sent)
@@ -396,11 +444,26 @@ def test_listener_opt_in_imports_once_before_got_and_counts_receipt(
             assert len(rows) == (2 if storage_fails else len(messages))
             if storage_fails:
                 assert {row.msg_id for row in rows} == {'1:114/0 listener-good', '1:114/0 listener-bundle'}
-            logs = EchomailPollLog.query.filter_by(network_id=network_id).all()
+            logs = EchomailPollLog.query.all()
             assert len(logs) == 1
+            assert logs[0].network_id == network_id
             assert logs[0].completed_at is not None
             assert logs[0].messages_received == (2 if storage_fails else len(messages))
             assert logs[0].status == ('partial' if storage_fails else 'success')
+            if other_hub is not None:
+                held = NetmailMessage.query.all()
+                assert {message.network_id: message.status for message in held} == {
+                    network_id: 'sent', inactive_id: 'queued',
+                }
+                assert logs[0].messages_sent == 1
+            if other_hub == active_hub:
+                queued_request = FreqRequest.query.one()
+                assert queued_request.status == 'pending'
+                assert queued_request.sent_at is None
+        if other_hub is not None:
+            outbound = b''.join(frame[2:] for frame in writer.sent if not int.from_bytes(frame[:2], 'big') & 0x8000)
+            assert struct.unpack_from('<HH', outbound) == (30, 0), 'Packet addresses use the selected link'
+            assert [message['subject'] for message in binkp_server._parse_ftn_packet(outbound)] == ['Hold for TestNet']
     finally:
         for created in apps:
             with created.app_context():
