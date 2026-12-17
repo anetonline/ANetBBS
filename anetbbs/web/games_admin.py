@@ -642,54 +642,13 @@ def clear_stale_sessions():
 
 
 
-def _tw2_db_dir():
-    """Resolve the tw2 db dir the same way door_runner.py does."""
-    install_root = current_app.config.get('INSTALL_DIR') or \
-        _os.path.dirname(_os.path.dirname(
-            _os.path.dirname(_os.path.abspath(__file__))))
-    return _os.path.join(install_root, 'data', 'sbbs_doors', 'tw2', 'db')
-
-
-def _tw2_legacy_db_dir():
-    """Pre-v1.0a2.39 location, inside the source tree. We wipe both so a
-    sysop installing the fix doesn't end up running off stale state."""
-    install_root = current_app.config.get('INSTALL_DIR') or \
-        _os.path.dirname(_os.path.dirname(
-            _os.path.dirname(_os.path.abspath(__file__))))
-    return _os.path.join(install_root, 'anetbbs', 'games',
-                         'sbbs_doors', 'tw2', 'localhost')
-
-
-def _tw2_game_ini():
-    install_root = current_app.config.get('INSTALL_DIR') or \
-        _os.path.dirname(_os.path.dirname(
-            _os.path.dirname(_os.path.abspath(__file__))))
-    return _os.path.join(install_root, 'anetbbs', 'games',
-                         'sbbs_doors', 'tw2', 'game.ini')
-
 
 @games_admin_bp.route('/tw2/reset-universe', methods=['POST'])
 @login_required
 @_admin_required
 def tw2_reset_universe():
-    wiped = []
-    for d in (_tw2_db_dir(), _tw2_legacy_db_dir()):
-        if not _os.path.isdir(d):
-            continue
-        try:
-            for f in _os.listdir(d):
-                if f.endswith(('.json', '.json.tmp')):
-                    _os.remove(_os.path.join(d, f))
-                    wiped.append(_os.path.join(d, f))
-        except OSError as exc:
-            logger.warning('tw2 reset: cannot scan %s: %s', d, exc)
-    ini = _tw2_game_ini()
-    if _os.path.isfile(ini):
-        try:
-            _os.remove(ini)
-            wiped.append(ini)
-        except OSError as exc:
-            logger.warning('tw2 reset: cannot remove %s: %s', ini, exc)
+    from ..core.games_ops import reset_tw2_universe
+    wiped = reset_tw2_universe(current_app)
     if wiped:
         flash(f'Trade Wars universe reset — {len(wiped)} file(s) removed. '
               'Next launch will re-generate the universe.', 'success')

@@ -21,8 +21,19 @@ from ..models import (db, MudRoom, MudExit, MudItemTemplate, MudMobTemplate,
                       MudQuestTemplate)
 from ..features.mud.classes import CLASS_SLUGS
 from .access_control import require_admin as _admin_required
+from ..core import games_ops
 
 mud_admin_bp = Blueprint('mud_admin', __name__, url_prefix='/admin/mud')
+
+
+def _form(int_keys=()):
+    """The posted form as a dict, with the listed id fields as ints."""
+    data = request.form.to_dict()
+    for k in int_keys:
+        data[k] = request.form.get(k, type=int)
+    if 'giver_room_id' in data:
+        data['giver_room_id'] = request.form.get('giver_room_id', type=int)
+    return data
 
 ITEM_TYPE_CHOICES = ['weapon', 'armor', 'consumable', 'quest', 'misc']
 FEATURE_CHOICES = ['', 'shop', 'healer']
@@ -58,24 +69,13 @@ def list_rooms():
 @_admin_required
 def new_room():
     if request.method == 'POST':
-        slug = (request.form.get('slug') or '').strip()
-        name = (request.form.get('name') or '').strip()
-        if not slug or not name:
-            flash('Slug and name are required.', 'danger')
+        try:
+            room = games_ops.save_room(None, _form(('mob_template_id',)))
+        except games_ops.GamesOpError as e:
+            db.session.rollback()
+            flash(str(e), 'danger')
             return redirect(url_for('mud_admin.new_room'))
-        if MudRoom.query.filter_by(slug=slug).first():
-            flash(f'A room with slug "{slug}" already exists.', 'danger')
-            return redirect(url_for('mud_admin.new_room'))
-        mob_template_id = request.form.get('mob_template_id', type=int) or None
-        room = MudRoom(
-            slug=slug, name=name,
-            zone=(request.form.get('zone') or 'village').strip(),
-            description=(request.form.get('description') or '').strip(),
-            mob_template_id=mob_template_id,
-            feature=(request.form.get('feature') or '').strip() or None)
-        db.session.add(room)
-        db.session.commit()
-        flash(f'Room "{name}" created.', 'success')
+        flash(f'Room "{room.name}" created.', 'success')
         return redirect(url_for('mud_admin.edit_room', room_id=room.id))
     mobs = MudMobTemplate.query.order_by(MudMobTemplate.name).all()
     return render_template('mud_admin/room_form.html', room=None, mobs=mobs,
@@ -88,16 +88,12 @@ def new_room():
 def edit_room(room_id):
     room = MudRoom.query.get_or_404(room_id)
     if request.method == 'POST':
-        name = (request.form.get('name') or '').strip()
-        if not name:
-            flash('Name is required.', 'danger')
+        try:
+            games_ops.save_room(room, _form(('mob_template_id',)))
+        except games_ops.GamesOpError as e:
+            db.session.rollback()
+            flash(str(e), 'danger')
             return redirect(url_for('mud_admin.edit_room', room_id=room.id))
-        room.name = name
-        room.zone = (request.form.get('zone') or room.zone).strip()
-        room.description = (request.form.get('description') or '').strip()
-        room.mob_template_id = request.form.get('mob_template_id', type=int) or None
-        room.feature = (request.form.get('feature') or '').strip() or None
-        db.session.commit()
         flash('Room saved.', 'success')
         return redirect(url_for('mud_admin.edit_room', room_id=room.id))
     mobs = MudMobTemplate.query.order_by(MudMobTemplate.name).all()
@@ -113,11 +109,7 @@ def edit_room(room_id):
 def delete_room(room_id):
     room = MudRoom.query.get_or_404(room_id)
     name = room.name
-    MudExit.query.filter(
-        (MudExit.room_id == room.id) | (MudExit.target_room_id == room.id)
-    ).delete(synchronize_session=False)
-    db.session.delete(room)
-    db.session.commit()
+    games_ops.delete_room(room)
     flash(f'Room "{name}" (and its exits) deleted.', 'success')
     return redirect(url_for('mud_admin.list_rooms'))
 
@@ -127,17 +119,12 @@ def delete_room(room_id):
 @_admin_required
 def new_exit(room_id):
     room = MudRoom.query.get_or_404(room_id)
-    direction = (request.form.get('direction') or '').strip().lower()
-    target_room_id = request.form.get('target_room_id', type=int)
-    if not direction or not target_room_id:
-        flash('Direction and target room are required.', 'danger')
+    try:
+        games_ops.add_exit(room, request.form.get('direction'),
+                           request.form.get('target_room_id', type=int))
+    except games_ops.GamesOpError as e:
+        flash(str(e), 'danger')
         return redirect(url_for('mud_admin.edit_room', room_id=room.id))
-    if MudExit.query.filter_by(room_id=room.id, direction=direction).first():
-        flash(f'This room already has a "{direction}" exit.', 'danger')
-        return redirect(url_for('mud_admin.edit_room', room_id=room.id))
-    db.session.add(MudExit(room_id=room.id, direction=direction,
-                           target_room_id=target_room_id))
-    db.session.commit()
     flash('Exit added.', 'success')
     return redirect(url_for('mud_admin.edit_room', room_id=room.id))
 
@@ -165,34 +152,18 @@ def list_items():
     return render_template('mud_admin/items_list.html', items=items)
 
 
-def _populate_item(item, form):
-    item.name = (form.get('name') or '').strip()
-    item.description = (form.get('description') or '').strip()
-    item.item_type = form.get('item_type') or 'misc'
-    item.attack_bonus = form.get('attack_bonus', 0, type=int)
-    item.defense_bonus = form.get('defense_bonus', 0, type=int)
-    item.heal_amount = form.get('heal_amount', 0, type=int)
-    item.value = form.get('value', 0, type=int)
-    item.is_shop_stock = bool(form.get('is_shop_stock'))
-    item.required_class = (form.get('required_class') or '').strip() or None
-
 
 @mud_admin_bp.route('/items/new', methods=['GET', 'POST'])
 @login_required
 @_admin_required
 def new_item():
     if request.method == 'POST':
-        slug = (request.form.get('slug') or '').strip()
-        if not slug or not (request.form.get('name') or '').strip():
-            flash('Slug and name are required.', 'danger')
+        try:
+            item = games_ops.save_item(None, _form())
+        except games_ops.GamesOpError as e:
+            db.session.rollback()
+            flash(str(e), 'danger')
             return redirect(url_for('mud_admin.new_item'))
-        if MudItemTemplate.query.filter_by(slug=slug).first():
-            flash(f'An item with slug "{slug}" already exists.', 'danger')
-            return redirect(url_for('mud_admin.new_item'))
-        item = MudItemTemplate(slug=slug)
-        _populate_item(item, request.form)
-        db.session.add(item)
-        db.session.commit()
         flash(f'Item "{item.name}" created.', 'success')
         return redirect(url_for('mud_admin.list_items'))
     return render_template('mud_admin/item_form.html', item=None,
@@ -206,8 +177,12 @@ def new_item():
 def edit_item(item_id):
     item = MudItemTemplate.query.get_or_404(item_id)
     if request.method == 'POST':
-        _populate_item(item, request.form)
-        db.session.commit()
+        try:
+            games_ops.save_item(item, _form())
+        except games_ops.GamesOpError as e:
+            db.session.rollback()
+            flash(str(e), 'danger')
+            return redirect(url_for('mud_admin.list_items'))
         flash('Item saved.', 'success')
         return redirect(url_for('mud_admin.list_items'))
     return render_template('mud_admin/item_form.html', item=item,
@@ -239,33 +214,18 @@ def list_mobs():
     return render_template('mud_admin/mobs_list.html', mobs=mobs)
 
 
-def _populate_mob(mob, form):
-    mob.name = (form.get('name') or '').strip()
-    mob.description = (form.get('description') or '').strip()
-    mob.level = form.get('level', 1, type=int)
-    mob.hp = form.get('hp', 10, type=int)
-    mob.attack = form.get('attack', 3, type=int)
-    mob.defense = form.get('defense', 0, type=int)
-    mob.xp_reward = form.get('xp_reward', 10, type=int)
-    mob.gold_reward = form.get('gold_reward', 5, type=int)
-
 
 @mud_admin_bp.route('/mobs/new', methods=['GET', 'POST'])
 @login_required
 @_admin_required
 def new_mob():
     if request.method == 'POST':
-        slug = (request.form.get('slug') or '').strip()
-        if not slug or not (request.form.get('name') or '').strip():
-            flash('Slug and name are required.', 'danger')
+        try:
+            mob = games_ops.save_mob(None, _form())
+        except games_ops.GamesOpError as e:
+            db.session.rollback()
+            flash(str(e), 'danger')
             return redirect(url_for('mud_admin.new_mob'))
-        if MudMobTemplate.query.filter_by(slug=slug).first():
-            flash(f'A mob with slug "{slug}" already exists.', 'danger')
-            return redirect(url_for('mud_admin.new_mob'))
-        mob = MudMobTemplate(slug=slug)
-        _populate_mob(mob, request.form)
-        db.session.add(mob)
-        db.session.commit()
         flash(f'Mob "{mob.name}" created.', 'success')
         return redirect(url_for('mud_admin.list_mobs'))
     return render_template('mud_admin/mob_form.html', mob=None)
@@ -277,8 +237,12 @@ def new_mob():
 def edit_mob(mob_id):
     mob = MudMobTemplate.query.get_or_404(mob_id)
     if request.method == 'POST':
-        _populate_mob(mob, request.form)
-        db.session.commit()
+        try:
+            games_ops.save_mob(mob, _form())
+        except games_ops.GamesOpError as e:
+            db.session.rollback()
+            flash(str(e), 'danger')
+            return redirect(url_for('mud_admin.list_mobs'))
         flash('Mob saved.', 'success')
         return redirect(url_for('mud_admin.list_mobs'))
     return render_template('mud_admin/mob_form.html', mob=mob)
@@ -289,13 +253,12 @@ def edit_mob(mob_id):
 @_admin_required
 def delete_mob(mob_id):
     mob = MudMobTemplate.query.get_or_404(mob_id)
-    if MudRoom.query.filter_by(mob_template_id=mob.id).first():
-        flash(f'Cannot delete "{mob.name}" -- at least one room still '
-             f'spawns it. Update those rooms first.', 'danger')
-        return redirect(url_for('mud_admin.list_mobs'))
     name = mob.name
-    db.session.delete(mob)
-    db.session.commit()
+    try:
+        games_ops.delete_mob(mob)
+    except games_ops.GamesOpError as e:
+        flash(str(e), 'danger')
+        return redirect(url_for('mud_admin.list_mobs'))
     flash(f'Mob "{name}" deleted.', 'success')
     return redirect(url_for('mud_admin.list_mobs'))
 
@@ -312,36 +275,18 @@ def list_quests():
     return render_template('mud_admin/quests_list.html', quests=quests)
 
 
-def _populate_quest(quest, form):
-    quest.name = (form.get('name') or '').strip()
-    quest.description = (form.get('description') or '').strip()
-    quest.giver_room_id = form.get('giver_room_id', type=int)
-    quest.target_mob_slug = (form.get('target_mob_slug') or '').strip()
-    quest.target_count = form.get('target_count', 1, type=int)
-    quest.reward_xp = form.get('reward_xp', 0, type=int)
-    quest.reward_gold = form.get('reward_gold', 0, type=int)
-    quest.reward_item_slug = (form.get('reward_item_slug') or '').strip() or None
-
 
 @mud_admin_bp.route('/quests/new', methods=['GET', 'POST'])
 @login_required
 @_admin_required
 def new_quest():
     if request.method == 'POST':
-        slug = (request.form.get('slug') or '').strip()
-        if not slug or not (request.form.get('name') or '').strip():
-            flash('Slug and name are required.', 'danger')
+        try:
+            quest = games_ops.save_quest(None, _form())
+        except games_ops.GamesOpError as e:
+            db.session.rollback()
+            flash(str(e), 'danger')
             return redirect(url_for('mud_admin.new_quest'))
-        if MudQuestTemplate.query.filter_by(slug=slug).first():
-            flash(f'A quest with slug "{slug}" already exists.', 'danger')
-            return redirect(url_for('mud_admin.new_quest'))
-        if not request.form.get('giver_room_id', type=int):
-            flash('A giver room is required.', 'danger')
-            return redirect(url_for('mud_admin.new_quest'))
-        quest = MudQuestTemplate(slug=slug)
-        _populate_quest(quest, request.form)
-        db.session.add(quest)
-        db.session.commit()
         flash(f'Quest "{quest.name}" created.', 'success')
         return redirect(url_for('mud_admin.list_quests'))
     rooms = MudRoom.query.order_by(MudRoom.zone, MudRoom.name).all()
@@ -357,11 +302,12 @@ def new_quest():
 def edit_quest(quest_id):
     quest = MudQuestTemplate.query.get_or_404(quest_id)
     if request.method == 'POST':
-        if not request.form.get('giver_room_id', type=int):
-            flash('A giver room is required.', 'danger')
+        try:
+            games_ops.save_quest(quest, _form())
+        except games_ops.GamesOpError as e:
+            db.session.rollback()
+            flash(str(e), 'danger')
             return redirect(url_for('mud_admin.edit_quest', quest_id=quest.id))
-        _populate_quest(quest, request.form)
-        db.session.commit()
         flash('Quest saved.', 'success')
         return redirect(url_for('mud_admin.list_quests'))
     rooms = MudRoom.query.order_by(MudRoom.zone, MudRoom.name).all()

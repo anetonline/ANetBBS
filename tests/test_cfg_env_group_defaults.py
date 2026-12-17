@@ -69,6 +69,17 @@ class EnvGroupDefaultsTests(unittest.TestCase):
         self.assertEqual(shown["RATIO_MIN"], "0.05")
         self.assertEqual(saved["RATIO_MIN"], "0.05")
 
+    def test_casino_change_turns_off_score_sharing(self):
+        env = "GAMES_INTERBBS_ENABLED=true\nCASINO_SLOTS_START=200\n"
+        _shown, saved = self._save("games", env, change={"CASINO_SLOTS_START": 5000})
+        self.assertEqual((saved["CASINO_SLOTS_START"], saved["GAMES_INTERBBS_ENABLED"]),
+                         ("5000", "false"))
+        _shown, saved = self._save("games", env, change={"GAMES_MAX_NODES": 7})
+        self.assertEqual(saved["GAMES_INTERBBS_ENABLED"], "true")   # casino untouched
+        _shown, saved = self._save("games", "CASINO_SLOTS_START=200\n",
+                                   change={"CASINO_SLOTS_START": 5000})
+        self.assertNotIn("GAMES_INTERBBS_ENABLED", saved)            # sharing was off
+
 
 if __name__ == "__main__":
     unittest.main()

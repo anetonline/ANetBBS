@@ -83,13 +83,14 @@ def _relative_age(iso_ts: str) -> str:
 @login_required
 def index():
     _admin_required()
+    from ..core.games_ops import read_door_error_tail
     path = _log_path()
     raw = ''
     size = 0
     try:
-        size = os.path.getsize(path)
-        with open(path, 'r', encoding='utf-8', errors='replace') as f:
-            raw = f.read()
+        # Only the end of the file: the door wrapper appends to it with no
+        # size cap, and reading all of it could exhaust memory.
+        raw, size = read_door_error_tail(path)
     except FileNotFoundError:
         pass
     except OSError as exc:

@@ -302,12 +302,31 @@ def _edit_group(stdscr, group):
     # blank that os.environ.get(key, default) returns instead of default).
     updates = {k: _to_env_value(kind_by_key[k], v) for k, v in data.items()
                if k in current or v != values[k]}
+    note = ""
+    if _casino_change_breaks_sharing(current, updates):
+        # Same rule as the web settings page: scores are only comparable
+        # across BBSes while everyone uses the standard casino balances.
+        updates["GAMES_INTERBBS_ENABLED"] = "false"
+        note = ("\nInterBBS score sharing was turned off: it needs the standard "
+                "casino starting balances.")
     write_env(apply_updates(lines, updates))
     ui.show_message(
         stdscr,
         "Saved to .env.\nRestart the affected service(s) to apply "
-        "(e.g. systemctl restart anetbbs-web anetbbs-telnet ...).",
+        "(e.g. systemctl restart anetbbs-web anetbbs-telnet ...)." + note,
     )
+
+
+def _casino_change_breaks_sharing(current_env, updates):
+    from anetbbs.core.games_ops import casino_change_breaks_sharing
+    try:
+        from flask import current_app
+        config = dict(current_app.config)
+    except RuntimeError:
+        config = {}
+    if "GAMES_INTERBBS_ENABLED" in current_env:
+        config["GAMES_INTERBBS_ENABLED"] = current_env["GAMES_INTERBBS_ENABLED"].strip().lower() == "true"
+    return casino_change_breaks_sharing(config, current_env, updates)
 
 
 def run(stdscr):

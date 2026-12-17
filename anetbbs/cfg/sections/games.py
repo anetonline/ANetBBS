@@ -320,7 +320,10 @@ def _run_sessions(stdscr):
 
 
 def run(stdscr):
+    from anetbbs.cfg.sections import games_extra
     items = [("games", "Games"), ("categories", "Categories"), ("sessions", "Active Sessions")]
+    items += [(k, label) for k, label, _fn in games_extra.SCREENS]
+    extra = {k: fn for k, _label, fn in games_extra.SCREENS}
     while True:
         choice = ui.run_menu(stdscr, "Games", items)
         if choice is None:
@@ -331,3 +334,5 @@ def run(stdscr):
             _run_categories(stdscr)
         elif choice == "sessions":
             _run_sessions(stdscr)
+        else:
+            extra[choice](stdscr)

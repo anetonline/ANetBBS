@@ -30,9 +30,7 @@ from flask import (Blueprint, current_app, flash, redirect,
 from flask_login import login_required
 
 from ..models import db, Game
-from ..features.doorparty_import import build_doorparty_game_kwargs
 from .access_control import require_admin_or_403 as _admin_required
-from .admin import _write_env_keys
 
 door_networks_admin_bp = Blueprint(
     'door_networks_admin', __name__, url_prefix='/admin/door-networks')
@@ -65,33 +63,17 @@ def index():
 @login_required
 def doorparty_settings():
     _admin_required()
-    local_port = (request.form.get('local_port') or '').strip()
-    bbs_tag = (request.form.get('bbs_tag') or '').strip()
-    shared_secret = (request.form.get('shared_secret') or '').strip()
-
-    if local_port:
-        try:
-            port_num = int(local_port)
-            if not (1 <= port_num <= 65535):
-                raise ValueError
-        except ValueError:
-            flash('Local port must be a number between 1 and 65535.', 'danger')
-            return redirect(url_for('.index'))
-
-    current_app.config['DOORPARTY_LOCAL_PORT'] = local_port
-    current_app.config['DOORPARTY_BBS_TAG'] = bbs_tag
-    current_app.config['DOORPARTY_SHARED_SECRET'] = shared_secret
-
+    from ..core import games_ops
     try:
-        _write_env_keys(_env_path(), {
-            'DOORPARTY_LOCAL_PORT': local_port,
-            'DOORPARTY_BBS_TAG': bbs_tag,
-            'DOORPARTY_SHARED_SECRET': shared_secret,
-        })
+        games_ops.save_doorparty_settings(
+            current_app, request.form.get('local_port'), request.form.get('bbs_tag'),
+            request.form.get('shared_secret'), env_path=_env_path())
+    except games_ops.GamesOpError as e:
+        flash(str(e), 'danger')
+        return redirect(url_for('.index'))
     except Exception as e:
         flash(f'Settings updated in memory but could not save to .env: {e}', 'warning')
         return redirect(url_for('.index'))
-
     flash('DoorParty connection settings saved.', 'success')
     return redirect(url_for('.index'))
 
@@ -100,34 +82,14 @@ def doorparty_settings():
 @login_required
 def doorparty_add_game():
     _admin_required()
-    name = (request.form.get('name') or '').strip()
-    door_code = (request.form.get('door_code') or '').strip()
-    if not name:
-        flash('Name is required.', 'danger')
+    from ..core import games_ops
+    try:
+        game = games_ops.add_doorparty_game(current_app, request.form.get('name'),
+                                            request.form.get('door_code'))
+    except games_ops.GamesOpError as e:
+        flash(str(e), 'danger')
         return redirect(url_for('.index'))
-
-    local_port = current_app.config.get('DOORPARTY_LOCAL_PORT', '')
-    bbs_tag = current_app.config.get('DOORPARTY_BBS_TAG', '')
-    shared_secret = current_app.config.get('DOORPARTY_SHARED_SECRET', '')
-    if not (local_port and bbs_tag and shared_secret):
-        flash('Save your DoorParty connection settings first (local port, '
-             'BBS tag, shared secret).', 'danger')
-        return redirect(url_for('.index'))
-
-    kwargs = build_doorparty_game_kwargs(
-        name, door_code=door_code, local_port=local_port,
-        bbs_tag=bbs_tag, shared_secret=shared_secret)
-    if kwargs['slug'] is None:
-        flash('Could not derive a slug from that name -- try something '
-             'with at least one letter or number.', 'danger')
-        return redirect(url_for('.index'))
-    if Game.query.filter_by(slug=kwargs['slug']).first() is not None:
-        flash(f'A game with slug "{kwargs["slug"]}" already exists.', 'danger')
-        return redirect(url_for('.index'))
-
-    db.session.add(Game(**kwargs))
-    db.session.commit()
-    flash(f'Added "{name}" via DoorParty.', 'success')
+    flash(f'Added "{game.name}" via DoorParty.', 'success')
     return redirect(url_for('.index'))
 
 

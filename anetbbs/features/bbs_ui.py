@@ -6811,27 +6811,10 @@ async def _sysop_games(self):
             f"\r\n{FG['red']}Type DELETE to wipe the TW2002 universe: {RESET}")
         if confirm != 'DELETE':
             return
-        import os as _os
-        from anetbbs.web.games_admin import _tw2_db_dir, _tw2_legacy_db_dir, _tw2_game_ini
-        with _app().app_context():
-            wiped = []
-            for d in (_tw2_db_dir(), _tw2_legacy_db_dir()):
-                if not _os.path.isdir(d):
-                    continue
-                for f in _os.listdir(d):
-                    if f.endswith(('.json', '.json.tmp')):
-                        try:
-                            _os.remove(_os.path.join(d, f))
-                            wiped.append(f)
-                        except OSError:
-                            pass
-            ini = _tw2_game_ini()
-            if _os.path.isfile(ini):
-                try:
-                    _os.remove(ini)
-                    wiped.append(ini)
-                except OSError:
-                    pass
+        from anetbbs.core.games_ops import reset_tw2_universe
+        app = _app()
+        with app.app_context():
+            wiped = reset_tw2_universe(app)
         await ui.session.write(
             f"\r\n{FG['grn']}Universe reset -- {len(wiped)} file(s) removed.{RESET}\r\n"
             if wiped else f"\r\n{FG['dim']}Nothing to reset.{RESET}\r\n")
