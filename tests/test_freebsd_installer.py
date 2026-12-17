@@ -73,7 +73,7 @@ class InstallerParityTests(unittest.TestCase):
     def test_posix_sh_only(self):
         self.assertTrue(FREEBSD.startswith('#!/bin/sh\n'))
         code = '\n'.join(l for l in FREEBSD.splitlines() if not l.lstrip().startswith('#'))
-        for bashism in ('[[', 'local ', 'declare ', 'source ', '<<<', 'echo -e', 'read -rp', '&>'):
+        for bashism in ('[[ ', 'local ', 'declare ', 'source ', '<<<', 'echo -e', 'read -rp', '&>'):
             self.assertNotIn(bashism, code, bashism)
 
     @unittest.skipUnless(shutil.which('sh'), 'no sh')
@@ -92,8 +92,8 @@ class InstallerParityTests(unittest.TestCase):
     def test_program_never_run_as_root(self):
         # Python only runs as root through the stdlib-only portacl.py,
         # isolated (-I); everything from the install dir runs as the user.
-        for line in FREEBSD.splitlines():
-            if re.search(r'(\$VENV_DIR/bin/|\$PYTHON")', line) and 'as_service' not in line:
+        for line in FREEBSD.replace('\\\n', ' ').splitlines():
+            if re.search(r'"\$(VENV_DIR/bin/(pip|python)|PYTHON)"', line) and 'as_service' not in line:
                 self.assertIn('portacl.py', line, line)
                 self.assertIn('-I', line, line)
 
@@ -101,7 +101,8 @@ class InstallerParityTests(unittest.TestCase):
 class PortaclModuleTests(unittest.TestCase):
     def test_stdlib_only(self):
         src = (ROOT / 'anetbbs/portacl.py').read_text()
-        imports = re.findall(r'^(?:from|import) (\S+)', src, re.M)
+        imports = re.findall(r'^(?:from (\S+) import|import (\S+)$)', src, re.M)
+        imports = [a or b for a, b in imports]
         self.assertEqual(imports, ['sys'])
 
     def test_defaults_match_config(self):

@@ -361,6 +361,64 @@ def _check_listener(name, port, cfg, *, required=False):
                       'systemctl status anetbbs* and check logs for bind failures.')
 
 
+def _sysctl(name):
+    try:
+        r = subprocess.run(['/sbin/sysctl', '-n', name], capture_output=True,
+                           text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def _rc_enabled(name):
+    try:
+        r = subprocess.run(['/usr/sbin/sysrc', '-n', f'{name}_enable'],
+                           capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.stdout.strip().lower() == 'yes'
+
+
+def _check_low_ports_rcd(cfg):
+    """FreeBSD: the BBS's user may bind a port below 1024 only through a
+    mac_portacl(4) rule, which install-freebsd.sh writes for the low
+    ports .env turns on. A port enabled afterwards (FTP, rlogin, a moved
+    web port) needs install-freebsd.sh --ports, or its listener fails."""
+    from .. import portacl, rcd
+    name = 'low ports (mac_portacl)'
+    env = {}
+    for enable_key, _d, port_key, _p, _proto in portacl.LISTENERS:
+        for key in (enable_key, port_key):
+            if not key:
+                continue
+            value = cfg.get(key, os.environ.get(key))
+            if value is not None:
+                env[key] = str(value).lower() if isinstance(value, bool) else str(value)
+    services = {n for n in rcd.SERVICES.values() if _rc_enabled(n)}
+    need = portacl.low_ports(env, services)
+    if not need:
+        return _check(name, 'ok', 'no listener uses a port below 1024')
+    wanted = portacl.spec(need)
+    rules = _sysctl('security.mac.portacl.rules')
+    if rules is None:
+        return _check(name, 'fail', f'{wanted} need mac_portacl, which is not loaded',
+                      'As root: sh install-freebsd.sh --ports (from the release '
+                      'folder), then restart the services.')
+    missing = sorted(set(need) - set(portacl.granted(rules, os.getuid())))
+    if missing:
+        return _check(name, 'fail',
+                      f'not allowed to bind {portacl.spec(missing)}: those listeners '
+                      'cannot start',
+                      'As root: sh install-freebsd.sh --ports (from the release '
+                      'folder), then restart the services.')
+    if _sysctl('net.inet.ip.portrange.reservedhigh') not in ('0', None):
+        return _check(name, 'fail',
+                      f'{wanted} are granted, but FreeBSD still reserves ports '
+                      'below 1024 for root',
+                      'As root: service anetbbs_portacl restart')
+    return _check(name, 'ok', f'allowed: {wanted}')
+
+
 def _check_sudoers():
     if _RUNTIME == 'rcd':
         path = RCD_SUDOERS
@@ -472,6 +530,8 @@ def _run_all(cfg):
     checks.append(_check_sudoers())
     checks.append(_check_federation_reachable(cfg))
     checks.append(_check_secret_key(cfg))
+    if _RUNTIME == 'rcd':
+        checks.append(_check_low_ports_rcd(cfg))
     if _RUNTIME != 'rcd':
         # The marker only serves the Linux upgrade wrapper; FreeBSD
         # updates with update-freebsd.sh, run as root.

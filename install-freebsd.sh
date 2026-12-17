@@ -147,7 +147,7 @@ apply_low_ports() {   # apply_low_ports ENV_FILE
     sysrc -q -f /boot/loader.conf mac_portacl_load=YES >/dev/null
     sysrc -q anetbbs_portacl_enable=YES anetbbs_portacl_ports="$_ports" >/dev/null
     [ "$SERVICE_USER" = anetbbs ] || sysrc -q anetbbs_service_user="$SERVICE_USER" >/dev/null
-    if service anetbbs_portacl restart; then
+    if service anetbbs_portacl restart >/dev/null; then   # its errors still show
         ok "$SERVICE_USER may bind: $_ports"
         set_status portacl ok
     else
@@ -750,9 +750,14 @@ if [ "$(get_status python)" != ok ]; then
     warn "Skipping admin account setup -- the Python environment failed to install."
 else
     PY_FORCE=$($FORCE_OVERWRITE && echo True || echo False)
-    ADMIN_RESULT=$(as_service env INSTALL_DIR="$INSTALL_DIR" ADMIN_USER="$ADMIN_USER" \
+    # The app's own start-up logging goes here, shown only if this fails.
+    ADMIN_LOG=$(mktemp -t anetbbs-admin)
+    # ANETBBS_SCHEMA_MIGRATE_ONLY: a one-shot script -- create_app() starts
+    # none of the service's background threads (pollers, MSP listeners).
+    ADMIN_RESULT=$(as_service env ANETBBS_SCHEMA_MIGRATE_ONLY=1 PYTHONWARNINGS=ignore \
+        INSTALL_DIR="$INSTALL_DIR" ADMIN_USER="$ADMIN_USER" \
         ADMIN_PASS="$ADMIN_PASS" DOMAIN="$DOMAIN" ENV_FILE="$ENV_FILE" \
-        PY_FORCE_OVERWRITE="$PY_FORCE" "$VENV_DIR/bin/python" <<'ADMINEOF'
+        PY_FORCE_OVERWRITE="$PY_FORCE" "$VENV_DIR/bin/python" 2>"$ADMIN_LOG" <<'ADMINEOF'
 import os, sys
 install_dir = os.environ['INSTALL_DIR']
 admin_user = os.environ['ADMIN_USER']
@@ -790,10 +795,16 @@ with app.app_context():
         if stray is not None and stray.last_login is None:
             db.session.delete(stray)
             db.session.commit()
+            # its password file, like the Windows setup does
+            try:
+                os.remove(os.path.join(install_dir, 'data', 'admin_password.txt'))
+            except OSError:
+                pass
             print('STRAY_ADMIN_REMOVED')
 ADMINEOF
     )
-    if [ $? -eq 0 ]; then
+    ADMIN_RC=$?
+    if [ $ADMIN_RC -eq 0 ]; then
         case "$ADMIN_RESULT" in
             *PRESERVED*) ADMIN_PRESERVED=true
                          ok "Existing sysop account preserved ($ADMIN_USER) -- password NOT changed (use --force to reset it)" ;;
@@ -802,12 +813,18 @@ ADMINEOF
         case "$ADMIN_RESULT" in *STRAY_ADMIN_REMOVED*)
             ok "Removed an unused, auto-generated 'admin' fallback account" ;; esac
     else
-        bad "Could not configure the admin account -- re-run this installer after fixing the error above"
+        bad "Could not configure the admin account:"
+        tail -25 "$ADMIN_LOG" | sed 's/^/    /'
+        echo "    Fix the error above, then re-run this installer."
     fi
+    rm -f "$ADMIN_LOG"
 fi
 chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR/data"
 chmod 755 "$INSTALL_DIR/data"
-chmod 600 "$INSTALL_DIR"/data/*.db 2>/dev/null
+# SQLite gives a new -wal/-shm the database's mode, but these can already
+# exist from the setup step above (created while the database was still
+# 644), and they hold the same data: lock them down too.
+chmod 600 "$INSTALL_DIR"/data/*.db "$INSTALL_DIR"/data/*.db-wal "$INSTALL_DIR"/data/*.db-shm 2>/dev/null
 set_status config ok
 
 # ---------------------------------------------------------------- 8. services

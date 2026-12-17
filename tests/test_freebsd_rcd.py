@@ -411,8 +411,9 @@ class RcdScriptTests(unittest.TestCase):
         return (FREEBSD / 'rc.d' / name).read_text()
 
     def test_one_script_per_service(self):
+        # plus anetbbs_portacl, which runs no program (low-port grant)
         self.assertEqual(sorted(p.name for p in (FREEBSD / 'rc.d').iterdir()),
-                         sorted(rcd.SERVICES.values()))
+                         sorted([*rcd.SERVICES.values(), 'anetbbs_portacl']))
 
     def test_scripts_match_the_service_table(self):
         for unit, name in rcd.SERVICES.items():
@@ -458,7 +459,7 @@ class RcdScriptTests(unittest.TestCase):
         out = subprocess.run(['git', 'ls-files', '-s', 'deploy/freebsd/rc.d'], cwd=ROOT,
                              capture_output=True, text=True, check=True).stdout
         modes = {line.split()[3].rsplit('/', 1)[1]: line.split()[0] for line in out.splitlines()}
-        self.assertEqual(modes, {n: '100755' for n in rcd.SERVICES.values()})
+        self.assertEqual(modes, {n: '100755' for n in [*rcd.SERVICES.values(), 'anetbbs_portacl']})
 
     @unittest.skipUnless(shutil.which('sh'), 'no sh')
     def test_shell_syntax(self):
