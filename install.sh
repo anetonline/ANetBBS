@@ -1780,7 +1780,9 @@ cd "$INSTALL_DIR" || { fail "Cannot cd to $INSTALL_DIR"; exit 1; }
 # literal. The heredoc delimiter is now quoted ('ADMINEOF') so bash
 # does zero variable expansion inside it at all, closing the class of
 # bug for good rather than just the specific variables found this time.
-ADMIN_RESULT=$(as_service env \
+# ANETBBS_SCHEMA_MIGRATE_ONLY: a one-shot script -- create_app() starts
+# none of the service's background threads (pollers, MSP listeners).
+ADMIN_RESULT=$(as_service env ANETBBS_SCHEMA_MIGRATE_ONLY=1 PYTHONWARNINGS=ignore \
     INSTALL_DIR="$INSTALL_DIR" \
     ADMIN_USER="$ADMIN_USER" \
     ADMIN_PASS="$ADMIN_PASS" \
@@ -1855,6 +1857,11 @@ with app.app_context():
         if stray is not None and stray.last_login is None:
             db.session.delete(stray)
             db.session.commit()
+            # its password file, like the Windows setup does
+            try:
+                os.remove(os.path.join(install_dir, 'data', 'admin_password.txt'))
+            except OSError:
+                pass
             print('STRAY_ADMIN_REMOVED')
 ADMINEOF
 )
@@ -1873,7 +1880,8 @@ else
     warn "Retrying admin setup..."
     # Still as the service user, never as root (audit H-1): the venv and
     # the code it imports belong to that user.
-    ADMIN_RESULT2=$(as_service env INSTALL_DIR="$INSTALL_DIR" \
+    ADMIN_RESULT2=$(as_service env ANETBBS_SCHEMA_MIGRATE_ONLY=1 PYTHONWARNINGS=ignore \
+        INSTALL_DIR="$INSTALL_DIR" \
         ADMIN_USER="$ADMIN_USER" \
         ADMIN_PASS="$ADMIN_PASS" \
         DOMAIN="$DOMAIN" \
@@ -1940,6 +1948,11 @@ with app.app_context():
         if stray is not None and stray.last_login is None:
             db.session.delete(stray)
             db.session.commit()
+            # its password file, like the Windows setup does
+            try:
+                os.remove(os.path.join(install_dir, 'data', 'admin_password.txt'))
+            except OSError:
+                pass
             print('STRAY_ADMIN_REMOVED')
 ADMINEOF2
 )
@@ -1953,7 +1966,7 @@ ADMINEOF2
         [[ "$ADMIN_RESULT2" == *STRAY_ADMIN_REMOVED* ]] && \
             ok "Removed an unused, auto-generated 'admin' fallback account (superseded by $ADMIN_USER)"
     else
-        warn "Could not configure admin account (you can use default: admin / admin123)"
+        warn "Could not configure the admin account -- the fallback 'admin' account's password is in $INSTALL_DIR/data/admin_password.txt"
     fi
     # Fix ownership after root created the db
     chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR/data"
@@ -1973,7 +1986,10 @@ chmod 755 "$INSTALL_DIR/data"
 # file permissions entirely) -- 644 was never a deliberate choice,
 # just whatever the file happened to land at. See deploy/run_restore.sh
 # for the matching fix on the restore-from-backup path.
-chmod 600 "$INSTALL_DIR/data"/*.db 2>/dev/null || true
+# SQLite gives a new -wal/-shm the database's mode, but these can already
+# exist from the setup step above (created while the database was still
+# 644), and they hold the same data: lock them down too.
+chmod 600 "$INSTALL_DIR/data"/*.db "$INSTALL_DIR/data"/*.db-wal "$INSTALL_DIR/data"/*.db-shm 2>/dev/null || true
 
 STATUS[config]="ok"
 

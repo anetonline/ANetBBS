@@ -1,0 +1,98 @@
+#!/bin/sh
+#
+# PROVIDE: anetbbs_portacl
+# REQUIRE: FILESYSTEMS kld
+# BEFORE: anetbbs anetbbs_web anetbbs_mrc_bridge anetbbs_finger anetbbs_binkp anetbbs_mail
+# KEYWORD: nojail
+#
+# Lets the ANetBBS user bind its own ports below 1024 (FTP 21, SMTP 25,
+# finger 79, rlogin 513, MSP 18, SYSTAT 11...) without running as root,
+# through FreeBSD's mac_portacl(4). install-freebsd.sh sets it up.
+#
+# anetbbs_portacl_enable (bool):  Default: NO
+# anetbbs_portacl_ports (str):    The ports, e.g. "tcp:21 tcp:79 udp:11"
+# anetbbs_service_user (user):    The user they are for. Default: anetbbs
+#
+# Order matters: net.inet.ip.portrange.reservedhigh=0 turns off FreeBSD's
+# own "root only below 1024" check, and mac_portacl takes its place. So
+# this script only lowers it once mac_portacl is loaded and enforcing,
+# and leaves the low ports root-only if it isn't. Rules other programs
+# have in security.mac.portacl.rules are kept.
+
+. /etc/rc.subr
+
+name=anetbbs_portacl
+rcvar=anetbbs_portacl_enable
+desc="Let the ANetBBS user bind its low ports (mac_portacl)"
+
+load_rc_config $name
+
+: ${anetbbs_portacl_enable:=NO}
+: ${anetbbs_portacl_ports:=}
+: ${anetbbs_service_user:=anetbbs}
+
+start_cmd=anetbbs_portacl_start
+stop_cmd=anetbbs_portacl_stop
+status_cmd=anetbbs_portacl_status
+extra_commands=status
+
+# The rules in force for everyone except the ANetBBS user, comma-joined.
+_other_rules()
+{
+	sysctl -n security.mac.portacl.rules 2>/dev/null | tr ',' '\n' |
+	    grep -v -e "^uid:${_uid}:" -e '^$' | paste -s -d , -
+}
+
+_join()
+{
+	if [ -n "$1" ] && [ -n "$2" ]; then echo "$1,$2"; else echo "$1$2"; fi
+}
+
+anetbbs_portacl_start()
+{
+	_uid=$(id -u "${anetbbs_service_user}" 2>/dev/null) ||
+	    err 1 "no user ${anetbbs_service_user}"
+	if ! kldstat -q -m mac_portacl; then
+		kldload -n mac_portacl || err 1 "cannot load mac_portacl: the low ports stay root-only"
+	fi
+	if [ "$(sysctl -n security.mac.portacl.enabled 2>/dev/null)" != 1 ]; then
+		err 1 "mac_portacl is not enforcing: the low ports stay root-only"
+	fi
+	if [ "$(sysctl -n security.mac.portacl.port_high 2>/dev/null)" -lt 1023 ]; then
+		err 1 "security.mac.portacl.port_high is below 1023: the low ports stay root-only"
+	fi
+	_ours=""
+	for _p in ${anetbbs_portacl_ports}; do
+		case "$_p" in
+		tcp:[0-9]*|udp:[0-9]*) _ours=$(_join "$_ours" "uid:${_uid}:${_p}") ;;
+		*) warn "ignoring ${_p}: expected tcp:PORT or udp:PORT" ;;
+		esac
+	done
+	sysctl -q security.mac.portacl.rules="$(_join "$(_other_rules)" "$_ours")" >/dev/null ||
+	    err 1 "could not set security.mac.portacl.rules"
+	if [ -n "$_ours" ]; then
+		sysctl -q net.inet.ip.portrange.reservedhigh=0 >/dev/null
+		echo "${anetbbs_service_user} may bind: ${anetbbs_portacl_ports}"
+	fi
+}
+
+anetbbs_portacl_stop()
+{
+	_uid=$(id -u "${anetbbs_service_user}" 2>/dev/null) || return 0
+	kldstat -q -m mac_portacl || return 0
+	_rest=$(_other_rules)
+	sysctl -q security.mac.portacl.rules="$_rest" >/dev/null
+	# Nothing else relies on mac_portacl: put FreeBSD's own check back.
+	if [ -z "$_rest" ]; then
+		sysctl -q net.inet.ip.portrange.reservedhigh=1023 >/dev/null
+	fi
+	echo "${anetbbs_service_user}'s low-port rules removed"
+}
+
+anetbbs_portacl_status()
+{
+	echo "rules: $(sysctl -n security.mac.portacl.rules 2>/dev/null || echo '(mac_portacl not loaded)')"
+	echo "net.inet.ip.portrange.reservedhigh: $(sysctl -n net.inet.ip.portrange.reservedhigh)"
+}
+
+run_rc_command "$1"
