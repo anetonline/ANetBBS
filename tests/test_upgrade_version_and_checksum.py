@@ -209,6 +209,7 @@ class UpgradePageAndRoutesTests(unittest.TestCase):
                 patch.object(self.u, '_wrapper_path', return_value=__file__), \
                 patch.object(self.u, '_check_sudo_escalation', return_value={'status': 'ok'}), \
                 patch.object(self.u, '_install_container') as container, \
+                patch.object(self.u, '_reset_upgrade_log'), \
                 patch.object(self.u, '_spawn_upgrade') as spawn:
             self.u._install_state['running'] = False
             r = self._client().post('/admin/upgrades/install', data={'version': 'v1.1.73'})
@@ -224,6 +225,7 @@ class UpgradePageAndRoutesTests(unittest.TestCase):
                 patch.object(self.u, '_wrapper_path', return_value=__file__), \
                 patch.object(self.u, '_check_sudo_escalation',
                              return_value={'status': 'fail', 'detail': 'sudo would refuse'}), \
+                patch.object(self.u, '_reset_upgrade_log'), \
                 patch.object(self.u, '_spawn_upgrade') as spawn:
             self.u._install_state['running'] = False
             r = self._client().post('/admin/upgrades/install', data={'version': 'v1.1.73'})
