@@ -10,6 +10,7 @@ upgrade, each refusal, and .env and database restores through the web
 admin, including a forced failure that the exit trap rolled back.
 """
 import re
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -31,6 +32,12 @@ class HelperScriptTests(unittest.TestCase):
             r = subprocess.run(['sh', '-n', str(p)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, (name, r.stderr))
             self.assertTrue(p.read_text().startswith('#!/bin/sh\n'), name)
+
+    # The Docker CI image has neither git nor .git.
+    @unittest.skipUnless((ROOT / '.git').exists() and shutil.which('git'), 'not a git checkout')
+    def test_executable_in_git(self):
+        for name in HELPERS:
+            p = FREEBSD / name
             mode = subprocess.run(['git', 'ls-files', '-s', str(p)], cwd=ROOT,
                                   capture_output=True, text=True).stdout.split()[:1]
             if mode:   # tracked: git must keep it executable for the release tarball
