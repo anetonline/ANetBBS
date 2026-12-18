@@ -21,6 +21,7 @@ import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from ..core.tz import fmt_eastern
+from ..core.text_safety import strip_ctrla
 from .wire_encoding import local_chrs as _local_chrs
 
 logger = logging.getLogger(__name__)
@@ -2753,7 +2754,7 @@ class BBSMenuUI:
                                              .order_by(FileUpload.id)):
                                 source[f.filename] = uname or '?'
                         for df in disk_files:
-                            full_desc = (df.get('description') or '').strip()
+                            full_desc = strip_ctrla(df.get('description') or '').strip()
                             f_list.append({
                                 'upload_id': None,
                                 'tic_id':    None,
@@ -2787,7 +2788,7 @@ class BBSMenuUI:
 
                     for f in uploads:
                         u = User.query.get(f.uploader_id or 0)
-                        full_d = (f.description or '').strip()
+                        full_d = strip_ctrla(f.description or '').strip()
                         f_list.append({
                             'upload_id': f.id,
                             'tic_id':    None,
@@ -2802,7 +2803,7 @@ class BBSMenuUI:
                             'area_id_for_web': None,
                         })
                     for t in tics:
-                        full_d = (t.description or '').strip()
+                        full_d = strip_ctrla(t.description or '').strip()
                         f_list.append({
                             'upload_id': t.file_upload_id,
                             'tic_id':    t.id,

@@ -339,6 +339,9 @@ def _decode(data, source_name):
         except Exception:
             text = data.decode('latin-1', errors='replace')
 
+    # Synchronet Ctrl-A colour codes would show as stray glyphs.
+    from ..core.text_safety import strip_ctrla
+    text = strip_ctrla(text)
     # Strip trailing nulls / whitespace
     text = text.rstrip('\x00 \r\n\t')
     if len(text) > MAX_DESCRIPTION_BYTES:

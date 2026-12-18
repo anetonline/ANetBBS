@@ -34,6 +34,7 @@ import re
 import textwrap
 from datetime import datetime, timedelta
 from ..core.tz import fmt_eastern
+from ..core.text_safety import strip_ctrla
 
 from . import petscii_theme
 from .wire_encoding import local_chrs
@@ -1144,7 +1145,7 @@ async def _files_browse(session, area_id, area_name):
                           .order_by(FileUpload.created_at.desc()).all())
                 for u in uploads:
                     rows.append((u.original_filename or u.filename, u.file_size,
-                               u.description or '', u.file_path or ''))
+                               strip_ctrla(u.description or ''), u.file_path or ''))
             return rows
 
     while True:

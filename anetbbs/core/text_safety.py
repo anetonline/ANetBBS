@@ -39,3 +39,18 @@ def strip_untrusted_escapes(text):
     if not text:
         return ''
     return _CONTROL_BYTE_RE.sub('', _ESCAPE_SEQUENCE_RE.sub('', text))
+
+
+# Synchronet Ctrl-A attribute codes: 0x01 followed by one code character
+# (\x01N normal, \x01H high, \x01K black, ...). A FILE_ID.DIZ written on
+# Synchronet carries them; decoded as CP437 they stay as raw 0x01 bytes,
+# which a browser shows as a glyph ("<N") and a terminal as a smiley.
+# A lone 0x01 at the very end is dropped too.
+_CTRLA_RE = re.compile('\x01.?', re.DOTALL)
+
+
+def strip_ctrla(text):
+    """Remove Synchronet Ctrl-A codes, keeping everything else as is."""
+    if not text or '\x01' not in text:
+        return text
+    return _CTRLA_RE.sub('', text)

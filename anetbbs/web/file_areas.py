@@ -37,6 +37,7 @@ from ..features.i18n import translate
 from ..features.file_ingest import (authorize_upload, submit_upload, UploadError,
     private_upload_path, withdraw_upload, _publication_lock, _target_directory)
 from .list_pagination import ListPagination
+from ..core.text_safety import strip_ctrla
 
 
 _IMAGE_EXTS = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'}
@@ -552,6 +553,9 @@ def _scan_area_unlocked(area, publish=None, strict=False, deferred_errors=None,
                          and cached.get('size') == st.st_size)
                 if not description and valid:
                     description = cached.get('description', '') or ''
+                # Descriptions cached (or TIC-filed) before Ctrl-A codes
+                # were stripped at extraction still carry them.
+                description = strip_ctrla(description)
                 row = {'name': name, 'size': st.st_size,
                        'mtime': datetime.datetime.fromtimestamp(st.st_mtime),
                        'description': description, 'is_image': _is_image(name)}
@@ -590,6 +594,7 @@ def _extract_missing_descriptions(area, missing, deferred_errors=None):
                 else:
                     deferred_errors.append(('Description extraction failed: ' + full,
                                             sys.exc_info()))
+        description = strip_ctrla(description)
         row['description'] = description
         updates[row['name']] = {'mtime': int(st.st_mtime), 'size': st.st_size,
                                 'description': description}
