@@ -301,6 +301,12 @@ class RestartHintTests(unittest.TestCase):
                          'service anetbbs_web restart (as root)')
         self.assertEqual(runtime.restart_command('anetbbs', 'systemd'),
                          'sudo systemctl restart anetbbs.service')
+        self.assertEqual(runtime.restart_command('anetbbs.service', 'docker-compose'),
+                         'docker compose restart terminal')
+        self.assertEqual(runtime.restart_command('anetbbs-web', 'docker-compose'),
+                         'docker compose restart web')
+        self.assertIn('docker restart', runtime.restart_command('anetbbs', 'docker-single'))
+        self.assertIn('Control Center', runtime.restart_command('anetbbs', 'windows'))
 
     def test_addons_page_text(self):
         from anetbbs.web import addons

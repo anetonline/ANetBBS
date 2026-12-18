@@ -75,7 +75,8 @@ class AdminAFKWarningSettingTests(unittest.TestCase):
                            follow_redirects=True)
         self.assertEqual(resp.status_code, 200)
         body = resp.get_data(as_text=True)
-        self.assertIn('sudo systemctl restart anetbbs.service', body)
+        from anetbbs.runtime import restart_command
+        self.assertIn(restart_command('anetbbs'), body)
 
         # The saved value round-trips back onto the form.
         resp2 = client.get('/admin/settings')

@@ -20,6 +20,13 @@ def detect(environ=None, platform=None):
 RUNTIME = detect()
 
 
+# systemd unit -> docker/compose/docker-compose.yml service
+_COMPOSE_SERVICE = {
+    'anetbbs': 'terminal', 'anetbbs-web': 'web', 'anetbbs-mrc-bridge': 'mrc-bridge',
+    'anetbbs-finger': 'finger', 'anetbbs-binkp': 'binkp',
+}
+
+
 def restart_command(unit='anetbbs', runtime=None):
     """The command a sysop types to restart a service, for messages."""
     runtime = RUNTIME if runtime is None else runtime
@@ -28,7 +35,9 @@ def restart_command(unit='anetbbs', runtime=None):
         return f"service {unit.replace('-', '_')} restart (as root)"
     if runtime == 'windows':
         return 'Restart BBS in the ANetBBS Control Center'
+    if runtime == 'docker-compose':
+        return f'docker compose restart {_COMPOSE_SERVICE.get(unit, unit)}'
     if runtime.startswith('docker'):
-        return 'docker compose restart (or restart the container)'
+        return 'docker restart <container> (the whole BBS restarts)'
 
     return f'sudo systemctl restart {unit}.service'

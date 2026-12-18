@@ -64,7 +64,8 @@ class AdminSettingsRestartMessageTests(unittest.TestCase):
                            follow_redirects=True)
         self.assertEqual(resp.status_code, 200)
         body = resp.get_data(as_text=True)
-        self.assertIn('sudo systemctl restart anetbbs.service', body)
+        from anetbbs.runtime import restart_command
+        self.assertIn(restart_command('anetbbs'), body)
         self.assertNotIn('anetbbs-telnet', body)
         self.assertNotIn('anetbbs-ssh', body)
         self.assertNotIn('anetbbs-rlogin', body,
@@ -75,7 +76,8 @@ class AdminSettingsRestartMessageTests(unittest.TestCase):
         resp = client.get('/admin/settings')
         self.assertEqual(resp.status_code, 200)
         body = resp.get_data(as_text=True)
-        self.assertIn('sudo systemctl restart anetbbs.service', body)
+        from anetbbs.runtime import restart_command
+        self.assertIn(restart_command('anetbbs'), body)
         self.assertNotIn('anetbbs-telnet', body)
         self.assertNotIn('anetbbs-ssh', body)
         self.assertNotIn('anetbbs-rlogin', body)
