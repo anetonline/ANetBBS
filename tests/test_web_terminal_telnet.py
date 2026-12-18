@@ -100,6 +100,13 @@ class NegotiatorTests(unittest.TestCase):
 class _FakeSock:
     def __init__(self):
         self.sent = b''
+        self.closed = False
+
+    def shutdown(self, how):
+        pass
+
+    def close(self):
+        self.closed = True
 
     def sendall(self, b):
         self.sent += b
@@ -147,14 +154,16 @@ class TermSessionTests(unittest.TestCase):
 
             def recv(self, n):
                 return chunks.pop(0)
-        s.sock = Sock()
+        transport = s.sock = Sock()
         web_terminal._sessions[s.sid] = s
         self.addCleanup(web_terminal._sessions.pop, s.sid, None)
         emitted = []
         with patch.object(web_terminal._TermSession, '_emit',
                           lambda self, ev, payload: emitted.append((ev, payload))):
             s.run()
-        self.assertEqual(s.sock.sent, cmd(IAC, WILL, OPT_TTYPE, IAC, DO, OPT_ECHO))
+        self.assertEqual(transport.sent, cmd(IAC, WILL, OPT_TTYPE, IAC, DO, OPT_ECHO))
+        self.assertTrue(transport.closed)
+        self.assertIsNone(s.sock)
         self.assertIn(('term_output', {'data': 'Hi─'}), emitted)
         self.assertIn(('term_echo', {'server_echo': True}), emitted)
         self.assertEqual(emitted[-1][0], 'term_disconnected')

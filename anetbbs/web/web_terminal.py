@@ -24,7 +24,7 @@ import socket
 import ssl as ssl_module
 import threading
 
-from flask import Blueprint, render_template, request, current_app, abort
+from flask import Blueprint, render_template, request, current_app, abort, session
 from flask_login import login_required, current_user
 from flask_socketio import emit
 
@@ -46,7 +46,7 @@ def _terminal_feature_gate():
 
 # Per-socketio-sid outbound terminal state
 _sessions = {}
-_lock = threading.Lock()
+_lock = threading.RLock()
 
 
 def _own_service_ports():
@@ -125,6 +125,8 @@ class _TermSession:
         self.connected = False
         self.telnet = TelnetNegotiator() if telnet else None
         self._send_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._closed = False
 
     def _send(self, raw):
         sock = self.sock
@@ -139,32 +141,61 @@ class _TermSession:
         # to connect to, so this doesn't re-resolve self.host itself
         # (which would reopen a DNS-rebinding gap between the check
         # and the connect).
-        if self.local_only:
-            # The SysOp chose this port, never the browser. Preserve the shared
-            # address checks, permitting only this configured port on loopback.
-            family, sockaddr, error = _resolve_safe_destination_impl(
-                self.host, self.port, own_ports=lambda: {self.port})
-        else:
-            family, sockaddr, error = _resolve_safe_destination(self.host, self.port)
-        if error:
-            self._emit('term_error', {'message': error})
-            return False
+        sock = None
+        published = opened = False
         try:
+            with self._state_lock:
+                if self._closed:
+                    return False
+            if self.local_only:
+                # The SysOp chose this port, never the browser. Preserve the shared
+                # address checks, permitting only this configured port on loopback.
+                family, sockaddr, error = _resolve_safe_destination_impl(
+                    self.host, self.port, own_ports=lambda: {self.port})
+            else:
+                family, sockaddr, error = _resolve_safe_destination(self.host, self.port)
+            if error:
+                self._emit('term_error', {'message': error})
+                return False
             sock = socket.socket(family, socket.SOCK_STREAM)
             sock.settimeout(15)
-            sock.connect(sockaddr)
             if self.use_ssl:
                 ctx = ssl_module.create_default_context()
                 # Many BBSes use self-signed certs; relax verification.
                 ctx.check_hostname = False
                 ctx.verify_mode = ssl_module.CERT_NONE
-                sock = ctx.wrap_socket(sock, server_hostname=self.host)
-            self.sock = sock
-            self.connected = True
+                sock = ctx.wrap_socket(sock, server_hostname=self.host,
+                                       do_handshake_on_connect=False)
+            # Publish the final transport before either blocking operation.
+            # close() must also cancel a connect/handshake still in progress.
+            with self._state_lock:
+                if self._closed:
+                    return False
+                self.sock = sock
+                published = True
+            sock.connect(sockaddr)
+            if self.use_ssl:
+                sock.do_handshake()
+            with self._state_lock:
+                if self._closed:
+                    return False
+                self.connected = opened = True
             return True
-        except (OSError, ssl_module.SSLError) as exc:
+        except (OSError, EOFError) as exc:
             self._emit('term_error', {'message': f'Connect failed: {exc}'})
             return False
+        except (AttributeError, ValueError):
+            # SSL shutdown can clear its internal wrapper before a racing
+            # handshake resumes. Only suppress this for our own cancellation.
+            with self._state_lock:
+                if not self._closed:
+                    raise
+            return False
+        finally:
+            if not opened:
+                self.close()
+                if sock is not None and not published:
+                    self._close_socket(sock)
 
     def write(self, data):
         if self.sock is None or not self.connected:
@@ -180,18 +211,45 @@ class _TermSession:
             data = escape_iac(data)
         try:
             self._send(data)
-        except OSError as exc:
+        except (OSError, EOFError) as exc:
             self._emit('term_error', {'message': f'Write failed: {exc}'})
-            self.connected = False
+            self.close()
 
     def close(self):
-        if self.sock is not None:
+        with self._state_lock:
+            # Irreversible: a replaced/cancelled open must never resurrect.
+            self._closed = True
+            sock = self.sock
+            self.connected = False
+            self.sock = None
+        if sock is not None:
+            self._close_socket(sock)
+
+    @staticmethod
+    def _close_socket(sock):
+        # epoll can discard readiness when an FD is closed immediately after
+        # shutdown. Retire Eventlet's waiters while this FD still belongs to
+        # us, before it can be reused. notify_close() is a no-op in its hub;
+        # mark_as_reopened() invalidates registrations and queues IOClosed.
+        # GreenSocket and GreenSSLSocket use different trampoline methods.
+        try:
+            if (hasattr(sock, '_trampoline')
+                    or hasattr(sock, '_call_trampolining')):
+                from eventlet.hubs import get_hub
+                fd = sock.fileno()
+                if fd >= 0:
+                    get_hub().mark_as_reopened(fd)
+        finally:
+            # Always close physically, even if hub invalidation fails. No
+            # state/registry lock is held while waking pending I/O.
             try:
-                self.sock.close()
+                sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-        self.connected = False
-        self.sock = None
+            try:
+                sock.close()
+            except OSError:
+                pass
 
     def run(self):
         """Read loop — push everything we receive back to the browser as
@@ -201,9 +259,10 @@ class _TermSession:
         events when the remote BBS is idle. `socket.timeout` distinguishes
         idle-timeout from remote-close: timeout = continue, b'' = remote
         sent FIN, exception = error."""
+        sock = self.sock
         try:
-            if self.sock is not None:
-                self.sock.settimeout(20)
+            if sock is not None:
+                sock.settimeout(20)
         except OSError:
             pass
 
@@ -230,7 +289,7 @@ class _TermSession:
                         if reply:
                             try:
                                 self._send(reply)
-                            except OSError:
+                            except (OSError, EOFError):
                                 break
                         if self.telnet.server_echo != echo_before:
                             self._emit('term_echo',
@@ -247,7 +306,7 @@ class _TermSession:
                     self._emit('term_keepalive', {'t': now})
                     last_keepalive = now
         finally:
-            self.connected = False
+            self.close()
             with _lock:
                 # Real gap found in a security/performance audit: a
                 # blind pop(self.sid) here can clobber a NEWER session
@@ -261,15 +320,16 @@ class _TermSession:
                 # Only remove the entry if it still points at THIS
                 # session.
                 if _sessions.get(self.sid) is self:
-                    _sessions.pop(self.sid, None)
-                    # A replaced reader must not disconnect the newer UI
-                    # session. Explicit close/disconnect already relinquished
-                    # ownership. Queue this event before a new owner can enter.
                     self._emit('term_disconnected', {})
+                    _sessions.pop(self.sid, None)
 
     def _emit(self, event, payload):
         from ..web_app import socketio
-        socketio.emit(event, payload, to=self.sid, namespace='/term')
+        # Enqueue only while still the owner. A late reader/error must not
+        # send output or a disconnected notice for its replacement.
+        with _lock:
+            if _sessions.get(self.sid) is self:
+                socketio.emit(event, payload, to=self.sid, namespace='/term')
 
 
 @term_bp.route('/')
@@ -318,6 +378,11 @@ def register_socketio_handlers(socketio):
             return False
         if not getattr(current_user, 'is_authenticated', False):
             return False
+        # /terminal/ establishes this signed browser-session key before the
+        # handshake. Never allow a terminal that logout/kick cannot identify.
+        key = session.get('presence_session_key')
+        if not isinstance(key, str) or not key:
+            return False
 
     @socketio.on('disconnect', namespace='/term')
     def on_disconnect():
@@ -361,20 +426,39 @@ def register_socketio_handlers(socketio):
         if not (1 <= port <= 65535) or port in _blocked_ports():
             emit('term_error', {'message': f'Port {port} is not allowed for the web terminal.'})
             return False
-        with _lock:
-            existing = _sessions.get(sid)
-        if existing:
-            existing.close()
-
         sess = _TermSession(sid, host, port, use_ssl, telnet=telnet,
                             local_only=mode == 'local')
-        if not sess.open():
-            return
         with _lock:
+            if not socketio.server.manager.is_connected(sid, '/term'):
+                return
+            existing = _sessions.get(sid)
+            # Reserve before any connect can yield: every pending transport
+            # must be reachable by replacement, term_close and revocation.
             _sessions[sid] = sess
-        socketio.start_background_task(sess.run)
-        emit('term_connected', {'host': host, 'port': port, 'use_ssl': use_ssl,
-                                'protocol': 'telnet' if telnet else 'raw'})
+        started = False
+        try:
+            if existing:
+                existing.close()
+            if not sess.open():
+                return
+            with _lock:
+                if (_sessions.get(sid) is not sess or not sess.connected
+                        or not socketio.server.manager.is_connected(sid, '/term')):
+                    return
+                sess._emit('term_connected', {
+                    'host': host, 'port': port, 'use_ssl': use_ssl,
+                    'protocol': 'telnet' if telnet else 'raw'})
+            socketio.start_background_task(sess.run)
+            started = True
+        finally:
+            if not started:
+                sess.close()
+                with _lock:
+                    if _sessions.get(sid) is sess:
+                        # The previous reader's disconnect was suppressed
+                        # when we replaced it. Finish this attempt's UI state.
+                        sess._emit('term_disconnected', {})
+                        _sessions.pop(sid, None)
 
     @socketio.on('term_input', namespace='/term')
     def on_input(data):
@@ -392,6 +476,8 @@ def register_socketio_handlers(socketio):
         sid = request.sid
         with _lock:
             sess = _sessions.pop(sid, None)
+            if sess:
+                # Enqueue before a new open can take ownership of this SID.
+                emit('term_disconnected', {})
         if sess:
             sess.close()
-            emit('term_disconnected', {})
