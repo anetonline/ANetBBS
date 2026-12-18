@@ -1881,9 +1881,8 @@ class UserActivity(db.Model):
 class RegistrationAttempt(db.Model):
     """Tracks signup attempts by IP for rate-limiting purposes.
 
-    A new row is written for every POST to the registration page (success or
-    failure). The auth code uses a window query (last N minutes) to throttle
-    repeat attempts from the same IP."""
+    Web submissions and terminal signups share the same sliding window.
+    The row is reserved before validation and marked successful with account creation."""
     __tablename__ = 'registration_attempts'
 
     id = db.Column(db.Integer, primary_key=True)

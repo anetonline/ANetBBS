@@ -23,12 +23,15 @@ from flask_wtf import FlaskForm
 from werkzeug.security import generate_password_hash, check_password_hash
 
 from .validators import PermissiveEmail as Email
-from ..models import (db, User, PasswordResetToken, RegistrationAttempt,
+from ..models import (db, User, PasswordResetToken,
                       UserSecurityAnswer, SecurityQuestion,
                       PasswordRecoverySettings,
                       EmailVerifyToken, AutoBanConfig)
 from ..features.rate_limit import rate_limit
 from ..features.i18n import FormTranslations, current_language, translate as _t
+from ..core.registration import (REGISTER_LIMIT_WINDOW_MINUTES,
+                                 complete_registration_attempt, invite_matches,
+                                 registration_identity_conflict, reserve_registration_attempt)
 
 
 def _active_security_questions():
@@ -353,8 +356,6 @@ def _check_password_recovery_host():
 _DUMMY_PASSWORD_HASH = generate_password_hash('not-a-real-password-timing-normalization')
 
 # Registration rate limit — at most this many attempts per IP per window.
-REGISTER_LIMIT_COUNT = 3
-REGISTER_LIMIT_WINDOW_MINUTES = 60
 
 # Password-reset token TTL.
 PASSWORD_RESET_TTL_HOURS = 2
@@ -525,9 +526,7 @@ class RegisterForm(AuthForm):
 
     def validate_invite_code(self, field):
         required = current_app.config.get('REGISTRATION_INVITE_CODE', '')
-        if required and not hmac.compare_digest(
-                (field.data or '').encode('utf-8', 'replace'),
-                required.encode('utf-8', 'replace')):   # constant time (audit L-17)
+        if not invite_matches(required, field.data):
             raise ValidationError(_t('validation.invite_code', 'Incorrect invite code.'))
 
     def validate_question_2(self, field):
@@ -723,48 +722,46 @@ def login():
     return render_template('auth/login.html', form=form)
 
 
+def registration_denial(ip):
+    """Apply the same opening, IP and country rules to both signup paths."""
+    if not current_app.config.get('REGISTRATION_OPEN', True):
+        return 'closed', 'New account registration is currently closed.'
+    if _ip_is_banned(ip):
+        return 'ip_blocked', 'Registrations from your IP are not permitted.'
+    if _ip_country_blocked(ip):
+        return 'region_blocked', 'Registrations from your region are not permitted.'
+    return None
+
+
 @auth_bp.route('/register', methods=['GET', 'POST'])
 def register():
     """Registration page — rate-limited per IP."""
     if current_user.is_authenticated:
         return redirect(url_for('main.index'))
 
-    if not current_app.config.get('REGISTRATION_OPEN', True):
-        flash(_t('auth.registration_closed', 'New account registration is currently closed.'), 'warning')
-        return redirect(url_for('auth.login'))
-
+    # Bans and country rules retain the address supplied by the transport.
+    # Only the quota folds alternate spellings of the same address.
     ip = _client_ip()
-    if _ip_is_banned(ip):
-        flash(_t('auth.registration_ip_blocked', 'Registrations from your IP are not permitted.'), 'danger')
+    denial = registration_denial(ip)
+    if denial:
+        reason, message = denial
+        flash(_t(f'auth.registration_{reason}', message),
+              'warning' if reason == 'closed' else 'danger')
         return redirect(url_for('auth.login'))
-    if _ip_country_blocked(ip):
-        flash(_t('auth.registration_region_blocked', 'Registrations from your region are not permitted.'), 'danger')
-        return redirect(url_for('auth.login'))
-    form = RegisterForm()
 
     # Rate limit BEFORE form validation so even invalid payloads count.
+    attempt_id = None
     if request.method == 'POST':
-        window_start = datetime.utcnow() - timedelta(
-            minutes=REGISTER_LIMIT_WINDOW_MINUTES)
-        recent = RegistrationAttempt.query.filter(
-            RegistrationAttempt.ip_address == ip,
-            RegistrationAttempt.created_at >= window_start,
-        ).count()
-        if recent >= REGISTER_LIMIT_COUNT:
-            db.session.add(RegistrationAttempt(
-                ip_address=ip,
-                username_attempted=request.form.get('username', '')[:80],
-                success=False,
-                error_reason='rate_limited',
-                user_agent=(request.headers.get('User-Agent') or '')[:255],
-            ))
-            db.session.commit()
+        attempt_id = reserve_registration_attempt(
+            ip, request.form.get('username', ''), request.headers.get('User-Agent') or '')
+        if attempt_id is None:
             flash(
                 _t('auth.registration_rate_limited', 'Too many registration attempts from this IP — please wait '
                    '{minutes} minutes and try again.', minutes=REGISTER_LIMIT_WINDOW_MINUTES),
                 'danger')
-            return render_template('auth/register.html', form=form)
+            return render_template('auth/register.html', form=RegisterForm())
 
+    form = RegisterForm()
     if form.validate_on_submit():
         # Determine whether the new account should start unverified.
         from ..mailer import email_verify_enabled as _ev_enabled
@@ -786,49 +783,38 @@ def register():
         )
         user.set_password(form.password.data)
         user.ensure_auth_version()  # revocable sessions (audit M-6)
-        db.session.add(user)
-        db.session.add(RegistrationAttempt(
-            ip_address=ip,
-            username_attempted=form.username.data[:80],
-            success=True,
-            user_agent=(request.headers.get('User-Agent') or '')[:255],
-        ))
-        # Real gap found in a full auth-security audit: no try/except
-        # existed around this flush -- validate_username()/
-        # validate_email() above already pre-check for a collision, but
-        # on a genuine race (two concurrent registrations of the same
-        # username/email, both passing that pre-check before either
-        # commits) the flush here raised an unhandled IntegrityError,
-        # surfacing as a raw 500 instead of a friendly "already taken"
-        # message. Same fix already made for the identical gap in
-        # core/user_manager.py's create_user() (the terminal
-        # registration path).
-        try:
-            db.session.flush()   # get user.id before saving answers
-        except IntegrityError as exc:
+
+        answers = []
+        for q_field, a_field in [
+            (form.question_1, form.answer_1),
+            (form.question_2, form.answer_2),
+            (form.question_3, form.answer_3),
+        ]:
+            q = (q_field.data or '').strip()
+            a = (a_field.data or '').strip()
+            if q and a and q in _active_security_questions():
+                answers.append((q, UserSecurityAnswer.hash_answer(a)))
+
+        conflict = registration_identity_conflict(db.session, user.username, user.email)
+        if not conflict:
+            try:
+                db.session.add(user)
+                db.session.flush()
+                for question, answer_hash in answers:
+                    db.session.add(UserSecurityAnswer(
+                        user_id=user.id, question=question, answer_hash=answer_hash))
+                complete_registration_attempt(db.session, attempt_id, user.username)
+                db.session.commit()
+            except IntegrityError as exc:
+                conflict = 'username_taken' if 'username' in str(exc.orig).lower() else 'email_taken'
+        if conflict:
             db.session.rollback()
-            if 'username' in str(exc.orig).lower():
+            if conflict == 'username_taken':
                 flash(_t('auth.username_taken', 'That username is already taken.'), 'danger')
             else:
                 flash(_t('auth.email_registered', 'That email address is already registered.'), 'danger')
             return render_template('auth/register.html', form=form)
 
-        # Save security questions chosen during registration
-        for i, (q_field, a_field) in enumerate([
-            (form.question_1, form.answer_1),
-            (form.question_2, form.answer_2),
-            (form.question_3, form.answer_3),
-        ], 1):
-            q = (q_field.data or '').strip()
-            a = (a_field.data or '').strip()
-            if q and a and q in _active_security_questions():
-                db.session.add(UserSecurityAnswer(
-                    user_id=user.id,
-                    question=q,
-                    answer_hash=UserSecurityAnswer.hash_answer(a),
-                ))
-
-        db.session.commit()
         _log_activity(user.id, 'register')
 
         try:
@@ -965,17 +951,6 @@ def register():
         except Exception:
             db.session.rollback()
         return redirect(url_for('main.index'))
-
-    if request.method == 'POST':
-        # Validation failed — record the failed attempt for rate-limit accounting
-        db.session.add(RegistrationAttempt(
-            ip_address=ip,
-            username_attempted=request.form.get('username', '')[:80],
-            success=False,
-            error_reason='validation_failed',
-            user_agent=(request.headers.get('User-Agent') or '')[:255],
-        ))
-        db.session.commit()
 
     return render_template('auth/register.html', form=form)
 

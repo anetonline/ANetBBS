@@ -16,6 +16,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import anetbbs.config as cfg_mod
@@ -144,7 +146,11 @@ class _FakeTerminalSession:
     def transcript(self):
         return ''.join(self.written)
 
+    def _client_ip(self):
+        return '192.0.2.34'
 
+
+@pytest.mark.usefixtures('native_asyncio_executor')
 class TerminalRegistrationOpenClosedTests(unittest.TestCase):
     """handle_registration() is shared by telnet/SSH/rlogin/PETSCII --
     testing it directly covers all of them."""

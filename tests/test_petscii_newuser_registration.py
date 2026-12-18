@@ -26,7 +26,9 @@ import asyncio
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -111,8 +113,17 @@ class WrapTextLinesTests(unittest.TestCase):
         self.assertEqual(_prompt_width(session), 80)
 
 
+@pytest.mark.usefixtures('native_asyncio_executor')
 class NewUserAnsiScreenPetsciiGuardTests(unittest.TestCase):
     def _run_registration(self, session):
+        from flask import Flask
+        from anetbbs.models import RegistrationAttempt, db
+
+        app = Flask(__name__)
+        app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite://'
+        db.init_app(app)
+        with app.app_context():
+            RegistrationAttempt.__table__.create(db.engine)
         session.user_manager = MagicMock()
         session.user_manager.username_exists.return_value = False
         session.user_manager.email_exists.return_value = False
@@ -123,7 +134,8 @@ class NewUserAnsiScreenPetsciiGuardTests(unittest.TestCase):
         session._show_ansi_screen = AsyncMock()
         session._collect_security_questions = AsyncMock()
         session._run_newuser_questionnaire = AsyncMock()
-        return asyncio.run(session.handle_registration())
+        with patch('anetbbs.features.bbs_ui._app', return_value=app):
+            return asyncio.run(session.handle_registration())
 
     def test_newuser_ansi_art_skipped_for_petscii(self):
         session, writer = _make_session(forced_term_mode='petscii')

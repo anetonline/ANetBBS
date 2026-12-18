@@ -2630,19 +2630,45 @@ class BBSSession:
 
     async def handle_registration(self) -> bool:
         """Handle new user registration"""
-        import re as _re
-        from ..features.bbs_ui import _app as _bbs_app
-        _cfg = _bbs_app().config
-        if not _cfg.get('REGISTRATION_OPEN', True):
-            await self.write("\r\nNew account registration is currently closed.\r\n")
+        from .registration import (REGISTER_LIMIT_WINDOW_MINUTES, invite_matches,
+                                   reserve_registration_attempt)
+        from ..features.bbs_ui import _app
+        from ..web.auth import registration_denial
+
+        app = _app()
+        ip = self._client_ip()
+
+        def check_admission():
+            with app.app_context():
+                return registration_denial(ip)
+
+        denial = await asyncio.to_thread(check_admission)
+        if denial:
+            await self.write(f"\r\n{denial[1]}\r\n")
             return False
-        if _cfg.get('REGISTRATION_REQUIRE_VERIFIED_EMAIL'):
+        if app.config.get('REGISTRATION_REQUIRE_VERIFIED_EMAIL'):
             await self.write("\r\nPlease register on the BBS website to verify your email.\r\n")
             return False
-        _invite_code = _cfg.get('REGISTRATION_INVITE_CODE', '')
-        if _invite_code:
+
+        def reserve_in_db():
+            with app.app_context():
+                return reserve_registration_attempt(ip, user_agent='terminal')
+
+        async def reserve_attempt():
+            attempt = await asyncio.to_thread(reserve_in_db)
+            if attempt is None:
+                await self.write(
+                    "\r\nToo many registration attempts from this IP. Please wait "
+                    f"{REGISTER_LIMIT_WINDOW_MINUTES} minutes and try again.\r\n")
+            return attempt
+
+        attempt_id = await reserve_attempt()
+        if attempt_id is None:
+            return False
+        invite_code = app.config.get('REGISTRATION_INVITE_CODE', '')
+        if invite_code:
             entered = await self.read_line("Invite code: ")
-            if (entered or '') != _invite_code:
+            if not invite_matches(invite_code, entered):
                 await self.write("\r\nIncorrect invite code.\r\n")
                 return False
         await self.write("\r\n=== New User Registration ===\r\n\r\n")
@@ -2654,7 +2680,7 @@ class BBSSession:
         # invalid and the user had to fall back to "drtest". The web
         # registration form has never been that strict; aligning the
         # two paths so the same name works through either entry point.
-        _NAME_RE = _re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._'\-]{1,79}$")
+        name_pattern = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._'\-]{2,79}$")
 
         while True:
             raw = await self.read_line(
@@ -2665,41 +2691,54 @@ class BBSSession:
             # Trim + collapse runs of whitespace so " dr   test " becomes
             # "dr test" before the regex check (and before DB storage).
             username = ' '.join(raw.split())
-            if not (3 <= len(username) <= 80) or not _NAME_RE.match(username):
+            if not name_pattern.fullmatch(username):
                 await self.write(
                     "\r\nInvalid username — must be 3-80 chars, start with "
                     "a letter or digit, and only use letters, digits, "
                     "spaces, dot, apostrophe, hyphen, or underscore.\r\n")
-                continue
-            if self.user_manager.username_exists(username):
+            elif self.user_manager.username_exists(username):
                 await self.write("\r\nThat username is already taken.\r\n")
-                continue
-            break
+            else:
+                break
+            attempt_id = await reserve_attempt()
+            if attempt_id is None:
+                return False
 
         while True:
             email = await self.read_line("Email address: ")
-            if not email or '@' not in email:
+            if email is None:
+                return False
+            if '@' not in email:
                 await self.write("\r\nInvalid email address.\r\n")
-                continue
-            if self.user_manager.email_exists(email):
+            elif self.user_manager.email_exists(email):
                 await self.write(
                     "\r\nAn account with that email address already exists.\r\n")
-                continue
-            break
+            else:
+                break
+            attempt_id = await reserve_attempt()
+            if attempt_id is None:
+                return False
 
         while True:
             password = await self.read_password("Choose password (min 8 chars): ")
-            if not password or len(password) < 8:
+            if password is None:
+                return False
+            if len(password) < 8:
                 await self.write("\r\nPassword too short.\r\n")
-                continue
-            
-            confirm = await self.read_password("Confirm password: ")
-            if password != confirm:
+            else:
+                confirm = await self.read_password("Confirm password: ")
+                if confirm is None:
+                    return False
+                if password == confirm:
+                    break
                 await self.write("\r\nPasswords don't match.\r\n")
-                continue
-            break
+            attempt_id = await reserve_attempt()
+            if attempt_id is None:
+                return False
 
-        result = self.user_manager.create_user(username, password, email)
+        result = self.user_manager.create_user(
+            username, password, email, attempt_id=attempt_id,
+            approval_required=bool(app.config.get('NUV_ENABLED')))
         if result in ('ok', 'ok_pending'):
             await self.write("\r\nRegistration successful!\r\n")
             # _show_ansi_screen has no PETSCII-aware rendering -- it writes
