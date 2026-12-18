@@ -61,6 +61,10 @@ DOSEMU2_INSTALL_HINT = (
 # session_id -> DoorSession
 _sessions = {}
 _sessions_lock = threading.Lock()
+# Windows sessions whose door was hung up but may still be saving: their
+# GameSession stays active, and their node busy, until the door exits
+# (see _cleanup_session).
+_exit_pending = set()
 
 class DoorSession:
     """Represents a running door game PTY session."""
@@ -2403,7 +2407,7 @@ def _pty_reader(session_id, read_fd, emit_fn, app=None,
     _cleanup_session_safe(session_id, app)
 
 
-def _cleanup_session_safe(session_id, app=None):
+def _cleanup_session_safe(session_id, app=None, _work=None):
     """Run _cleanup_session() with a guaranteed valid app context.
 
     Real bug found live (door_mystic_mps, first real test of that door
@@ -2420,7 +2424,11 @@ def _cleanup_session_safe(session_id, app=None):
     terminal-side code with no ambient Flask context) guarantees cleanup
     always has a real context to work with, regardless of why the
     caller's own capture came back empty.
+
+    _work replaces _cleanup_session for the deferred end of a Windows
+    session (_finish_session).
     """
+    work = _work or _cleanup_session
     built_fresh_app = app is None
     if built_fresh_app:
         try:
@@ -2432,25 +2440,65 @@ def _cleanup_session_safe(session_id, app=None):
         except Exception:
             logger.exception('Could not build a fallback app context for '
                              'session %d cleanup', session_id)
-            _cleanup_session(session_id)
+            work(session_id)
             return
     if built_fresh_app:
         from ..features.db_scope import transient_app_context
         with transient_app_context(app):
-            _cleanup_session(session_id)
+            work(session_id)
     else:
         with app.app_context():
-            _cleanup_session(session_id)
+            work(session_id)
 
 
 def _cleanup_session(session_id):
-    """Mark session as completed and release resources."""
+    """Mark session as completed and release resources.
+
+    A Windows door is hung up and given time to save first (see
+    WinDoorSession.close); its session stays active, and its node busy,
+    until the door has exited, as Synchronet keeps the node in use.
+    """
+    deferred = False
     with _sessions_lock:
         door_session = _sessions.pop(session_id, None)
+        if door_session is None:
+            if session_id in _exit_pending:
+                return  # its door is still exiting; _finish_after_exit ends it
+        elif getattr(door_session, 'exited', None) is not None:
+            _exit_pending.add(session_id)
+            deferred = True
 
     if door_session:
         door_session.close()
 
+    if deferred:
+        try:
+            from flask import current_app
+            app = current_app._get_current_object()
+        except Exception:  # pylint: disable=broad-except
+            app = None
+        threading.Thread(target=_finish_after_exit,
+                         args=(session_id, door_session.exited, app),
+                         daemon=True, name=f'door-finish-{session_id}').start()
+        return
+
+    _finish_session(session_id)
+
+
+def _finish_after_exit(session_id, exited, app):
+    """End a hung-up Windows session once its door has exited."""
+    from .win_door import DOOR_EXIT_GRACE_SECONDS
+    try:
+        # close() always sets exited; the timeout is only a backstop.
+        exited.wait(DOOR_EXIT_GRACE_SECONDS + 30)
+        _cleanup_session_safe(session_id, app, _work=_finish_session)
+    finally:
+        with _sessions_lock:
+            _exit_pending.discard(session_id)
+
+
+def _finish_session(session_id):
+    """Mark a session's GameSession completed and free its node."""
     try:
         gs = GameSession.query.get(session_id)
         if gs and gs.status == 'active':

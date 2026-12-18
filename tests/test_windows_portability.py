@@ -576,8 +576,11 @@ class WindowsStdioRelayTests(unittest.TestCase):
         time.sleep(1)
         kids = psutil.Process(proc.pid).children(recursive=True)
         self.assertTrue(kids)   # the door under the relay
-        WinDoorSession(1, proc, job, bbs).close()
-        self.assertTrue(ended.wait(10))
+        sess = WinDoorSession(1, proc, job, bbs)
+        with mock.patch('anetbbs.games.win_door.DOOR_EXIT_GRACE_SECONDS', 2.0):
+            sess.close()
+            self.assertTrue(ended.wait(10))
+            self.assertTrue(sess.exited.wait(15))
         gone, alive = psutil.wait_procs(kids, timeout=10)
         self.assertEqual(alive, [])
 
@@ -597,15 +600,26 @@ class WindowsDoorLaunchTests(unittest.TestCase):
         '    subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'
         '    s.sendall(b"staying")\n'
         '    time.sleep(60)\n'
+        'if data in (b"save", b"sync"):\n'
+        '    s.sendall(b"saving" if data == b"save" else b"syncing")\n'
+        '    while s.recv(64):\n'
+        '        pass\n'
+        '    if data == b"save":\n'
+        '        time.sleep(1)\n'
+        '        open(sys.argv[2], "w").write("saved after hang-up")\n'
+        '    else:\n'
+        '        subprocess.Popen([sys.executable, "-c", "import sys, time; time.sleep(2); '
+        'open(sys.argv[1], \'w\').write(\'synced\')", sys.argv[2]])\n'
+        '    sys.exit(0)\n'
         's.sendall(b"got " + data)\n'
     )
 
-    def _start(self):
+    def _start(self, *extra):
         import sys, threading
         from anetbbs.games.win_door import (make_passthru_pair, spawn_door,
                                             socket_reader, process_watcher)
         bbs, door = make_passthru_pair()
-        proc, job = spawn_door([sys.executable, '-c', self.CHILD, str(door.fileno())],
+        proc, job = spawn_door([sys.executable, '-c', self.CHILD, str(door.fileno()), *extra],
                                os.getcwd(), dict(os.environ), door)
         door.close()
         out, ended, done = [], threading.Event(), threading.Event()
@@ -636,10 +650,57 @@ class WindowsDoorLaunchTests(unittest.TestCase):
             time.sleep(0.1)
         kids = psutil.Process(proc.pid).children(recursive=True)
         self.assertTrue(kids)
-        WinDoorSession(1, proc, job, bbs).close()
+        sess = WinDoorSession(1, proc, job, bbs)
+        # This door ignores the hang-up, so it is ended after the grace period.
+        with mock.patch('anetbbs.games.win_door.DOOR_EXIT_GRACE_SECONDS', 2.0):
+            sess.close()
+            self.assertTrue(sess.exited.wait(15))
         self.assertTrue(ended.wait(10))
         gone, alive = psutil.wait_procs(kids, timeout=10)
         self.assertEqual(alive, [])
+
+    def test_hangup_lets_the_door_save_before_it_exits(self):
+        # Like an OpenDoors door: on carrier loss it saves, then exits.
+        from anetbbs.games.win_door import WinDoorSession
+        saved = os.path.join(self._tmpdir(), 'saved.txt')
+        bbs, proc, job, out, ended = self._start(saved)
+        time.sleep(1.5)
+        bbs.sendall(b'save')
+        deadline = time.time() + 20
+        while b'saving' not in b''.join(out) and time.time() < deadline:
+            time.sleep(0.1)
+        sess = WinDoorSession(1, proc, job, bbs)
+        sess.close()
+        self.assertTrue(sess.exited.wait(15))
+        self.assertEqual(proc.wait(5), 0)   # exited by itself, not killed
+        with open(saved) as fh:
+            self.assertEqual(fh.read(), 'saved after hang-up')
+
+    def test_background_child_finishes_after_hangup(self):
+        # A door that starts a background sync on exit (ANetPRISM --sync).
+        from anetbbs.games.win_door import WinDoorSession
+        synced = os.path.join(self._tmpdir(), 'synced.txt')
+        bbs, proc, job, out, ended = self._start(synced)
+        time.sleep(1.5)
+        bbs.sendall(b'sync')
+        deadline = time.time() + 20
+        while b'syncing' not in b''.join(out) and time.time() < deadline:
+            time.sleep(0.1)
+        sess = WinDoorSession(1, proc, job, bbs)
+        sess.close()
+        self.assertTrue(sess.exited.wait(15))
+        deadline = time.time() + 15
+        while not os.path.exists(synced) and time.time() < deadline:
+            time.sleep(0.1)
+        time.sleep(0.5)
+        with open(synced) as fh:
+            self.assertEqual(fh.read(), 'synced')
+
+    def _tmpdir(self):
+        import tempfile
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        return d.name
 
 
 if __name__ == '__main__':

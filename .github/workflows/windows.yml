@@ -53,6 +53,7 @@ jobs:
         run: |
           $files = @(
             'tests/test_windows_portability.py'
+            'tests/test_win_door_hangup_grace.py'
             'tests/test_game_form_windows_help.py'
             'tests/test_winsvc_supervisor.py'
             'tests/test_winsvc_control_center.py'

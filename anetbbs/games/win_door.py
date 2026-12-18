@@ -19,15 +19,25 @@ xtrn.cpp):
   door that might outlive it (Synchronet GitLab #1151).
 * The door runs inside a Job Object, so ending the session ends the door
   and anything it started, the job-object equivalent of killpg().
+* Ending a session hangs up the door's line first and gives the door
+  DOOR_EXIT_GRACE_SECONDS to save and exit before the job is ended, as
+  Synchronet does on a caller hang-up (xtrn.cpp: TerminateProcess only
+  once the door is still running 5 seconds after the hang-up).
 """
 import logging
 import os
 import socket
 import subprocess  # nosec B404 -- launches sysop-configured door programs
 import threading
+import time
 from datetime import datetime
 
 logger = logging.getLogger(__name__)
+
+# How long a door, and anything it started (a score sync, say), may run
+# after its line is hung up before the job is ended. Longer than
+# Synchronet's 5 seconds so a background sync can reach its hub.
+DOOR_EXIT_GRACE_SECONDS = 10.0
 
 IS_WINDOWS = os.name == 'nt'
 
@@ -126,6 +136,34 @@ class _Job:
         import ctypes
         if not self._k32.AssignProcessToJobObject(self.handle, int(process_handle)):
             raise ctypes.WinError(ctypes.get_last_error())
+
+    def active_processes(self):
+        """How many processes are still running in the job, or None if
+        Windows can't say."""
+        import ctypes
+        from ctypes import wintypes
+        if not self.handle:
+            return 0
+
+        class _Accounting(ctypes.Structure):
+            _fields_ = [('TotalUserTime', ctypes.c_int64),
+                        ('TotalKernelTime', ctypes.c_int64),
+                        ('ThisPeriodTotalUserTime', ctypes.c_int64),
+                        ('ThisPeriodTotalKernelTime', ctypes.c_int64),
+                        ('TotalPageFaultCount', wintypes.DWORD),
+                        ('TotalProcesses', wintypes.DWORD),
+                        ('ActiveProcesses', wintypes.DWORD),
+                        ('TotalTerminatedProcesses', wintypes.DWORD)]
+
+        JobObjectBasicAccountingInformation = 1
+        query = self._k32.QueryInformationJobObject
+        query.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
+                          wintypes.DWORD, wintypes.LPVOID)
+        info = _Accounting()
+        if not query(self.handle, JobObjectBasicAccountingInformation,
+                     ctypes.byref(info), ctypes.sizeof(info), None):
+            return None
+        return info.ActiveProcesses
 
     def terminate(self):
         if self.handle:
@@ -232,6 +270,7 @@ class WinDoorSession:
         self.temp_files = []
         self._closed = False
         self._lock = threading.Lock()
+        self.exited = threading.Event()
 
     def write(self, data):
         if isinstance(data, str):
@@ -256,16 +295,18 @@ class WinDoorSession:
         return None
 
     def close(self):
+        """Hang up the door's line, then end the door in the background.
+
+        Returns at once. self.exited is set once the door's own process
+        has gone; the node stays busy until then (see door_runner's
+        _cleanup_session).
+        """
         with self._lock:
             if self._closed:
                 return
             self._closed = True
-        if self.job is not None:
-            self.job.terminate()
-            self.job.close()
-            self.job = None
-        elif self.proc.poll() is None:
-            self.proc.kill()
+        # Carrier loss first: the door sees its socket (or, for a DOS door,
+        # COM1) close and can run its own save-and-exit code.
         if self.dos_bridge is not None:
             try:
                 self.dos_bridge.stop()
@@ -274,15 +315,57 @@ class WinDoorSession:
             self.dos_bridge = None
         if self.sock is not None:
             try:
+                self.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
                 self.sock.close()
             except OSError:
                 pass
-        for tf in self.temp_files:
+        threading.Thread(target=self._finish_close, daemon=True,
+                         name=f'door-exit-{self.session_id}').start()
+
+    def _finish_close(self):
+        deadline = time.monotonic() + DOOR_EXIT_GRACE_SECONDS
+        try:
             try:
-                os.unlink(tf)
-            except OSError:
+                self.proc.wait(timeout=DOOR_EXIT_GRACE_SECONDS)
+            except subprocess.TimeoutExpired:
                 pass
-        self.temp_files = []
+            else:
+                self.exited.set()
+            # Let anything the door started finish too, inside the same
+            # grace period.
+            job = self.job
+            while job is not None and time.monotonic() < deadline:
+                active = job.active_processes()
+                if not active:
+                    break
+                time.sleep(0.2)
+            if self.proc.poll() is None:
+                logger.warning('Door session %d still running %.0fs after hang-up; ending it',
+                               self.session_id, DOOR_EXIT_GRACE_SECONDS)
+            if job is not None:
+                job.terminate()
+                job.close()
+                self.job = None
+            elif self.proc.poll() is None:
+                self.proc.kill()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                logger.error('Door session %d did not end after being killed',
+                             self.session_id)
+            for tf in self.temp_files:
+                try:
+                    os.unlink(tf)
+                except OSError:
+                    pass
+            self.temp_files = []
+        except Exception:  # pylint: disable=broad-except
+            logger.exception('Door exit handling failed (session %d)', self.session_id)
+        finally:
+            self.exited.set()
 
 
 def socket_reader(session_id, sock, emit_fn, on_end, done=None):
