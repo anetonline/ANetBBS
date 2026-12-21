@@ -1116,7 +1116,8 @@ class BinkPClient:
                 self._send_outbound_dir_files()
             result['freq_sent_ids'], result['freq_failed_ids'] = \
                 self._send_freq_requests()
-            result['received'] = self._receive_messages(data_dir)
+            result['received'] = self._receive_messages(
+                data_dir, message_batch_offered=bool(outbound_messages))
             if self._interleaved_received:
                 result['received'].extend(self._interleaved_received)
         finally:
@@ -2005,7 +2006,7 @@ class BinkPClient:
 
         return len(messages) if accepted else 0
 
-    def _receive_messages(self, data_dir: str):
+    def _receive_messages(self, data_dir: str, *, message_batch_offered=False):
         """Receive inbound files from the hub, dispatch by content.
 
         Three content paths:
@@ -2052,7 +2053,15 @@ class BinkPClient:
         # it here instead of waiting for a repeat that a spec-compliant
         # peer has no reason to ever send unprompted.
         got_eob = self._interleaved_eob_count
-        self._send_cmd(CMD_EOB)
+        try:
+            self._send_cmd(CMD_EOB)
+        except ConnectionError as exc:
+            if not message_batch_offered:
+                raise
+            # A reset during the GOT wait can surface again on this write.
+            # Keep the batch's actual ACK count and leave the session incomplete.
+            logger.warning("BinkP: connection lost before first EOB: %s", exc)
+            return parsed
         real_sent_eob += 1
         if got_eob >= 1:
             logger.info(

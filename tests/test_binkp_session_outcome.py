@@ -21,7 +21,7 @@ def got_for_offer(peer):
 
 
 class ScriptedSocket:
-    def __init__(self, frames, fail_second_eob=False):
+    def __init__(self, frames, fail_eob_at=None):
         self.frames = deque([
             command(binkp.CMD_ADR, '1:114/0'), command(binkp.CMD_OK, 'secure'),
             *frames,
@@ -30,7 +30,7 @@ class ScriptedSocket:
         self.sent = []
         self.offer = None
         self.eob_attempts = 0
-        self.fail_second_eob = fail_second_eob
+        self.fail_eob_at = fail_eob_at
         self.fail_next_non_eob = False
         self.closed = False
 
@@ -55,8 +55,8 @@ class ScriptedSocket:
                 self.offer = ' '.join(frame[3:].decode('ascii').split()[:3])
             if frame[2] == binkp.CMD_EOB:
                 self.eob_attempts += 1
-                if self.fail_second_eob and self.eob_attempts >= 2:
-                    raise BrokenPipeError('scripted failed second EOB')
+                if self.fail_eob_at and self.eob_attempts >= self.fail_eob_at:
+                    raise BrokenPipeError('scripted failed EOB')
         self.sent.append(frame)
 
     def settimeout(self, value):
@@ -282,10 +282,32 @@ def test_peer_error_during_send_remains_incomplete_after_eobs(tmp_path, monkeypa
     assert result['sent'] == 0
 
 
+@pytest.mark.parametrize('reply,sent,peer_error', [
+    (ConnectionResetError('reset while awaiting GOT'), 0, False),
+    (got_for_offer, 1, False),
+    (command(binkp.CMD_ERR, 'peer failed'), 0, True),
+], ids=['reset-before-got', 'got-before-reset', 'peer-error'])
+def test_failed_first_eob_preserves_message_outcome(reply, sent, peer_error, tmp_path, monkeypatch):
+    peer = ScriptedSocket([reply], fail_eob_at=1)
+    client = client_for(peer, monkeypatch)
+    result = client.poll([_FakeMessage()], data_dir=str(tmp_path))
+    assert result['sent'] == client.acknowledged_messages == sent
+    assert result['session_error'] is peer_error
+    assert result['session_completed'] is False
+    assert peer.eob_attempts == 1 and peer.closed
+
+
+def test_failed_first_eob_without_a_message_batch_still_raises(tmp_path, monkeypatch):
+    peer = ScriptedSocket([], fail_eob_at=1)
+    with pytest.raises(BrokenPipeError):
+        client_for(peer, monkeypatch).poll(data_dir=str(tmp_path))
+    assert peer.closed
+
+
 def test_failed_second_eob_send_is_not_protocol_completion(tmp_path, monkeypatch):
     peer = ScriptedSocket([
         command(binkp.CMD_EOB), command(binkp.CMD_EOB), got_for_offer,
-    ], fail_second_eob=True)
+    ], fail_eob_at=2)
     client = client_for(peer, monkeypatch)
     result = client.poll([_FakeMessage()], data_dir=str(tmp_path))
     assert result['sent'] == 1
