@@ -40,8 +40,9 @@ jobs:
           brew --version | head -1
 
       - name: Homebrew packages
-        # coreutils gives gtimeout (macOS has no timeout(1)).
-        run: brew install python@3.12 node lrzsz coreutils
+        # coreutils gives gtimeout (macOS has no timeout(1)). Retried:
+        # GitHub's Intel Macs sometimes time out downloading.
+        run: for i in 1 2 3; do brew install python@3.12 node lrzsz coreutils && break; sleep 20; done
 
       - name: Python environment
         run: |
@@ -111,7 +112,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Homebrew packages
-        run: brew install python@3.12 node
+        # Retried: GitHub's Intel Macs sometimes time out downloading.
+        run: for i in 1 2 3; do brew install python@3.12 node && break; sleep 20; done
       - name: Probe
         run: bash tools/macos/probe_launchd.sh 2>&1 | tee probe.txt
       - name: Results

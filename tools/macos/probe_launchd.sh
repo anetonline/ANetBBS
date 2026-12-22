@@ -71,6 +71,16 @@ sudo chown root:wheel "$PLIST"; sudo chmod 644 "$PLIST"
 say plutil "$(plutil -lint "$PLIST")"
 sudo launchctl bootstrap system "$PLIST"; say bootstrap_rc $?
 sleep 4
+state() { launchctl print system/$LABEL 2>/dev/null | grep -E '^\s*(state|pid|last exit code|runs) =' | tr -s '\t ' ' ' | tr '\n' ';'; }
+say root_owned_logdir "$(state)"
+# First run 2026-12-22: with the log folder owned by root the job never
+# started (last exit code 78 EX_CONFIG, no log file). Check whether giving
+# the folder to the service account is what fixes it.
+if [ ! -e "$LOGDIR/probe.log" ]; then
+  sudo chown $USER_NAME:$USER_NAME "$LOGDIR"
+  sudo launchctl kickstart -k system/$LABEL; sleep 4
+  say service_owned_logdir "$(state)"
+fi
 
 # 3. Who owns the log, and what the program saw.
 say log_owner "$(ls -l $LOGDIR/probe.log)"
