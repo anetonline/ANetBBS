@@ -895,6 +895,36 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
         self.assertIn(f'WRONG:{tmp_dir}/README.TXT;', output, msg=output)
         self.assertIn('MISSING:true;', output, msg=output)
 
+    def test_file_getcase_returns_on_disk_spelling_on_a_case_insensitive_disk(self):
+        """On macOS (and Windows) the disk ignores case, so a wrong-case
+        path exists too. Synchronet (xpdev getfilecase) still returns the
+        on-disk spelling; returning the caller's spelling just because the
+        path exists failed the test above on every Mac. Linux disks are
+        case-sensitive, so this makes fs.existsSync ignore case to stand in
+        for one."""
+        tmp_dir = os.path.join(self._tmpdir.name, 'getcase_ci')
+        os.makedirs(tmp_dir, exist_ok=True)
+        with open(os.path.join(tmp_dir, 'README.TXT'), 'w') as f:
+            f.write('hi')
+        script = (
+            # The compat layer's own Node fs (door scripts' require() is
+            # Synchronet's load(), which has no 'fs').
+            "var fs = _fs, path = _path;\n"
+            "var realExists = fs.existsSync;\n"
+            "fs.existsSync = function (p) {\n"
+            "    var d = path.dirname(String(p)), b = path.basename(String(p)).toLowerCase();\n"
+            "    try { return fs.readdirSync(d).some(function (e) { return e.toLowerCase() === b; }); }\n"
+            "    catch (e) { return realExists(p); }\n"
+            "};\n"
+            f"var wrong = file_getcase('{tmp_dir}/readme.txt');\n"
+            f"var exact = file_getcase('{tmp_dir}/README.TXT');\n"
+            "process.stdout.write('WRONG:' + wrong + ';EXACT:' + exact + ';');\n"
+        )
+        output, _status = self._run(script)
+        self.assertNotIn('Error', output, msg=output)
+        self.assertIn(f'WRONG:{tmp_dir}/README.TXT;', output, msg=output)
+        self.assertIn(f'EXACT:{tmp_dir}/README.TXT;', output, msg=output)
+
     def test_inigetobject_boolean_first_arg_means_root_section_not_a_section_named_false(self):
         """Real bug found live via a multi-message diagnostic session:
         Minesweeper's DOVE-Net score-sharing config (`sub=2013` in a
