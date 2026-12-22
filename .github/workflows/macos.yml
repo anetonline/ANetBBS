@@ -1,9 +1,14 @@
 # .github/workflows/macos.yml
 #
 # The native macOS port. For now this is a baseline: it runs the full test
-# suite on an Apple Silicon Mac and an Intel Mac and reports every failure
+# suite on Apple Silicon Macs (macOS 15 and 26) and reports every failure
 # (no -x), so the port's work list comes from real Macs, not guesses.
 # Dependencies come from Homebrew, as the macOS installer will use.
+#
+# Apple Silicon only. Homebrew 7.0.0 (September 2026) stopped building
+# packages for Intel Macs, so everything compiles from source there, and
+# it ends Intel support in September 2027; Apple's macOS 27 and GitHub's
+# runners drop Intel too.
 #
 # It runs only on the port branch and by hand, so it never gates main.
 
@@ -22,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel]
+        os: [macos-15, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     env:
@@ -40,9 +45,23 @@ jobs:
           brew --version | head -1
 
       - name: Homebrew packages
-        # coreutils gives gtimeout (macOS has no timeout(1)). Retried:
-        # GitHub's Intel Macs sometimes time out downloading.
-        run: for i in 1 2 3; do brew install python@3.12 node lrzsz coreutils && break; sleep 20; done
+        # What the macOS installer will use: Python, Node (Synchronet
+        # doors), lrzsz (file transfers), dosbox-staging (DOS doors).
+        # coreutils gives gtimeout (macOS has no timeout(1)). brew can exit
+        # non-zero just because a link clashes with a Python the runner
+        # image already has; nothing here needs those links (Python is run
+        # by its full path), so success is judged by the programs being
+        # there. Retried, for download timeouts.
+        run: |
+          for i in 1 2 3; do
+            brew install python@3.12 node lrzsz coreutils dosbox-staging || true
+            if [ -x "$(brew --prefix python@3.12)/bin/python3.12" ] && command -v node lsz gtimeout dosbox >/dev/null; then
+              break
+            fi
+            sleep 20
+          done
+          "$(brew --prefix python@3.12)/bin/python3.12" --version
+          command -v node lsz lrz gtimeout dosbox
 
       - name: Python environment
         run: |
@@ -103,7 +122,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel]
+        os: [macos-15, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
@@ -112,8 +131,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Homebrew packages
-        # Retried: GitHub's Intel Macs sometimes time out downloading.
-        run: for i in 1 2 3; do brew install python@3.12 node && break; sleep 20; done
+        # Retried, for download timeouts.
+        run: |
+          for i in 1 2 3; do
+            brew install python@3.12 node || true
+            [ -x "$(brew --prefix python@3.12)/bin/python3.12" ] && command -v node >/dev/null && break
+            sleep 20
+          done
+          "$(brew --prefix python@3.12)/bin/python3.12" --version
       - name: Probe
         run: bash tools/macos/probe_launchd.sh 2>&1 | tee probe.txt
       - name: Results
