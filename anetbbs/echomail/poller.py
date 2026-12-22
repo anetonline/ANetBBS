@@ -425,6 +425,11 @@ def _record_binkp_outcome(log, result, pending):
         detail.append(f'{pending} outbound message(s) still pending for this peer')
     if detail:
         log.status = 'partial'
+    # A dropped link can leave inbound mail at the hub even when all
+    # outbound mail was acknowledged. Keep the delivery status above.
+    if result.get('connection_lost'):
+        detail.append('Connection lost before end of session')
+    if detail:
         log.error_message = '; '.join(filter(None, [log.error_message, *detail]))
 
 

@@ -146,6 +146,55 @@ def test_single_round_clean_exchange_records_success(app, node_poll, has_message
     assert sock.closed
 
 
+@pytest.mark.parametrize('node_poll', [False, True], ids=['hub', 'node'])
+@pytest.mark.parametrize('reply,fail_eob,lost', [
+    ('got', 1, True),
+    ('reset', 1, True),
+    ('reset', None, True),  # A local EOB write may still succeed after a read failure.
+    ('got-reset', None, True),
+    ('got', None, False),   # BinkP/1.0: one peer EOB, then EOF.
+    ('got', 2, False),      # The peer may already be gone by our second EOB.
+    ('err', None, False),
+    ('err', 1, True),
+], ids=['after-got', 'before-got', 'read-reset', 'reset-after-eob-write', 'single-round',
+        'single-round-closed', 'peer-error', 'peer-error-and-reset'])
+def test_connection_loss_in_poll_history(app, node_poll, reply, fail_eob, lost, monkeypatch):
+    from anetbbs.echomail import binkp
+    from tests.test_binkp_session_outcome import ScriptedSocket, command, got_for_offer
+
+    network, area, node = peer(node_poll)
+    message_id = queued(network, area, node).id
+    frames = {
+        'got': [got_for_offer, command(binkp.CMD_EOB)],
+        'got-reset': [got_for_offer, ConnectionResetError('reset reading peer EOB')],
+        'reset': [ConnectionResetError('reset waiting for GOT')],
+        'err': [command(binkp.CMD_ERR, 'packet refused'), command(binkp.CMD_EOB)],
+    }
+    sock = ScriptedSocket(frames[reply], fail_eob_at=fail_eob)
+    sock.frames[0] = command(binkp.CMD_ADR, network.hub_address)
+    monkeypatch.setattr(binkp.socket, 'create_connection', lambda *args, **kwargs: sock)
+
+    log_id = run(app, network, node).id
+    db.session.remove()
+    log = db.session.get(EchomailPollLog, log_id)
+    ack = reply in ('got', 'got-reset')
+    assert log.session_completed is False
+    assert log.status == ('success' if ack else 'partial')
+    assert (log.messages_sent, log.messages_pending) == (int(ack), int(not ack))
+    delivery = (BinkPHoldQueue.query.filter_by(message_id=message_id).one() if node_poll
+                else db.session.get(EchomailMessage, message_id))
+    assert (delivery.sent_at is not None) == ack
+    details = log.error_message or ''
+    assert details.count('Connection lost before end of session') == int(lost)
+    assert ('BinkP peer reported M_ERR' in details) == (reply == 'err')
+    if reply == 'err':
+        assert 'packet refused' in log.transcript
+    if not ack:
+        assert '1 outbound message(s) still pending for this peer' in details
+    if ack and not lost:
+        assert log.error_message is None
+
+
 @pytest.mark.parametrize('node_poll', [False, True])
 def test_unconfirmed_message_is_confirmed_on_next_attempt(app, node_poll):
     network, area, node = peer(node_poll)
