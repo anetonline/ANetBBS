@@ -11,6 +11,10 @@ Everything in this guide has been verified end to end on a real,
 unprivileged account: install, boot, and serve real HTTP traffic,
 with `sudo` never invoked once.
 
+> **On FreeBSD?** This guide's installer is for Linux. See
+> [Try it without root](INSTALL-FREEBSD-MANUAL.md#try-it-without-root)
+> instead.
+
 ## What "no root" actually gets you — and what it doesn't
 
 Be clear-eyed about the boundary before you start, so nothing here

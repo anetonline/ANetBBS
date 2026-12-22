@@ -535,6 +535,12 @@ ask_yn ENABLE_FINGER "Enable Finger service (RFC 1288, privileged port 79)? (y/n
 ask_yn ENABLE_BINKP  "Enable BinkP listener for FidoNet inbound mail (port 24554)? (y/n)" "$DEF_ENABLE_BINKP"
 ask_yn ENABLE_MAIL   "Enable Internet Mail (SMTP receiver, PRIVILEGED PORT 25)? This is a dramatically hotter, directly internet-facing target than Finger/MSP above, and many cloud VPS providers block port 25 by default (inbound and/or outbound) -- confirm with your host AND set up an MX record before saying yes here. (y/n)" "$DEF_ENABLE_MAIL"
 
+# With nginx in front, the web service listens on this machine only, so
+# visitors always arrive through nginx. MODE_WEB_BIND is kept in case
+# nginx fails to install below.
+MODE_WEB_BIND="$WEB_BIND"
+[[ "$ENABLE_NGINX" == "y" ]] && WEB_BIND="127.0.0.1"
+
 ENABLE_SSL="n"
 if [[ "$DOMAIN" != "localhost" ]] && [[ "$ENABLE_NGINX" == "y" ]]; then
     ask_yn ENABLE_SSL "Enable SSL via Let's Encrypt? (y/n)" "$DEF_ENABLE_SSL"
@@ -972,7 +978,10 @@ if [[ "$ENABLE_NGINX" == "y" ]]; then
     else
         warn "nginx failed to install. You can set up a reverse proxy manually later."
         STATUS[nginx_pkg]="fail"
+        # No proxy and no HTTPS: the web service is reached directly.
         ENABLE_NGINX="n"
+        ENABLE_SSL="n"
+        WEB_BIND="$MODE_WEB_BIND"
     fi
 fi
 

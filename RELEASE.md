@@ -1,20 +1,21 @@
-# ANetBBS v1.2.5 — Windows doors save on hang-up, safer signups and logouts
+# ANetBBS v1.2.6 — FreeBSD by hand, safer web port, clearer MRC errors
 
-- Windows: a door game now gets to save when the caller hangs up. Before,
-  the door was ended the moment the connection dropped, so progress since
-  its last save was lost. The door's connection is now closed first, and
-  the door, with anything it started (such as a score upload), has up to
-  10 seconds to save and exit before it is ended. The node stays in use
-  until the door has exited.
-- ANetTerm: logging out of the website, or being kicked by the sysop,
-  now closes that browser's terminal connection right away, even when it
-  is idle or still connecting. The same account's other browsers stay
-  connected.
-- New accounts: the website's signup limit of 3 attempts per hour from
-  one address now also covers terminal signups, and the two are counted
-  together. On the terminal, each corrected entry (a name already taken,
-  a password that doesn't match) counts as an attempt. Terminal signups
-  now also follow the IP ban and country rules that the website already
-  applied.
-- Two people signing up at the same moment can no longer claim the same
-  name or email address in different letter case.
+- FreeBSD: a new page, "Installing on FreeBSD by hand", explains what
+  `install-freebsd.sh` does and why, which parts run as root, and what
+  connects out. It then walks through the same install one step at a
+  time, for sysops who would rather not run an installer script as root.
+  It also covers trying ANetBBS without root, upgrading by hand, and
+  removing it.
+- Web server: when nginx is set up in front of the website, new installs
+  now have the website listen only on this machine, so it can be reached
+  only through nginx. Existing installs are not changed. The updater and
+  the Preflight Checklist now warn when the website's port is open to
+  other machines while nginx is in front, including on older setups
+  whose service file sets its own address.
+- MRC: when the MRC bridge can't check a website login, for example
+  because it can't read the BBS settings, it now logs the actual reason,
+  and the browser gets "MRC bridge can't check BBS logins right now".
+  Before, every web MRC visitor was told their login had expired.
+- Updater: it now warns when a BBS service runs as a different account
+  from the one that owns the BBS files. Such a service may not be able
+  to read the BBS settings.

@@ -100,7 +100,7 @@ port-remap escape hatch available if your platform doesn't allow that).
 Open the inbound services your BBS publishes. Example:
 
 ```bash
-sudo iptables -A INPUT -p tcp --dport 5000  -j ACCEPT   # web (or use nginx 80/443)
+sudo iptables -A INPUT -p tcp --dport 5000  -j ACCEPT   # web, only without nginx (with it, open 80 and 443 instead)
 sudo iptables -A INPUT -p tcp --dport 2233  -j ACCEPT   # telnet
 sudo iptables -A INPUT -p tcp --dport 2234  -j ACCEPT   # ssh
 sudo iptables -A INPUT -p tcp --dport 21    -j ACCEPT   # ftp control

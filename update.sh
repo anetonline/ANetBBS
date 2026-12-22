@@ -927,6 +927,31 @@ fi
 if [[ -z "${EXISTING_ENV[TRUST_PROXY_HEADERS]+x}" ]]; then
     warn "TRUST_PROXY_HEADERS is not set in .env. If this install sits behind nginx or another reverse proxy, visitor IPs (bans, audit logs) will show as the proxy's own address until you add TRUST_PROXY_HEADERS=true and restart. If Flask is exposed directly with no proxy in front, leave this unset."
 fi
+_trust=$(printf '%s' "${EXISTING_ENV[TRUST_PROXY_HEADERS]:-}" | tr -d "\"'[:space:]" | tr '[:upper:]' '[:lower:]')
+_bind=$(printf '%s' "${EXISTING_ENV[WEB_BIND]:-0.0.0.0}" | tr -d "\"'[:space:]")
+# An older or customized unit can pass its own address (gunicorn -b),
+# and then WEB_BIND has no effect.
+_unit_bind=$(systemctl show -p ExecStart --value anetbbs-web.service 2>/dev/null \
+    | grep -oE -- '(-b|--bind)[ =][^ ;]+' | head -1 | sed -E 's/^(-b|--bind)[ =]//; s/:[0-9]+$//' || true)
+if [[ "$_trust" == "true" && -n "$_unit_bind" && "$_unit_bind" != 127.* && "$_unit_bind" != "localhost" ]]; then
+    warn "TRUST_PROXY_HEADERS is on and anetbbs-web.service listens on $_unit_bind whatever WEB_BIND says. If your reverse proxy runs on this machine, change that address to 127.0.0.1 in the service file (systemctl cat anetbbs-web)."
+    _bind="127.0.0.1"   # said it already
+elif [[ -n "$_unit_bind" ]]; then
+    _bind="$_unit_bind"
+fi
+if [[ "$_trust" == "true" && "$_bind" != 127.* && "$_bind" != "::1" && "$_bind" != "localhost" ]]; then
+    warn "TRUST_PROXY_HEADERS is on and the web service listens on every address. If your reverse proxy runs on this machine, set WEB_BIND=127.0.0.1 in .env and restart the web service; if it runs on another machine, let only that machine reach the web port."
+fi
+
+# Everything under INSTALL_DIR, .env included, belongs to SERVICE_USER. A
+# service left running as another account can't read its own settings.
+for _svc in anetbbs anetbbs-mrc-bridge anetbbs-finger anetbbs-binkp anetbbs-mail; do
+    [[ -f "/etc/systemd/system/$_svc.service" ]] || continue
+    _svc_user=$(systemctl show "$_svc" -p User --value 2>/dev/null || true)
+    if [[ "${_svc_user:-root}" != "$SERVICE_USER" ]]; then
+        warn "$_svc.service runs as '${_svc_user:-root}', but the BBS files belong to '$SERVICE_USER', so it may not be able to read .env. Set User= and Group= to $SERVICE_USER in /etc/systemd/system/$_svc.service, then: systemctl daemon-reload && systemctl restart $_svc"
+    fi
+done
 
 # ─── Step 7: Update database schema (non-destructive) ─────────────────────────
 step "Step 7/9: Updating database schema"

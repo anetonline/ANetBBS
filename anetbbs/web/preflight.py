@@ -363,6 +363,47 @@ def _check_port_consistency(cfg):
                   + (f', mrc on {mrc_bind}' if mrc_bind else ''))
 
 
+def _own_address():
+    """This machine's network address, or None. Connecting a UDP socket
+    only picks the route; nothing is sent."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(('192.0.2.1', 9))
+            addr = s.getsockname()[0]
+    except OSError:
+        return None
+    return None if addr.startswith('127.') or addr == '0.0.0.0' else addr   # nosec B104 -- a comparison
+
+
+def _check_web_bind(cfg):
+    """TRUST_PROXY_HEADERS believes the visitor address the proxy sends,
+    so only the proxy should be able to reach the web service. Tries the
+    port itself: an older or customized service file can set its own
+    address (gunicorn -b), and then WEB_BIND has no effect."""
+    name = 'Web address behind a proxy'
+    bind = (os.environ.get('WEB_BIND') or '0.0.0.0').strip()   # nosec B104 -- a comparison, as serve.py's default
+    local = bind.startswith('127.') or bind in ('::1', 'localhost')
+    addr = _own_address()
+    port = int(cfg.get('WEB_PORT', 5000) or 5000)
+    reachable = not local
+    if addr:
+        try:
+            with socket.create_connection((addr, port), timeout=2):
+                reachable = True
+        except OSError:
+            reachable = False
+    if not reachable:
+        return _check(name, 'ok', f'port {port} answers on this machine only')
+    detail = f'TRUST_PROXY_HEADERS is on and port {port} answers on every address'
+    if local:
+        return _check(name, 'warn', detail + f', although WEB_BIND={bind}',
+                      'Restart the web service. If this stays, its service file sets its own address '
+                      '(for example gunicorn -b 0.0.0.0:5000): change that to 127.0.0.1.')
+    return _check(name, 'warn', detail,
+                  'If the proxy runs on this machine, set WEB_BIND=127.0.0.1 in .env and restart '
+                  'the web service. If it runs on another one, let only that machine reach the web port.')
+
+
 def _check_listener(name, port, cfg, *, required=False):
     p = int(port or 0)
     if not p:
@@ -612,6 +653,9 @@ def _run_all(cfg):
     else:
         checks.append(_check_sudo_escalation(cfg))
     checks.append(_check_port_consistency(cfg))
+    # In a container the port mapping decides who can reach it.
+    if cfg.get('TRUST_PROXY_HEADERS') and not _RUNTIME.startswith('docker'):
+        checks.append(_check_web_bind(cfg))
     checks.append(_check_listener('web', cfg.get('WEB_PORT', 5000), cfg, required=True))
     checks.append(_check_listener('telnet', cfg.get('TELNET_PORT', 23), cfg))
     checks.append(_check_listener('ssh', cfg.get('SSH_PORT', 2222), cfg))

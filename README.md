@@ -1,6 +1,6 @@
 # ANetBBS
 
-**Status: private test candidate** (`v1.2.5`, December 2026)
+**Status: private test candidate** (`v1.2.6`, December 2026)
 
 A modern multi-node BBS for the classic FidoNet world. Web, telnet, SSH,
 rlogin, **FTP, and PETSCII (C64/128)** front-ends; FidoNet binkp + DOVE-Net
@@ -18,7 +18,7 @@ All five paths land on the same BBS; pick whichever fits your box.
 | Linux, but no root/sudo access       | [`docs/01b-no-root-install.md`](docs/01b-no-root-install.md) — everything (web, telnet, SSH) using only your own account |
 | Docker (any OS)                      | [Quick install (Docker)](#quick-install-docker) below |
 | Windows                              | [`docs/INSTALL-WINDOWS.md`](docs/INSTALL-WINDOWS.md) — native Windows installer, or WSL2 / Docker Desktop |
-| FreeBSD                              | [`docs/INSTALL-FREEBSD.md`](docs/INSTALL-FREEBSD.md) — `install-freebsd.sh`, rc.d services, and every admin task from the command line |
+| FreeBSD                              | [`docs/INSTALL-FREEBSD.md`](docs/INSTALL-FREEBSD.md) — `install-freebsd.sh`, rc.d services, and every admin task from the command line, or [by hand](docs/INSTALL-FREEBSD-MANUAL.md), step by step |
 
 ## Quick install (Linux)
 
@@ -30,8 +30,8 @@ pick **test** mode at the prompt if you're behind NAT or just kicking
 the tires (web admin runs on `http://localhost:8080`).
 
 ```
-tar xzf ANetBBS-v1.2.5.tar.gz
-cd ANetBBS-v1.2.5
+tar xzf ANetBBS-v1.2.6.tar.gz
+cd ANetBBS-v1.2.6
 sudo bash install.sh
 ```
 
@@ -51,8 +51,8 @@ and run `update.sh` from inside it (backs up `.env`/database/systemd units
 first, then syncs files and restarts services):
 
 ```
-tar xzf ANetBBS-v1.2.5.tar.gz
-cd ANetBBS-v1.2.5
+tar xzf ANetBBS-v1.2.6.tar.gz
+cd ANetBBS-v1.2.6
 sudo bash update.sh
 ```
 
@@ -87,7 +87,7 @@ docker compose -f docker/compose/docker-compose.yml up -d
 ```
 
 `.env` already points at `ghcr.io/anetonline/anetbbs:latest` by
-default — pin a specific version instead with `ANETBBS_IMAGE_TAG=v1.2.5`
+default — pin a specific version instead with `ANETBBS_IMAGE_TAG=v1.2.6`
 (or whatever release you want). Testing a local change instead of a
 published image? `docker build -f docker/Dockerfile -t anetbbs:local .`,
 then set `ANETBBS_IMAGE=anetbbs` / `ANETBBS_IMAGE_TAG=local` in `.env`.
@@ -302,6 +302,7 @@ what each command actually does, and troubleshooting).
 - [`docs/INSTALL-PI.md`](docs/INSTALL-PI.md) — Raspberry Pi install guide (hardware, DDNS, SSD, troubleshooting)
 - [`docs/INSTALL-WINDOWS.md`](docs/INSTALL-WINDOWS.md) — Windows install guide (native installer, WSL2, Docker Desktop)
 - [`docs/INSTALL-FREEBSD.md`](docs/INSTALL-FREEBSD.md) — FreeBSD install guide, plus every admin task from the command line
+- [`docs/INSTALL-FREEBSD-MANUAL.md`](docs/INSTALL-FREEBSD-MANUAL.md) — what the FreeBSD installer does, and how to do it by hand
 - [`docs/PORTS.md`](docs/PORTS.md) — every port the BBS uses
 - [`docs/SECURITY.md`](docs/SECURITY.md) — security defaults + production hardening
 - [`docs/CHANGELOG.md`](docs/CHANGELOG.md) — version history

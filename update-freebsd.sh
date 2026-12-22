@@ -349,6 +349,12 @@ case "$(env_get BBS_LOCATION)" in ''|Earth)
     info "Your BBS location is not set. It shows in BBS directories, the nodelist and BinkP; set it in Admin -> Settings." ;;
 esac
 env_has TRUST_PROXY_HEADERS || warn "TRUST_PROXY_HEADERS is not set in .env. Behind nginx or another reverse proxy, set it to true, or visitor IPs show as the proxy's."
+if [ "$(lower "$(env_get TRUST_PROXY_HEADERS)")" = true ]; then
+    case "$(env_get WEB_BIND)" in
+        127.*|::1|localhost) ;;
+        *) warn "TRUST_PROXY_HEADERS is on and the web service listens on every address. If your reverse proxy runs on this machine, set WEB_BIND=127.0.0.1 in .env and restart the web service; if it runs on another machine, let only that machine reach the web port." ;;
+    esac
+fi
 
 # ---------------------------------------------------------------- 7. schema
 

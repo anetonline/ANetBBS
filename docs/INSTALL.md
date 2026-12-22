@@ -219,6 +219,11 @@ paths, symlink to `sites-enabled`, `nginx -t && systemctl reload nginx`.
 This puts TLS in front of the Flask app and isolates the web socket from
 the privileged ports.
 
+In `.env`, set `WEB_BIND=127.0.0.1` so the site is reached only through
+nginx, and `TRUST_PROXY_HEADERS=true` so the BBS sees your visitors'
+addresses instead of nginx's. Then restart `anetbbs-web.service`.
+(`install.sh` writes both when it sets up nginx.)
+
 **If your install directory isn't `/opt/anetbbs`**, also edit the
 `location /static/ { alias ... }` line in the copied config — it's
 hardcoded to `/opt/anetbbs/anetbbs/static/` in the template (`install.sh`

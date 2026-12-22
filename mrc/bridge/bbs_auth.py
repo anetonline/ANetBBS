@@ -4,6 +4,7 @@ The bridge also serves cookie-less terminal/standalone clients. Their
 existing transport trust model is unchanged; terminal sessions are revoked
 by the BBS watchdog. No full Flask application or pollers are started here.
 """
+import logging
 import os
 import time
 from dataclasses import dataclass
@@ -11,6 +12,8 @@ from dataclasses import dataclass
 from flask import Flask
 from flask_login.utils import decode_cookie
 from itsdangerous import BadData
+
+logger = logging.getLogger('mrc_bridge')
 
 
 class InvalidBBSCookie(ValueError):
@@ -52,6 +55,7 @@ class BBSCookieAuth:
             return _identifier_is_current(self.identifier)
         except Exception:
             # An unavailable DB cannot grant continuing browser access.
+            logger.exception("Can't look up a BBS login; refusing it")
             return False
 
 

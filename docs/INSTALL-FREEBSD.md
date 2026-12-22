@@ -9,6 +9,11 @@ rotated by `newsyslog`, and `mac_portacl(4)` lets the BBS use ports below
 **Tested on:** FreeBSD 15.1-RELEASE, amd64. Other FreeBSD versions and
 arm64 have not been tested yet; the installer says so and carries on.
 
+**Prefer not to run a script as root?**
+[FreeBSD: installing by hand](INSTALL-FREEBSD-MANUAL.md) lists every
+change this one makes and why, gives the same install as separate
+commands, and shows how to try the BBS without root.
+
 The last section, [Do it from the command line](#do-it-from-the-command-line),
 lists every sysop task with its command-line way, for sysops who would
 rather never open the web admin.

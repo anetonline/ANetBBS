@@ -39,7 +39,7 @@ from aiohttp import web
 from .db import BridgeDB
 from .latency import LatencyTracker
 from .mrc_protocol import MRCProtocol
-from .bbs_auth import (access_level_for_identifier, bind_bbs_cookie_auth,
+from .bbs_auth import (InvalidBBSCookie, access_level_for_identifier, bind_bbs_cookie_auth,
                        handle_for_identifier, terminal_token_ok)
 
 # MRC_BRIDGE_LOG_LEVEL=DEBUG enables full raw packet tracing (every
@@ -2212,8 +2212,12 @@ class BridgeApp:
             bbs_auth = (await asyncio.to_thread(
                 bind_bbs_cookie_auth, dict(request.cookies))
                 if request.cookies else None)
-        except Exception:
+        except InvalidBBSCookie:
             return web.Response(status=401, text='BBS login is invalid or expired')
+        except Exception:
+            # Not the visitor's fault: e.g. the bridge's user can't read .env.
+            logger.exception("Web MRC refused: this bridge can't check BBS logins")
+            return web.Response(status=503, text="MRC bridge can't check BBS logins right now")
         # heartbeat=30: aiohttp sends a protocol-level ping every 30s and
         # closes the connection if no pong comes back. Without this, a
         # client that goes silent without a clean close (cable pull,

@@ -263,7 +263,12 @@ fi
 ask_yn ENABLE_MSP    "Enable inter-BBS Instant Messaging (MSP/SYSTAT, privileged ports 18/11)? (y/n)" "$DEF_ENABLE_MSP"
 ask_yn ENABLE_FINGER "Enable Finger service (RFC 1288, privileged port 79)? (y/n)" "$DEF_ENABLE_FINGER"
 ask_yn ENABLE_BINKP  "Enable BinkP listener for FidoNet inbound mail (port 24554)? (y/n)" "$DEF_ENABLE_BINKP"
-ask_yn ENABLE_MAIL   "Enable Internet Mail (SMTP receiver, PRIVILEGED PORT 25)? Directly internet-facing; see docs/40-internet-mail.md first. (y/n)" "$DEF_ENABLE_MAIL"
+ask_yn ENABLE_MAIL   "Enable Internet Mail (SMTP receiver, PRIVILEGED PORT 25)? Directly internet-facing; see docs/19-email.md first. (y/n)" "$DEF_ENABLE_MAIL"
+# With nginx in front, the web service listens on this machine only, so
+# visitors always arrive through nginx. MODE_WEB_BIND is kept in case
+# nginx fails to install below.
+MODE_WEB_BIND=$WEB_BIND
+if [ "$ENABLE_NGINX" = y ]; then WEB_BIND=127.0.0.1; fi
 ENABLE_SSL=n
 if [ "$DOMAIN" != localhost ] && [ "$ENABLE_NGINX" = y ] && [ "$INSTALL_MODE" = production ]; then
     ask_yn ENABLE_SSL "Enable SSL via Let's Encrypt? (y/n)" "$DEF_ENABLE_SSL"
@@ -358,7 +363,11 @@ step "Step 3/9: Installing optional packages"
 if pkg_install node npm; then ok "node + npm (JavaScript door games)"; else warn "node/npm failed -- JavaScript doors won't run"; fi
 if [ "$ENABLE_NGINX" = y ]; then
     if pkg_install nginx; then ok "nginx"; set_status nginx_pkg ok
-    else warn "nginx failed to install. You can set up a reverse proxy manually later."; set_status nginx_pkg fail; fi
+    else
+        warn "nginx failed to install. You can set up a reverse proxy manually later."; set_status nginx_pkg fail
+        # No proxy and no HTTPS: the web service is reached directly.
+        ENABLE_NGINX=n; ENABLE_SSL=n; WEB_BIND=$MODE_WEB_BIND
+    fi
 fi
 if [ "$ENABLE_SSL" = y ]; then
     if pkg_install py312-certbot py312-certbot-nginx; then ok "certbot + nginx plugin"

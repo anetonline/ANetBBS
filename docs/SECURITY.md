@@ -68,7 +68,10 @@ Read this whole file before exposing the BBS to the internet.
   `TRUST_PROXY_HEADERS=true` in `.env` so the real visitor IP is used
   instead of the proxy's own loopback address — **only enable this if
   Flask is never directly reachable from the internet**, since it tells
-  the app to trust whatever the nearest hop claims.
+  the app to trust whatever the nearest hop claims. With the proxy on the
+  same machine, set `WEB_BIND=127.0.0.1`; the installers do this when
+  they set up nginx. Admin → Preflight Checklist and the updater point it out on
+  installs where the web port is still open to every address.
 - **Path traversal mitigated** — uploads stored under UUID filenames; the
   `download` route uses `send_from_directory` against the configured
   uploads dir.

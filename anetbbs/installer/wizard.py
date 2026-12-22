@@ -203,7 +203,9 @@ def main():
     from ..runtime import RUNTIME
     if RUNTIME == 'rcd':
         # This wizard writes systemd units. FreeBSD has its own script.
-        print('On FreeBSD, run install-freebsd.sh as root instead.', file=sys.stderr)
+        print('On FreeBSD, run install-freebsd.sh as root instead. To install by\n'
+              'hand, or try it without root, see docs/INSTALL-FREEBSD-MANUAL.md.',
+              file=sys.stderr)
         return 2
     banner('ANetBBS — Install Wizard')
     info('This will walk you through a complete install. Defaults in [brackets]\n'
