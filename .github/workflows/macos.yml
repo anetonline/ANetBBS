@@ -1,0 +1,95 @@
+# .github/workflows/macos.yml
+#
+# The native macOS port. For now this is a baseline: it runs the full test
+# suite on an Apple Silicon Mac and an Intel Mac and reports every failure
+# (no -x), so the port's work list comes from real Macs, not guesses.
+# Dependencies come from Homebrew, as the macOS installer will use.
+#
+# It runs only on the port branch and by hand, so it never gates main.
+
+name: macos
+
+on:
+  push:
+    branches: [port/macos]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    env:
+      FLASK_ENV: testing
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Machine
+        run: |
+          sw_vers
+          uname -m
+          sysctl -n hw.ncpu hw.memsize
+          brew --version | head -1
+
+      - name: Homebrew packages
+        # coreutils gives gtimeout (macOS has no timeout(1)).
+        run: brew install python@3.12 node lrzsz coreutils
+
+      - name: Python environment
+        run: |
+          PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$PY" --version
+          "$PY" -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -e . -r requirements-docker.txt
+          .venv/bin/python -c "import sys, platform; print(sys.platform, platform.machine(), platform.mac_ver()[0])"
+
+      - name: Test suite, every failure listed
+        # The same 15 groups as the Docker job, each its own pytest
+        # process. macOS split(1) has no -n, so Python makes the groups.
+        run: |
+          mkdir -p results
+          ls tests/*.py > results/tfiles.txt
+          .venv/bin/python - <<'EOF'
+          files = open('results/tfiles.txt').read().split()
+          n = 15
+          size, extra = divmod(len(files), n)
+          start = 0
+          for i in range(n):
+              end = start + size + (1 if i < extra else 0)
+              open(f'results/tbatch_{i:02d}', 'w').write('\n'.join(files[start:end]) + '\n')
+              start = end
+          EOF
+          set +e
+          for f in results/tbatch_*; do
+            b=$(basename "$f")
+            echo "::group::$b"
+            gtimeout --kill-after=30s 40m .venv/bin/python -m pytest $(cat "$f") -q -rfE \
+              -p no:cacheprovider -o faulthandler_timeout=300 \
+              --junitxml="results/$b.xml" > "results/$b.log" 2>&1
+            rc=$?
+            tail -n 3 "results/$b.log"
+            echo "::endgroup::"
+            echo "$b rc=$rc $(tail -n 1 results/$b.log)" >> results/summary.txt
+          done
+          echo "== summary"; cat results/summary.txt
+          echo "== failures"; grep -hE '^(FAILED|ERROR) ' results/tbatch_*.log | sort -u | tee results/failures.txt
+          echo "FAILED_OR_ERROR=$(wc -l < results/failures.txt | tr -d ' ')"
+          # A baseline: report, don't fail the job, so both Macs finish.
+          exit 0
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-baseline-${{ matrix.os }}
+          path: results/
+          retention-days: 14
