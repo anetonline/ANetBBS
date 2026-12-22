@@ -163,6 +163,8 @@ def test_connection_loss_in_poll_history(app, node_poll, reply, fail_eob, lost, 
     from tests.test_binkp_session_outcome import ScriptedSocket, command, got_for_offer
 
     network, area, node = peer(node_poll)
+    network.binkp_password = 'outbound-lab-password'
+    password = node.password if node else network.binkp_password
     message_id = queued(network, area, node).id
     frames = {
         'got': [got_for_offer, command(binkp.CMD_EOB)],
@@ -177,6 +179,8 @@ def test_connection_loss_in_poll_history(app, node_poll, reply, fail_eob, lost, 
     log_id = run(app, network, node).id
     db.session.remove()
     log = db.session.get(EchomailPollLog, log_id)
+    assert '>> CMD PWD: [REDACTED]' in log.transcript
+    assert password not in log.transcript
     ack = reply in ('got', 'got-reset')
     assert log.session_completed is False
     assert log.status == ('success' if ack else 'partial')
