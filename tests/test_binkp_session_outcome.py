@@ -107,6 +107,7 @@ def test_legacy_clean_returns_do_not_fabricate_protocol_completion(frames,
     result = client.poll(data_dir=str(tmp_path))
     assert result['session_completed'] is False
     assert client.session_completed is False
+    assert result['connection_lost'] is False
     assert result['sent'] == 0 and result['received'] == []
     assert peer.closed
 
@@ -293,6 +294,7 @@ def test_failed_first_eob_preserves_message_outcome(reply, sent, peer_error, tmp
     result = client.poll([_FakeMessage()], data_dir=str(tmp_path))
     assert result['sent'] == client.acknowledged_messages == sent
     assert result['session_error'] is peer_error
+    assert result['connection_lost'] is True
     assert result['session_completed'] is False
     assert peer.eob_attempts == 1 and peer.closed
 

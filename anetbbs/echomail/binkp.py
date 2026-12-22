@@ -1041,6 +1041,7 @@ class BinkPClient:
         # two-round BinkP/1.1 EOB exchange or an acknowledged message.
         self.session_completed = False
         self._session_protocol_error = False
+        self._connection_lost = False
         self._inbound_state = None
         self._consecutive_peer_eobs = 0
         self._offered_files = 0
@@ -1072,7 +1073,9 @@ class BinkPClient:
                       hatch items that were attempted but not acked),
                       'session_completed' (real two-round EOB exchange,
                       independent of the outbound message acknowledgements),
-                      'session_error' (the peer reported M_ERR).
+                      'session_error' (the peer reported M_ERR),
+                      'connection_lost' (a transport failure was observed,
+                      independent of the number of EOB rounds).
         """
         import os as _os
         result = {'received': [], 'sent': 0, 'hatched_ids': [], 'hatch_failures': [],
@@ -1082,6 +1085,7 @@ class BinkPClient:
         self.acknowledged_messages = 0
         self.session_completed = False
         self._session_protocol_error = False
+        self._connection_lost = False
         self._inbound_state = None
         self._consecutive_peer_eobs = 0
         self._offered_files = 0
@@ -1124,6 +1128,7 @@ class BinkPClient:
             self._disconnect()
         result['session_completed'] = self.session_completed
         result['session_error'] = self._session_protocol_error
+        result['connection_lost'] = self._connection_lost
         return result
 
     def _send_hatch(self, hatch_items):
@@ -1973,6 +1978,8 @@ class BinkPClient:
                 # this point) would raise straight out of poll() as an
                 # unhandled exception instead of the safe default
                 # (treat as unacknowledged, retry next poll).
+                if isinstance(exc, ConnectionError):
+                    self._connection_lost = True
                 logger.warning(
                     "BinkP: connection closed while awaiting ack for %s "
                     "-- %d message(s) NOT marked sent, will retry next "
@@ -2060,6 +2067,7 @@ class BinkPClient:
                 raise
             # A reset during the GOT wait can surface again on this write.
             # Keep the batch's actual ACK count and leave the session incomplete.
+            self._connection_lost = True
             logger.warning("BinkP: connection lost before first EOB: %s", exc)
             return parsed
         real_sent_eob += 1
@@ -2161,8 +2169,11 @@ class BinkPClient:
                 try:
                     is_cmd, data = self._recv_frame_logged()
                 except (ConnectionError, OSError) as exc:
-                    logger.info(
-                        "BinkP: hub closed after our M_EOB (clean): %s", exc)
+                    # A reset can surface on the read after a buffered EOB
+                    # write. Plain EOF here is normal for a BinkP/1.0 peer.
+                    if isinstance(exc, (ConnectionResetError, ConnectionAbortedError)):
+                        self._connection_lost = True
+                    logger.info("BinkP: hub closed after our M_EOB: %s", exc)
                     got_eob = 2
                     break
 
