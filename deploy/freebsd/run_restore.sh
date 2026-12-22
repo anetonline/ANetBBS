@@ -42,6 +42,16 @@ printf '%s\n' "$INSTALL_DIR" | grep -qxE '/[A-Za-z0-9._/-]+' || fail "anetbbs_di
 printf '%s\n' "$SERVICE_USER" | grep -qxE '[a-z_][a-z0-9_-]*' || fail "anetbbs_service_user in rc.conf is invalid"
 [ "$SERVICE_USER" != root ] || fail "the service user may not be root"
 log "install folder: $INSTALL_DIR  service user: $SERVICE_USER"
+# The install folder with any links resolved. Open files and the web
+# admin's backup paths may name it resolved, so a plain comparison with
+# INSTALL_DIR misses on an install reached through a link: restores were
+# refused, and the open-database check found nothing open. Resolving it
+# is safe: the service user can't replace the install folder itself.
+REAL_INSTALL_DIR=$(realpath "$INSTALL_DIR" 2>/dev/null) || REAL_INSTALL_DIR=$INSTALL_DIR
+_in_data_dir() {   # _in_data_dir PATH: PATH is directly in data/ (either spelling)
+    _d=$(dirname -- "$1")
+    [ "$_d" = "$INSTALL_DIR/data" ] || [ "$_d" = "$REAL_INSTALL_DIR/data" ]
+}
 
 as_service() { sudo -n -u "$SERVICE_USER" -- "$@"; }
 
@@ -96,7 +106,7 @@ _open_dbs() {
     for _pid in $(pgrep -U "$SERVICE_USER" 2>/dev/null || true); do
         procstat -f "$_pid" 2>/dev/null | awk 'NR > 1 { print $NF }'
     done | while read -r _f; do
-        [ "$(dirname -- "$_f")" = "$INSTALL_DIR/data" ] || continue
+        _in_data_dir "$_f" || continue
         case "$_f" in *.db) basename -- "$_f" ;; esac
     done | sort -u
 }
@@ -106,8 +116,11 @@ _restored_mode() {   # _restored_mode PREVIOUS_FILE GROUPMASK(octal)
     printf '%o' $(( (0$_m & 0$2) | 0600 ))
 }
 
+# The web admin passes the backup's resolved path, so it may start with
+# REAL_INSTALL_DIR; the resolved containment check below still decides.
 case "$BACKUP" in
     "$INSTALL_DIR"/data/backups/anetbbs-backup-*) ;;
+    "$REAL_INSTALL_DIR"/data/backups/anetbbs-backup-*) ;;
     *) fail "backup path must be $INSTALL_DIR/data/backups/anetbbs-backup-... (got $BACKUP)" ;;
 esac
 case "$BACKUP" in
