@@ -93,3 +93,27 @@ jobs:
           name: macos-baseline-${{ matrix.os }}
           path: results/
           retention-days: 14
+
+  launchd-probe:
+    # Tries for real, on a throwaway runner, the launchd behaviour the
+    # port's design depends on: a hidden service account, low ports
+    # without root, who owns the logs, reading service state without
+    # root, KeepAlive, kickstart, a narrow sudo rule, log rotation.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Homebrew packages
+        run: brew install python@3.12 node
+      - name: Probe
+        run: bash tools/macos/probe_launchd.sh 2>&1 | tee probe.txt
+      - name: Results
+        if: always()
+        run: grep '^PROBE ' probe.txt || true
