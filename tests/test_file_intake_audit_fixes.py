@@ -151,10 +151,20 @@ def _ticker(stop, counter):
     return run()
 
 
-def _slow(real, delay=0.6):
+def _slow(real, counter, need=5, ceiling=10):
+    """Wrap a blocking call so it holds on until the event loop has ticked
+    `need` more times while it runs (or `ceiling` seconds pass). Run off
+    the loop, the ticker keeps going and the call returns quickly; run on
+    the loop (the regression), no tick can happen during it. wrapper.during
+    records the ticks seen, so the check is about order, not elapsed time."""
     def wrapper(*args, **kwargs):
-        time.sleep(delay)
+        start = len(counter)
+        deadline = time.monotonic() + ceiling
+        while len(counter) - start < need and time.monotonic() < deadline:
+            time.sleep(0.005)
+        wrapper.during = max(wrapper.during, len(counter) - start)
         return real(*args, **kwargs)
+    wrapper.during = 0
     return wrapper
 
 
@@ -167,8 +177,8 @@ def test_terminal_upload_scan_runs_off_the_event_loop(lab, scanner):  # noqa: F8
     source.write_bytes(lab.content)
     ui = object.__new__(BBSMenuUI)
     ui.session = TerminalSession(lab.author_id)
-    scanner.side_effect = _slow(lambda path: scanner.return_value)
     ticks = []
+    scanner.side_effect = slow = _slow(lambda path: scanner.return_value, ticks)
 
     async def scenario():
         stop = asyncio.Event()
@@ -183,8 +193,8 @@ def test_terminal_upload_scan_runs_off_the_event_loop(lab, scanner):  # noqa: F8
             patch('anetbbs.features.bbs_ui.asyncio.sleep', new=_real_sleep_only_for_ticker()):
         asyncio.run(scenario())
     assert (lab.storage / 'loop-test.txt').read_bytes() == lab.content
-    # Blocking the loop for the 0.6 s scan would allow at most ~1 tick.
-    assert len(ticks) >= 10
+    # Blocking the loop during the scan would allow no tick while it runs.
+    assert slow.during >= 5, 'the event loop did not run while the scan was in progress'
 
 
 def _real_sleep_only_for_ticker():
@@ -228,12 +238,12 @@ def test_terminal_download_snapshot_off_loop_and_keeps_real_name(lab):  # noqa: 
     with patch('anetbbs.features.bbs_ui._app', return_value=lab.app), \
             patch('anetbbs.features.xfer.send_file', new=fake_send), \
             patch('anetbbs.features.bbs_ui.asyncio.sleep', new=_real_sleep_only_for_ticker()), \
-            patch('os.link', new=_slow(real_link)):
+            patch('os.link', new=(slow := _slow(real_link, ticks))):
         asyncio.run(scenario())
     assert seen['name'] == 'two words.txt'
     assert seen['bytes'] == lab.content
     assert not os.path.exists(seen['path'])
-    assert len(ticks) >= 10
+    assert slow.during >= 5, 'the event loop did not run while the snapshot was taken'
 
 
 def test_download_name_falls_back_only_for_unsafe_names():

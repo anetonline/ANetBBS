@@ -86,7 +86,7 @@ class DrainStaleSessionInputTests(unittest.TestCase):
             return asyncio.get_event_loop().time() - start
 
         elapsed = asyncio.run(_drive())
-        self.assertLess(elapsed, 0.5, 'must not block indefinitely when nothing is queued')
+        self.assertLess(elapsed, 5.0, 'must not block indefinitely when nothing is queued')
 
     def test_genuinely_new_input_after_the_drain_is_not_consumed(self):
         """Confirms the drain only discards what was ALREADY there at

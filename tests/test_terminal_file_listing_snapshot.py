@@ -46,7 +46,7 @@ def test_stale_snapshot_is_shown_at_once_while_refresh_runs(lab):  # noqa: F811
         with patch.object(views, '_scan_area', side_effect=slow_nas):
             started = time.monotonic()
             rows = _listing(lab, lab.author_id)
-            assert time.monotonic() - started < 2
+            assert time.monotonic() - started < 8  # the held NAS read waits 10 s
             assert [r['name'] for r in rows] == ['old.txt']
             release.set()
             wait_cache(cache)

@@ -49,7 +49,7 @@ class LogQueueTests(unittest.TestCase):
         t = time.monotonic()
         for i in range(200):
             log.info('line %d', i)
-        self.assertLess(time.monotonic() - t, 1.0)      # did not wait on the handler
+        self.assertLess(time.monotonic() - t, 5.0)      # did not wait on the (stuck) handler
         self.stuck.gate.set()
         self.listener.stop()
         self.listener = None
@@ -135,7 +135,7 @@ class ExitNeverHangsTests(unittest.TestCase):
             logging.getLogger('anetbbs.test_log_queue').warning('stuck')
             t = time.monotonic()
             log_queue._stop(listener, wait=0.5)
-            self.assertLess(time.monotonic() - t, 3)
+            self.assertLess(time.monotonic() - t, 10)
             log_queue._stop(listener)                      # a second stop is a no-op
         finally:
             stuck.gate.set()

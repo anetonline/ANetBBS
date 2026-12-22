@@ -25,7 +25,7 @@ class DosemuLaunchSlot(unittest.IsolatedAsyncioTestCase):
 
     async def test_second_launch_waits_and_loop_stays_responsive(self):
         game = SimpleNamespace(slug='tw2002')
-        self.assertTrue(await slot.take_slot_async(game, hold=0.6))
+        self.assertTrue(await slot.take_slot_async(game, hold=1.5))
         ticks = 0
 
         async def ticker():
@@ -38,14 +38,18 @@ class DosemuLaunchSlot(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await slot.take_slot_async(game, hold=0.1))
         waited = time.monotonic() - start
         t.cancel()
-        self.assertGreaterEqual(waited, 0.45)
-        self.assertGreater(ticks, 5)          # other sessions kept running
+        self.assertGreaterEqual(waited, 1.4)
+        # Other sessions kept running. A wait that blocked the event loop
+        # would let the ticker in at most once; a long hold leaves plenty of
+        # room for a briefly paused CI machine.
+        self.assertGreaterEqual(ticks, 3)
 
     async def test_other_games_not_delayed(self):
         await slot.take_slot_async(SimpleNamespace(slug='lord'), hold=1.0)
         start = time.monotonic()
         await slot.take_slot_async(SimpleNamespace(slug='bre'), hold=0.1)
-        self.assertLess(time.monotonic() - start, 0.2)
+        # Waiting on the other game would take its whole 1.0 s hold.
+        self.assertLess(time.monotonic() - start, 0.8)
 
     async def test_gives_up_after_wait_limit(self):
         game = SimpleNamespace(slug='stuck')

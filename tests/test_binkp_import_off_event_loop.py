@@ -19,17 +19,17 @@ asyncio.to_thread(), so a slow import can't block the event loop from
 servicing other sessions.
 
 This test proves the non-blocking property directly: while one
-connection's import is artificially slowed (a real blocking
-time.sleep(), not a mock), a concurrently-scheduled lightweight
-watchdog coroutine must still get to run promptly -- if the fix
-regressed back to inline synchronous execution, the watchdog would be
-frozen out until the "import" finished, and the timing assertion below
-would fail.
+connection's import is held open (a real blocking wait, not a mock),
+a concurrently-scheduled lightweight watchdog coroutine must still get
+to run while it does -- if the fix regressed back to inline synchronous
+execution, the watchdog would be frozen out until the "import"
+finished, and the assertion below would fail. It checks the order of
+events, not elapsed time, so machine speed can't change the result.
 """
 import asyncio
+import threading
 import struct
 import sys
-import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -172,13 +172,20 @@ class ImportOffEventLoopTests(unittest.TestCase):
         from anetbbs.echomail import binkp_server as mod
         from anetbbs.models import EchomailNetwork, EchomailMessage, HatchQueue, FreqRequest, db
 
-        SLOW_IMPORT_SECONDS = 0.4
+        import_started = threading.Event()
+        loop_proved_alive = threading.Event()
+        import_finished = threading.Event()
 
         def _slow_import_pkt_payload(pkt_bytes, network_id, filename, peer_address=None, origin_ip=None, **_kw):
-            # A REAL blocking sleep -- if this ever runs inline on the
-            # event loop again (regression), it freezes everything
-            # sharing that loop for its whole duration.
-            time.sleep(SLOW_IMPORT_SECONDS)
+            # A REAL blocking wait: the "import" holds on until the event
+            # loop has ticked several times while it runs (or 10 s pass).
+            # Run inline on the loop (the regression), no tick can happen
+            # during it at all. This proves the point by order of events,
+            # not wall-clock gaps, so a briefly paused CI machine can't
+            # fail it and a fast one can't hide the regression.
+            import_started.set()
+            loop_proved_alive.wait(10)
+            import_finished.set()
             return 0
 
         network = _FakeEchomailNetwork(
@@ -199,25 +206,18 @@ class ImportOffEventLoopTests(unittest.TestCase):
         HatchQueue.query = _FakeQuery([])
         FreqRequest.query = _FakeQuery([])
 
-        watchdog_ticks = []
-        # Shared baseline captured BEFORE either coroutine starts, so a
-        # stalled event loop shows up as a late FIRST tick -- if the
-        # watchdog's own clock started only once it first got scheduled
-        # (a bug an earlier version of this test had), a full-loop
-        # freeze occurring before the watchdog's very first turn would
-        # be invisible: the watchdog would simply start measuring its
-        # own clean run AFTER the stall already happened.
-        test_start = time.monotonic()
+        ticks_during_import = []
 
         async def _watchdog():
-            # Fires every 20ms, timestamped against the shared
-            # test_start baseline. If the event loop is starved by the
-            # "slow" import running inline, ticks stall (including,
-            # critically, the very first one) until the import
-            # finishes; if the import is correctly offloaded, ticks
-            # keep arriving on schedule from the start.
-            while time.monotonic() - test_start < SLOW_IMPORT_SECONDS * 1.5:
-                watchdog_ticks.append(time.monotonic() - test_start)
+            # Ticks every 20 ms until the import has finished, counting the
+            # ticks that happen while it is running.
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 30
+            while not import_finished.is_set() and loop.time() < deadline:
+                if import_started.is_set():
+                    ticks_during_import.append(loop.time())
+                    if len(ticks_during_import) >= 3:
+                        loop_proved_alive.set()
                 await asyncio.sleep(0.02)
 
         async def _run_both():
@@ -244,38 +244,18 @@ class ImportOffEventLoopTests(unittest.TestCase):
             del HatchQueue.query
             del FreqRequest.query
 
-        self.assertTrue(watchdog_ticks, 'watchdog never got to run at all')
-
-        # The decisive check: how late was the FIRST tick? A healthy,
-        # non-blocked event loop lets the watchdog get its first turn
-        # almost immediately (sub-100ms, generous margin for CI jitter).
-        # If _handle_connection's import ever runs inline again instead
-        # of via asyncio.to_thread(), the event loop can't schedule
-        # ANYTHING else -- including the watchdog's very first tick --
-        # until that ~0.4s blocking call returns, so this would jump to
-        # ~SLOW_IMPORT_SECONDS.
-        self.assertLess(
-            watchdog_ticks[0], SLOW_IMPORT_SECONDS * 0.5,
-            f'watchdog\'s first tick did not fire until '
-            f'{watchdog_ticks[0]:.3f}s in -- the "slow" import is '
-            f'blocking the shared event loop instead of running in a '
-            f'background thread (see _handle_connection\'s '
-            f'asyncio.to_thread(_import_and_log) call)')
-
-        # Also confirm ticks kept arriving steadily throughout (not
-        # just a fast start followed by a mid-run freeze).
-        self.assertGreater(len(watchdog_ticks), 15)
-
-        # No gap between consecutive ticks should be anywhere near the
-        # full sleep duration -- that would mean the loop froze for the
-        # import's entire span rather than just yielding briefly.
-        gaps = [b - a for a, b in zip(watchdog_ticks, watchdog_ticks[1:])]
-        if gaps:
-            self.assertLess(
-                max(gaps), SLOW_IMPORT_SECONDS * 0.5,
-                'a watchdog tick gap approached the full "slow import" '
-                'duration -- the event loop stalled')
-
+        self.assertTrue(import_started.is_set(),
+                        'the received packet was never handed to the importer')
+        # The decisive check. If _handle_connection's import ever runs
+        # inline again instead of via asyncio.to_thread(), the event loop
+        # can't schedule anything -- the watchdog included -- until the
+        # import returns, so no tick lands while it runs.
+        self.assertGreaterEqual(
+            len(ticks_during_import), 3,
+            'the event loop did not run while the import was in progress -- '
+            'the import is blocking the shared event loop instead of running '
+            'in a background thread (see _handle_connection\'s '
+            'asyncio.to_thread(_import_and_log) call)')
 
 if __name__ == '__main__':
     unittest.main()

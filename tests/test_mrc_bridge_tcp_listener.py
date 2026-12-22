@@ -124,7 +124,7 @@ class _TcpBridgeHarness(unittest.IsolatedAsyncioTestCase):
         # failure, rather than just failing that one test. Confirmed via
         # a direct repro against this exact Python version (3.12.3).
         try:
-            await asyncio.wait_for(self.server.wait_closed(), timeout=2.0)
+            await asyncio.wait_for(self.server.wait_closed(), timeout=10.0)
         except asyncio.TimeoutError:
             pass
         self._tmpdir.cleanup()
@@ -140,9 +140,26 @@ class _TcpBridgeHarness(unittest.IsolatedAsyncioTestCase):
     async def _iamhere(self, writer, handle, room="lobby"):
         await self._send(writer, handle, "site", room, "SERVER", "", "", "IAMHERE")
 
-    async def _read_packet(self, reader, timeout=2.0):
+    async def _read_packet(self, reader, timeout=10.0):
         line = await asyncio.wait_for(reader.readline(), timeout=timeout)
         return MRCProtocol.parse_packet(line.decode())
+
+    async def _wait_for_all_words(self, words, to_user=None, timeout=15.0):
+        # A split line's chunks go out MRC_CHAT_PACKET_SPACING apart. Wait
+        # until every word has actually been sent: a quiet spell alone can
+        # also mean the whole process was paused (a busy CI machine), with
+        # chunks still queued.
+        def complete():
+            sent = [m for m in self.sent_messages_now()
+                    if to_user is None or m["to_user"] == to_user]
+            text = re.sub(r'\(\d+/\d+\)\s*', '', ' '.join(m["message"] for m in sent))
+            # Substring match: a uMRC chunk's styled prefix is glued to its
+            # first word. The tests' own checks afterwards stay exact.
+            return all(w in text for w in words if w)
+        return await self._wait_until(complete, timeout=timeout)
+
+    def sent_messages_now(self):
+        return self.app.mrc.sent_messages()
 
     async def _settle(self, timeout=10.0):
         # Wait until no new packet has gone out for a little longer than
@@ -160,7 +177,7 @@ class _TcpBridgeHarness(unittest.IsolatedAsyncioTestCase):
             elif loop.time() - since >= quiet:
                 return
 
-    async def _wait_until(self, predicate, timeout=2.0, interval=0.02):
+    async def _wait_until(self, predicate, timeout=10.0, interval=0.02):
         loop = asyncio.get_event_loop()
         deadline = loop.time() + timeout
         while loop.time() < deadline:
@@ -169,7 +186,7 @@ class _TcpBridgeHarness(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(interval)
         return predicate()
 
-    async def _wait_for_single_session(self, timeout=2.0):
+    async def _wait_for_single_session(self, timeout=10.0):
         # The bridge keys sessions by str(id(<server-side StreamWriter>)),
         # an object this test never sees directly (asyncio.start_server's
         # callback gets its own end of the socket, distinct from the
@@ -361,9 +378,9 @@ class MrcTcpLongMessageSplitTests(_TcpBridgeHarness):
 
         await self._send(writer, "StingRay", "site", "lobby", "", "", "lobby", long_text)
 
-        ok = await self._wait_until(lambda: len(self.app.mrc.sent) >= 1, timeout=3.0)
-        self.assertTrue(ok)
-        await self._settle()  # let every chunk's packet land, not just the first
+        ok = await self._wait_for_all_words(long_text.split(' '))
+        self.assertTrue(ok, self.app.mrc.sent_messages())
+        await self._settle()  # then make sure nothing else follows
 
         sent = self.app.mrc.sent_messages()
         self.assertGreater(len(sent), 1, "a 280-char message must split into more than one packet")
@@ -392,8 +409,8 @@ class MrcTcpLongMessageSplitTests(_TcpBridgeHarness):
 
         await self._send(writer, "StingRay", "site", "lobby", "NightOwl", "", "", long_text)
 
-        ok = await self._wait_until(lambda: len(self.app.mrc.sent) >= 1, timeout=3.0)
-        self.assertTrue(ok)
+        ok = await self._wait_for_all_words(long_text.split(' '), to_user="NightOwl")
+        self.assertTrue(ok, self.app.mrc.sent_messages())
         await self._settle()
 
         sent = [m for m in self.app.mrc.sent_messages() if m["to_user"] == "NightOwl"]
@@ -423,10 +440,13 @@ class MrcTcpUmrcPrefixBudgetTests(_TcpBridgeHarness):
 
     PREFIX = "|12|16@|11|16Winzlo|09{|14Down|09-|14Lo|09} |14"
 
-    async def _send_and_collect(self, writer, message):
+    async def _send_and_collect(self, writer, message, expect_words=None):
         await self._send(writer, "Winzlo", "site", "lobby", "", "", "lobby", message)
-        ok = await self._wait_until(lambda: len(self.app.mrc.sent) >= 1, timeout=3.0)
-        self.assertTrue(ok)
+        if expect_words:
+            ok = await self._wait_for_all_words(expect_words)
+        else:
+            ok = await self._wait_until(lambda: len(self.app.mrc.sent) >= 1, timeout=10.0)
+        self.assertTrue(ok, self.app.mrc.sent_messages())
         await self._settle()  # let every chunk's packet land, not just the first
         return self.app.mrc.sent_messages()
 
@@ -455,7 +475,8 @@ class MrcTcpUmrcPrefixBudgetTests(_TcpBridgeHarness):
         text = ' '.join(f"word{i}" for i in range(1, 60))  # well over 140 chars
         self.assertGreater(len(text), 140)
 
-        sent = await self._send_and_collect(writer, self.PREFIX + text)
+        sent = await self._send_and_collect(writer, self.PREFIX + text,
+                                            expect_words=text.split(' '))
         self.assertGreater(len(sent), 1)
         for m in sent:
             self.assertTrue(m["message"].startswith(self.PREFIX),
@@ -484,7 +505,7 @@ class MrcTcpUmrcPrefixBudgetTests(_TcpBridgeHarness):
         reader, writer, _sid = await self._joined_client("Winzlo")
         self.app.mrc.sent.clear()
         await self._send(writer, "Winzlo", "site", "lobby", to_user, "", to_room, message)
-        ok = await self._wait_until(lambda: len(self.app.mrc.sent) >= 1, timeout=3.0)
+        ok = await self._wait_until(lambda: len(self.app.mrc.sent) >= 1, timeout=10.0)
         self.assertTrue(ok)
         await self._settle()  # prove no second chunk follows
         sent = self.app.mrc.sent_messages()
@@ -534,7 +555,8 @@ class MrcTcpUmrcPrefixBudgetTests(_TcpBridgeHarness):
         self.assertEqual(len(bogus + " "), 81)
         text = ' '.join(f"word{i}" for i in range(1, 40))
 
-        sent = await self._send_and_collect(writer, bogus + " " + text)
+        sent = await self._send_and_collect(writer, bogus + " " + text,
+                                            expect_words=[bogus] + text.split(' '))
         self.assertGreater(len(sent), 1)
         for m in sent:
             self.assertLessEqual(len(m["message"]), 140)
@@ -564,8 +586,8 @@ class MrcTcpChatPacingTests(_TcpBridgeHarness):
 
         text = ' '.join(f"word{i}" for i in range(1, 60))  # needs 3 chunks
         await self._send(writer, "Winzlo", "site", "lobby", "", "", "lobby", self.PREFIX + text)
-        ok = await self._wait_until(lambda: len(self.app.mrc.sent) >= 1, timeout=3.0)
-        self.assertTrue(ok)
+        ok = await self._wait_for_all_words(text.split(' '))
+        self.assertTrue(ok, self.app.mrc.sent_messages())
         await self._settle()
 
         self.assertGreater(len(self.app.mrc.sent), 1)
@@ -583,11 +605,14 @@ class MrcTcpChatPacingTests(_TcpBridgeHarness):
         sent_from = time.monotonic()
         await self._send(writer, "Winzlo", "site", "lobby", "", "", "lobby", self.PREFIX + "first")
         await self._send(writer, "Winzlo", "site", "lobby", "", "", "lobby", self.PREFIX + "second")
-        ok = await self._wait_until(lambda: len(self.app.mrc.sent) >= 2, timeout=3.0)
+        ok = await self._wait_until(lambda: len(self.app.mrc.sent) >= 2, timeout=10.0)
         self.assertTrue(ok)
 
-        # The first line goes out immediately; only the second waits.
-        self.assertLess(self.app.mrc.sent_at[0] - sent_from, MRC_CHAT_PACKET_SPACING / 2)
+        # The first line goes out immediately; only the second waits. A
+        # first line wrongly held back would wait the full spacing, so
+        # that is the bound (a brief CI pause stays well inside it).
+        self.assertLess(self.app.mrc.sent_at[0] - sent_from,
+                        MRC_CHAT_PACKET_SPACING - self.SLACK)
         self.assertGreaterEqual(self._gaps()[0], MRC_CHAT_PACKET_SPACING - self.SLACK)
         self.assertEqual([m["message"] for m in self.app.mrc.sent_messages()],
                          [self.PREFIX + "first", self.PREFIX + "second"])
@@ -690,13 +715,13 @@ class MrcTcpUnboundedBufferProtectionTests(_TcpBridgeHarness):
         # The server must close its end -- reader.read() returns b''
         # on EOF once that happens, rather than hanging or the buffer
         # growing forever if more bytes kept arriving.
-        data = await asyncio.wait_for(reader.read(1), timeout=2.0)
+        data = await asyncio.wait_for(reader.read(1), timeout=10.0)
         self.assertEqual(data, b'', 'server must close the connection once '
                           'the no-terminator buffer exceeds the cap')
 
         writer.close()
         try:
-            await asyncio.wait_for(writer.wait_closed(), timeout=2.0)
+            await asyncio.wait_for(writer.wait_closed(), timeout=10.0)
         except asyncio.TimeoutError:
             pass
 

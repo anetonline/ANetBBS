@@ -62,7 +62,7 @@ class SmtpShutdownTests(unittest.IsolatedAsyncioTestCase):
         self.temporary.cleanup()
 
     async def reply(self, reader):
-        return (await asyncio.wait_for(reader.readline(), 2)).decode().strip()
+        return (await asyncio.wait_for(reader.readline(), 10)).decode().strip()
 
     async def command(self, reader, writer, text):
         writer.write((text + '\r\n').encode())
@@ -92,7 +92,7 @@ class SmtpShutdownTests(unittest.IsolatedAsyncioTestCase):
         await writer.drain()
 
     async def until(self, predicate):
-        deadline = asyncio.get_running_loop().time() + 3
+        deadline = asyncio.get_running_loop().time() + 10
         while not predicate():
             self.assertLess(asyncio.get_running_loop().time(), deadline, 'Barrier timed out')
             await asyncio.sleep(.005)
@@ -212,11 +212,34 @@ class SmtpShutdownTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_session_deadline_still_applies_but_retains_native_work(self):
         held, started, release = self.held_persist()
-        with held, patch.object(smtp, 'MAX_SESSION_SECONDS', .15):
+        # The session's lifetime limit expires on the test's signal, once the
+        # message is being stored, rather than after a short real timeout
+        # that a slow CI machine could use up during the handshake. The
+        # server's own TimeoutError handling still runs.
+        marker = 987654.25
+        expire = asyncio.Event()
+        real_wait_for = asyncio.wait_for
+
+        async def lifetime_wait_for(aw, timeout):
+            if timeout != marker:
+                return await real_wait_for(aw, timeout)
+            task = asyncio.ensure_future(aw)
+            expiry = asyncio.ensure_future(expire.wait())
+            await asyncio.wait({task, expiry}, return_when=asyncio.FIRST_COMPLETED)
+            if task.done():
+                expiry.cancel()
+                return task.result()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            raise asyncio.TimeoutError
+
+        with held, patch.object(smtp, 'MAX_SESSION_SECONDS', marker), \
+                patch.object(smtp.asyncio, 'wait_for', lifetime_wait_for):
             reader, writer = await self.mail()
             await self.data(reader, writer)
             await self.body(writer)
             await self.until(started.is_set)
+            expire.set()
             await self.until(lambda: self.coordinator.active_sessions == 0)
             self.assertEqual(self.coordinator.active_workers, 1)
             finishing = asyncio.create_task(self.coordinator.finish())

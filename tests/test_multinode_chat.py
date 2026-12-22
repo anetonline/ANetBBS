@@ -27,8 +27,12 @@ from anetbbs.features import multinode
 
 
 class FakeSession:
-    def __init__(self, username, scripted_inputs, read_delay=0.01):
+    def __init__(self, username, scripted_inputs, read_delay=0.01, stay_until=None):
         self.user = {'username': username}
+        # Called before quitting: the session stays in chat until it
+        # returns true (or 10 s pass), so on a slow machine the listener
+        # can't leave before the other session's message arrives.
+        self.stay_until = stay_until
         self._node_entry = None
         self.written = []
         self._inputs = list(scripted_inputs)
@@ -46,6 +50,11 @@ class FakeSession:
         await asyncio.sleep(self.read_delay)
         if self._inputs:
             return self._inputs.pop(0)
+        if self.stay_until is not None:
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 10
+            while not self.stay_until() and loop.time() < deadline:
+                await asyncio.sleep(0.01)
         return '/q'
 
 
@@ -109,7 +118,8 @@ class RunChatSessionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_message_typed_by_one_session_reaches_the_other(self):
         session_a = FakeSession('alice', ['hello bob'], read_delay=0.01)
-        session_b = FakeSession('bob', [], read_delay=0.2)
+        session_b = FakeSession('bob', [], read_delay=0.2,
+                                 stay_until=lambda: 'hello bob' in ''.join(session_b.written))
         session_a._node_entry = multinode.acquire_slot(
             {'username': 'alice'}, 'telnet', '1.2.3.4', 8, session=session_a)
         session_b._node_entry = multinode.acquire_slot(
@@ -135,7 +145,8 @@ class RunChatSessionTests(unittest.IsolatedAsyncioTestCase):
         # actually gets threaded through correctly, not just tested at
         # the lower-level broadcast() unit.
         session_1 = FakeSession('admin', ['hi other me'], read_delay=0.01)
-        session_2 = FakeSession('admin', [], read_delay=0.2)
+        session_2 = FakeSession('admin', [], read_delay=0.2,
+                                 stay_until=lambda: 'hi other me' in ''.join(session_2.written))
         session_1._node_entry = multinode.acquire_slot(
             {'username': 'admin'}, 'telnet', '1.1.1.1', 8, session=session_1)
         session_2._node_entry = multinode.acquire_slot(
@@ -150,7 +161,8 @@ class RunChatSessionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_list_command_shows_both_nodes(self):
         session_a = FakeSession('alice', ['/list'], read_delay=0.01)
-        session_b = FakeSession('bob', [], read_delay=0.2)
+        session_b = FakeSession('bob', [], read_delay=0.2,
+                                 stay_until=lambda: 'bob' in ''.join(session_a.written))
         session_a._node_entry = multinode.acquire_slot(
             {'username': 'alice'}, 'telnet', '1.2.3.4', 8, session=session_a)
         session_b._node_entry = multinode.acquire_slot(
@@ -192,7 +204,8 @@ class LocalChatDelegatesToRealBroadcastTests(unittest.IsolatedAsyncioTestCase):
         from anetbbs.features.chat import ChatManager
 
         session_a = FakeSession('alice', ['hello bob'], read_delay=0.01)
-        session_b = FakeSession('bob', [], read_delay=0.2)
+        session_b = FakeSession('bob', [], read_delay=0.2,
+                                 stay_until=lambda: 'hello bob' in ''.join(session_b.written))
         session_a._node_entry = multinode.acquire_slot(
             {'username': 'alice'}, 'telnet', '1.2.3.4', 8, session=session_a)
         session_b._node_entry = multinode.acquire_slot(

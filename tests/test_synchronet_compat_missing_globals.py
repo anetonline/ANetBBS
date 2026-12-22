@@ -190,6 +190,10 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+# Keys go out this many seconds after start if a door never switches the
+# terminal to raw mode (see _run_under_pty).
+_RAW_MODE_FALLBACK = 20
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 _NODE_PATH = os.environ.get('NODEJS_PATH') or shutil.which('node') or '/usr/bin/node'
@@ -213,7 +217,7 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
             working_directory='',
         )
 
-    def _run(self, script_body, send_input=None, run_seconds=12, return_timing=False):
+    def _run(self, script_body, send_input=None, run_seconds=60, return_timing=False):
         from anetbbs.games.door_runner import _build_command
         os.environ.pop('SBBS_JSEXEC', None)
         temp_files = []
@@ -231,7 +235,7 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
                     pass
         return result
 
-    def _run_under_pty(self, cmd, cwd, send_input=None, run_seconds=12, return_timing=False):
+    def _run_under_pty(self, cmd, cwd, send_input=None, run_seconds=60, return_timing=False):
         """The compat script's own raw-mode setup shells out to
         `stty ... < /dev/tty`, which needs a real controlling terminal
         -- a plain subprocess.run() with pipe-based stdio has none, so
@@ -240,24 +244,36 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
         door_runner.py actually launches doors in production.
 
         `send_input`: optional list of (delay_seconds, bytes) pairs --
-        each written to the PTY master once that many seconds have
-        elapsed, for tests that need to simulate a real keypress (e.g.
-        an arrow-key escape sequence) partway through a run.
+        each written to the PTY master that many seconds after the door
+        has switched the terminal to raw mode (i.e. is ready to read
+        keys), for tests that need to simulate a real keypress (e.g. an
+        arrow-key escape sequence) partway through a run. Counting from
+        raw mode rather than process start keeps a slow machine from
+        delivering keys early, into the terminal's line editing. If raw
+        mode never comes, the keys go out _RAW_MODE_FALLBACK seconds in.
 
-        `return_timing`: if True, returns (output, status, first_byte_at)
-        instead of (output, status), where first_byte_at is the elapsed
-        seconds from process start until the FIRST output byte arrived
-        -- needed to prove output reached the terminal BEFORE a delayed
-        keypress was sent, not just that it eventually showed up
-        somewhere in the final concatenated output (which can't
-        distinguish "flushed immediately" from "flushed late, batched
-        together with whatever came after the blocking read")."""
+        `run_seconds` is only a ceiling: the loop ends as soon as the
+        door exits.
+
+        `return_timing`: if True, returns (output, status, timing)
+        instead of (output, status). timing['first_byte'] is when the
+        first output byte arrived, timing['sent'][i] when send_input[i]
+        went out, and timing['chunks'] a list of (time, total_length)
+        per read -- all seconds from process start. Needed to prove
+        output reached the terminal BEFORE a keypress was sent, not just
+        that it eventually showed up somewhere in the final output
+        (which can't distinguish "flushed immediately" from "flushed
+        late, batched together with whatever came after the blocking
+        read")."""
         import pty
         import select
         import signal
+        import termios
         import time
         send_input = send_input or []
-        sent = []
+        sent = {}
+        chunks = []
+        ready_at = None
         old_cwd = os.getcwd()
         pid, fd = pty.fork()
         if pid == 0:
@@ -271,7 +287,7 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
         first_byte_at = None
         start = time.time()
         while time.time() - start < run_seconds:
-            r, _, _ = select.select([fd], [], [], 0.5)
+            r, _, _ = select.select([fd], [], [], 0.05)
             if fd in r:
                 try:
                     chunk = os.read(fd, 65536)
@@ -282,14 +298,22 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
                 if first_byte_at is None:
                     first_byte_at = time.time() - start
                 output += chunk
+                chunks.append((time.time() - start, len(output)))
             elapsed = time.time() - start
+            if ready_at is None:
+                try:
+                    raw = not (termios.tcgetattr(fd)[3] & termios.ICANON)
+                except termios.error:
+                    raw = False
+                if raw or elapsed > _RAW_MODE_FALLBACK:
+                    ready_at = elapsed
             for idx, (delay, data) in enumerate(send_input):
-                if elapsed > delay and idx not in sent:
+                if ready_at is not None and elapsed - ready_at > delay and idx not in sent:
                     try:
                         os.write(fd, data)
                     except OSError:
                         pass
-                    sent.append(idx)
+                    sent[idx] = elapsed
         try:
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -297,7 +321,8 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
         _, status = os.waitpid(pid, 0)
         decoded = output.decode('utf-8', errors='replace')
         if return_timing:
-            return decoded, status, first_byte_at
+            return decoded, status, {'first_byte': first_byte_at,
+                                     'sent': sent, 'chunks': chunks}
         return decoded, status
 
     def test_stdout_writes_are_flushed_before_a_blocking_key_read(self):
@@ -330,13 +355,14 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
             "console.getkey();\n"
             "process.stdout.write('AFTER_KEY_MARKER');\n"
         )
-        output, _status, first_byte_at = self._run(
-            script, send_input=[(3.0, b'Q')], run_seconds=5, return_timing=True)
+        output, _status, timing = self._run(
+            script, send_input=[(3.0, b'Q')], return_timing=True)
+        first_byte_at = timing['first_byte']
         self.assertIsNotNone(first_byte_at, msg='no output arrived at all: ' + output)
-        self.assertLess(first_byte_at, 1.5,
-                         msg=f'prompt only appeared after {first_byte_at}s -- '
-                             f'should have been flushed almost immediately, '
-                             f'well before the 3s delayed keypress. output={output!r}')
+        self.assertLess(first_byte_at, timing['sent'].get(0, float('inf')),
+                         msg=f'prompt only appeared after {first_byte_at}s, not '
+                             f'before the keypress at {timing["sent"]} -- it '
+                             f'should be flushed before the read blocks. output={output!r}')
         self.assertIn('PROMPT_MARKER_XYZ', output, msg=output)
         self.assertIn('AFTER_KEY_MARKER', output, msg=output)
 
@@ -368,14 +394,20 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
             "}\n"
             "process.stdout.write('AFTER_POLL_LOOP;');\n"
         )
-        output, _status, first_byte_at = self._run(
-            script, run_seconds=6, return_timing=True)
+        output, _status, timing = self._run(script, return_timing=True)
+        first_byte_at = timing['first_byte']
         self.assertIsNotNone(first_byte_at, msg='no output arrived at all: ' + output)
-        self.assertLess(first_byte_at, 1.5,
-                         msg=f'intro screen only appeared after {first_byte_at}s -- '
-                             f'should have been flushed on the very first poll() call, '
-                             f'not deferred until the 4s busy-poll loop gave up. '
-                             f'output={output!r}')
+        # The loop runs for 4 s of wall-clock time on any machine, so a
+        # flushed intro arrives about 4 s before the end marker; a
+        # deferred one arrives together with it.
+        end = output.encode('utf-8').find(b'AFTER_POLL_LOOP;')
+        end_at = next((t for t, n in timing['chunks'] if n > end), None) if end >= 0 else None
+        self.assertIsNotNone(end_at, msg=output)
+        self.assertGreater(end_at - first_byte_at, 2.0,
+                         msg=f'intro screen arrived at {first_byte_at}s, only '
+                             f'{end_at - first_byte_at:.2f}s before the end of the 4s '
+                             f'busy-poll loop -- it should be flushed on the very first '
+                             f'poll() call. output={output!r}')
         self.assertIn('INTRO_SCREEN_MARKER;', output, msg=output)
         self.assertIn('AFTER_POLL_LOOP;', output, msg=output)
 
@@ -420,12 +452,13 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
         well before a deliberately-delayed keypress, not just
         eventually appear once something else unblocks it."""
         script = "throw new Error('SYNTHETIC_CRASH_MARKER');\n"
-        output, _status, first_byte_at = self._run(
-            script, send_input=[(3.0, b' ')], run_seconds=5, return_timing=True)
+        output, _status, timing = self._run(
+            script, send_input=[(3.0, b' ')], return_timing=True)
+        first_byte_at = timing['first_byte']
         self.assertIsNotNone(first_byte_at, msg='no output arrived at all: ' + output)
-        self.assertLess(first_byte_at, 1.5,
-                         msg=f'crash message only appeared after {first_byte_at}s -- '
-                             f'should have been flushed almost immediately. output={output!r}')
+        self.assertLess(first_byte_at, timing['sent'].get(0, float('inf')),
+                         msg=f'crash message only appeared after {first_byte_at}s, not '
+                             f'before the keypress at {timing["sent"]}. output={output!r}')
         self.assertIn('SYNTHETIC_CRASH_MARKER', output, msg=output)
         self.assertIn('Press any key to return to BBS', output, msg=output)
 
@@ -544,7 +577,7 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
             "process.stdout.write('GOTKEY:' + k.charCodeAt(0));\n"
         )
         output, _status = self._run(
-            script, send_input=[(1.0, b'\x1b[C')], run_seconds=5)
+            script, send_input=[(1.0, b'\x1b[C')])
         self.assertNotIn('Error', output, msg=output)
         self.assertIn('GOTKEY:6', output,
                       msg=f'expected KEY_RIGHT (0x06), got: {output!r}')
@@ -562,7 +595,7 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
             "process.stdout.write('GOTKEY:' + k.charCodeAt(0));\n"
         )
         output, _status = self._run(
-            script, send_input=[(1.0, b'\x1b')], run_seconds=5)
+            script, send_input=[(1.0, b'\x1b')])
         self.assertNotIn('Error', output, msg=output)
         self.assertIn('GOTKEY:27', output, msg=f'output: {output!r}')
 
@@ -656,7 +689,7 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
             "process.stdout.write('GOT:' + n);\n"
         )
         output, _status = self._run(
-            script, send_input=[(0.5, b'12\r')], run_seconds=4)
+            script, send_input=[(0.5, b'12\r')])
         self.assertNotIn('Error', output, msg=output)
         self.assertIn('GOT:12', output, msg=output)
 
@@ -672,7 +705,7 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
             "process.stdout.write('GOT:[' + s + ']');\n"
         )
         output, _status = self._run(
-            script, send_input=[(0.5, b'hi\r')], run_seconds=4)
+            script, send_input=[(0.5, b'hi\r')])
         self.assertNotIn('Error', output, msg=output)
         self.assertIn('GOT:[hi]', output, msg=output)
 
@@ -690,7 +723,7 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
             "process.stdout.write('GOT:[' + s + ']');\n"
         )
         output, _status = self._run(
-            script, send_input=[(0.5, b'Enterprise\r')], run_seconds=4)
+            script, send_input=[(0.5, b'Enterprise\r')])
         self.assertNotIn('Error', output, msg=output)
         self.assertIn('GOT:[USS Enterprise]', output, msg=output)
 
@@ -715,8 +748,7 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
             "process.stdout.write('RESULT:[' + s + ']');\n"
         )
         output, _status = self._run(
-            script, send_input=[(1.0, b'\x7f\x7f\x7f\x7f'), (2.0, b'1.60\r')],
-            run_seconds=6)
+            script, send_input=[(1.0, b'\x7f\x7f\x7f\x7f'), (2.0, b'1.60\r')])
         self.assertNotIn('Error', output, msg=output)
         self.assertIn('RESULT:[1.60]', output, msg=output)
 
@@ -734,7 +766,7 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
             "process.stdout.write('RESULT:[' + s + ']');\n"
         )
         output, _status = self._run(
-            script, send_input=[(1.0, b'9\r')], run_seconds=4)
+            script, send_input=[(1.0, b'9\r')])
         self.assertNotIn('Error', output, msg=output)
         self.assertIn('RESULT:[0.009]', output, msg=output)
 
@@ -1957,7 +1989,7 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
             "process.stdout.write('INKEY:' + a + ' GETKEY:' + b);\n"
         )
         output, _status = self._run(
-            script, send_input=[(0.3, b'q'), (0.6, b'q')], run_seconds=5)
+            script, send_input=[(0.3, b'q'), (0.6, b'q')])
         self.assertNotIn('Error', output, msg=output)
         self.assertIn('INKEY:Q', output, msg=output)
         self.assertIn('GETKEY:Q', output, msg=output)
@@ -1970,7 +2002,7 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
             "var a = console.inkey(0, 3000);\n"
             "process.stdout.write('INKEY:' + a);\n"
         )
-        output, _status = self._run(script, send_input=[(0.3, b'q')], run_seconds=4)
+        output, _status = self._run(script, send_input=[(0.3, b'q')])
         self.assertNotIn('Error', output, msg=output)
         self.assertIn('INKEY:q', output, msg=output)
 
@@ -2838,7 +2870,7 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
             "var body = mb.get_msg_body(hdr);\n"
             "process.stdout.write('BODY:' + body + ';');\n"
         )
-        output, _status = self._run(script, run_seconds=15)
+        output, _status = self._run(script)
         self.assertNotIn('Error', output, msg=output)
         self.assertIn('OPEN:true;', output, msg=output)
         self.assertIn('LASTMSG:0;', output, msg=output)
@@ -2868,7 +2900,7 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
             "process.stdout.write('NETTYPE:' + hdr.from_net_type + ';');\n"
             "process.stdout.write('FROM:' + hdr.from + ';');\n"
         )
-        output, _status = self._run(script, run_seconds=15)
+        output, _status = self._run(script)
         self.assertNotIn('Error', output, msg=output)
         self.assertIn('NETTYPE:true;', output, msg=output)
         self.assertIn('FROM:OtherSysop;', output, msg=output)
@@ -2914,7 +2946,7 @@ class SynchronetCompatMissingGlobalsTests(unittest.TestCase):
             "process.stdout.write('H0FROM:' + hdr0.from + ';B0:' + body0 + ';');\n"
             "process.stdout.write('H1FROM:' + hdr1.from + ';B1:' + body1 + ';');\n"
         )
-        output, _status = self._run(script, run_seconds=15)
+        output, _status = self._run(script)
         self.assertNotIn('Error', output, msg=output)
         self.assertIn('IDXLEN:2;', output, msg=output)
         self.assertIn('H0FROM:Alice;B0:alice body;', output, msg=output)

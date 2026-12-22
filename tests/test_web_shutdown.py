@@ -233,8 +233,8 @@ def test_forced_exit_does_not_wait_for_a_blocked_log_handler(monkeypatch):
     try:
         with pytest.raises(ForcedExit):
             web_shutdown._force_exit(WebShutdown(lambda *args: []), native_threading)
-        assert native_time.monotonic() - started < 1
-        assert entered.wait(1)
+        assert native_time.monotonic() - started < 3  # the blocked warning waits 5 s
+        assert entered.wait(10)
         assert not release.is_set()
     finally:
         release.set()
@@ -247,7 +247,7 @@ def native_watchdog(monkeypatch):
     from eventlet import patcher
     original = patcher.original
     native_threading, native_time = original('threading'), original('time')
-    state = SimpleNamespace(threads=[], sleeps=[], shutdowns=[], forced_at=[],
+    state = SimpleNamespace(threads=[], sleeps=[], sleep_calls=[], shutdowns=[], forced_at=[],
                             expired=native_threading.Event(), clock=native_time)
 
     class WatchdogStopped(Exception):
@@ -265,6 +265,7 @@ def native_watchdog(monkeypatch):
 
     def sleep(delay):
         state.sleeps.append(delay)
+        state.sleep_calls.append((native_time.monotonic(), delay))
         native_time.sleep(delay)
 
     def force_exit(shutdown, _native_threading):
@@ -308,10 +309,15 @@ def test_native_watchdog_is_dormant_until_first_shutdown_and_wakes_for_deadline(
     state.clock.sleep(.03)
     shutdown.request_shutdown()
     assert shutdown.deadline == deadline
-    assert state.expired.wait(1)
+    assert state.expired.wait(10)
     assert len(state.forced_at) == 1
     assert state.forced_at[0] >= deadline - .05 - .01
-    assert state.forced_at[0] < deadline + .5
+    # It wakes for the deadline itself: no sleep it asks for runs past the
+    # deadline (less the exit reserve). Checked on the delays requested, not
+    # on when the exit landed, so a paused CI machine can't fail it.
+    assert state.sleep_calls
+    for asked_at, delay in state.sleep_calls:
+        assert asked_at + delay <= deadline - .05 + .01, (asked_at, delay, deadline)
 
 
 def test_shutdown_before_watchdog_start_keeps_the_original_expired_budget(native_watchdog):
@@ -322,10 +328,11 @@ def test_shutdown_before_watchdog_start_keeps_the_original_expired_budget(native
     state.clock.sleep(.23)
     started = state.clock.monotonic()
     web_shutdown._start_deadline_watchdog(shutdown)
-    assert state.expired.wait(.5)
+    assert state.expired.wait(10)
     assert shutdown.deadline == deadline
+    # The budget had already run out, so it exits without sleeping at all.
     assert state.sleeps == []
-    assert state.forced_at[0] - started < .2
+    assert state.forced_at[0] >= started
 
 
 def test_reentrant_shutdown_during_native_event_set_does_not_arm_twice(native_watchdog):

@@ -145,10 +145,11 @@ class HangupGraceTests(unittest.TestCase):
         self.assertLess(names.index('door.saved'), names.index('job.terminate'))
 
     def test_close_returns_without_waiting_for_the_door(self):
-        sess, _ = _session(save_time=1.0)
+        sess, _ = _session(save_time=3.0)
         start = time.monotonic()
         sess.close()
-        self.assertLess(time.monotonic() - start, 0.5)
+        # Waiting for the door would take its whole 3 s save.
+        self.assertLess(time.monotonic() - start, 2.0)
         self.assertFalse(sess.exited.is_set())
         self.assertTrue(sess.exited.wait(5))
 

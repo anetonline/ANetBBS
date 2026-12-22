@@ -266,21 +266,27 @@ eventlet.monkey_patch()
 from eventlet import patcher
 from anetbbs.features.file_listing_cache import FileListingCache
 import sys
-native_time = patcher.original('time')
+native_threading = patcher.original('threading')
 cache = FileListingCache(sys.argv[1])
+hub_ran = native_threading.Event()
 def blocked_nas(*args):
-    native_time.sleep(0.8)
+    # A real blocking wait in the NAS call: it ends once the eventlet hub
+    # has run another green thread while it is in progress (or after 10 s).
+    # If the call blocked the hub, nothing else could run, so the hub
+    # could only resume after it -- checked by order, not elapsed time.
+    hub_ran.wait(10)
     return []
 cache.get('roms', blocked_nas)
-start = native_time.monotonic()
 eventlet.sleep(0.05)
-assert native_time.monotonic() - start < 0.5, 'NAS I/O blocked eventlet hub'
+still_scanning = 'roms' in cache.jobs
+hub_ran.set()
+assert still_scanning, 'NAS I/O blocked eventlet hub'
 while cache.jobs:
     eventlet.sleep(0.01)
 cache.pool.shutdown()
 '''
     result = subprocess.run([sys.executable, '-c', script, str(tmp_path)],
-                            capture_output=True, text=True, timeout=15)
+                            capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
 
 

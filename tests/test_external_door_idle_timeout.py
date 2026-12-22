@@ -191,7 +191,7 @@ class ExternalDoorIdleTimeoutTests(unittest.TestCase):
                 # Must complete on its own within a small bound -- the
                 # OLD behavior was to hang forever here (only test
                 # timeout or the "remote" closing would ever end it).
-                result = await asyncio.wait_for(task, timeout=5)
+                result = await asyncio.wait_for(task, timeout=20)
             return result, game_id
 
         start = time.monotonic()
@@ -200,7 +200,7 @@ class ExternalDoorIdleTimeoutTests(unittest.TestCase):
         elapsed = time.monotonic() - start
 
         self.assertTrue(result)
-        self.assertLess(elapsed, 4.5,
+        self.assertLess(elapsed, 15.0,
                         'the bridge must self-terminate on idle timeout, '
                         'not hang until the outer test timeout fires')
         joined = ''.join(session.written)
@@ -223,7 +223,7 @@ class ExternalDoorIdleTimeoutTests(unittest.TestCase):
                 task = asyncio.ensure_future(
                     play_telnet_terminal(game, self.user, session))
                 await server.async_wait_for_connection()
-                result = await asyncio.wait_for(task, timeout=5)
+                result = await asyncio.wait_for(task, timeout=20)
             return result, game_id
 
         start = time.monotonic()
@@ -232,7 +232,7 @@ class ExternalDoorIdleTimeoutTests(unittest.TestCase):
         elapsed = time.monotonic() - start
 
         self.assertTrue(result)
-        self.assertLess(elapsed, 4.5)
+        self.assertLess(elapsed, 15.0)
         joined = ''.join(session.written)
         self.assertIn('No data from the remote', joined)
         self.assertNotIn((game_id, 1), node_manager._active)

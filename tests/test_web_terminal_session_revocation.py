@@ -42,7 +42,9 @@ def terminal_lab(tmp_path, monkeypatch):
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.bind(('127.0.0.1', 0))
     listener.listen(8)
-    listener.settimeout(2)
+    # Socket waits below are ceilings only (each returns as soon as data or a
+    # connection arrives); generous so a paused CI machine can't trip them.
+    listener.settimeout(10)
     port = listener.getsockname()[1]
     app.config.update(WEB_TERMINAL_MODE='external',
                       WEB_TERMINAL_LOCAL_HOST='127.0.0.1',
@@ -90,7 +92,7 @@ def terminal_lab(tmp_path, monkeypatch):
 
     def accept_peer():
         peer, _ = listener.accept()
-        peer.settimeout(1)
+        peer.settimeout(10)
         peers.append(peer)
         return peer
 
@@ -130,8 +132,13 @@ def terminal_lab(tmp_path, monkeypatch):
 
         def assert_no_tcp_connection(self):
             listener.settimeout(0.05)
-            with pytest.raises(socket.timeout):
-                listener.accept()
+            try:
+                with pytest.raises(socket.timeout):
+                    listener.accept()
+            finally:
+                # Put the ceiling back, or every later accept in the same
+                # test would have to arrive within 50 ms.
+                listener.settimeout(10)
 
         def logout(self, browser, **extra):
             token = _csrf(browser.get('/auth/logout'))
@@ -192,7 +199,7 @@ def _usable(lab, connection):
     assert received == b'still-valid'
     peer.sendall(b'reply-from-lab')
     output = ''
-    deadline = time.monotonic() + 1
+    deadline = time.monotonic() + 10
     while output != 'reply-from-lab' and time.monotonic() < deadline:
         lab.io.sleep(0.01)
         output += ''.join(event['args'][0]['data']
@@ -363,7 +370,7 @@ def test_revocation_during_tcp_open_does_not_leave_an_orphan(terminal_lab, monke
         # A concurrent request has its own Flask context, as in production.
         # Nesting it on this handler's context would reuse its cached user.
         lab.io.start_background_task(revoke_in_an_independent_request_context)
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + 10
         while not responses and time.monotonic() < deadline:
             lab.io.sleep(0.005)
         assert len(responses) == 1
@@ -384,7 +391,7 @@ def test_revocation_during_tcp_open_does_not_leave_an_orphan(terminal_lab, monke
 
 def _wait(event):
     from eventlet import Timeout
-    with Timeout(3, AssertionError('The gated operation did not finish')):
+    with Timeout(15, AssertionError('The gated operation did not finish')):
         return event.wait()
 
 
