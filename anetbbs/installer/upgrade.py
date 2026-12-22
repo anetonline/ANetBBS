@@ -38,6 +38,10 @@ def main():
         # This wizard writes systemd units. FreeBSD has its own script.
         print('On FreeBSD, run update-freebsd.sh as root instead.', file=sys.stderr)
         return 2
+    if RUNTIME == 'launchd':
+        # This wizard writes systemd units. macOS has its own script.
+        print('On macOS, run update-macos.sh with sudo instead.', file=sys.stderr)
+        return 2
     banner('ANetBBS — Upgrade Wizard')
 
     # 1. Source — accept either a directory OR a .tar.gz of a new release.

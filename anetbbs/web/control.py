@@ -357,6 +357,27 @@ def _unit_state_rcd(unit):
     return state
 
 
+def _unit_state_launchd(unit):
+    """Same return shape as _unit_state_systemd(), on macOS, from
+    `launchctl print` (no privileges needed). Loaded with no pid means
+    launchd is holding it back after it exited (KeepAlive's throttle)."""
+    from .. import launchd
+    state = {'ActiveState': 'inactive', 'SubState': 'dead',
+             'ActiveEnterTimestamp': '', 'MainPID': '0',
+             'LoadState': 'loaded' if launchd.installed(unit) else 'not-found'}
+    info = launchd.status(unit)
+    if info['loaded'] and info['pid']:
+        state['ActiveState'], state['SubState'] = 'active', 'running'
+        state['MainPID'] = str(info['pid'])
+        started = launchd.started_at(info['pid'])
+        if started:
+            state['ActiveEnterTimestamp'] = time.strftime(
+                '%a %Y-%m-%d %H:%M:%S', time.localtime(started))
+    elif info['loaded']:
+        state['ActiveState'], state['SubState'] = 'activating', 'auto-restart'
+    return state
+
+
 def unit_display_name(unit):
     """What the sysop knows this service as: its program name under the
     Windows service ('web', 'terminal', ...), its rc.d name on FreeBSD,
@@ -367,6 +388,9 @@ def unit_display_name(unit):
     if _RUNTIME == 'rcd':
         from .. import rcd
         return rcd.rc_name(unit) or unit
+    if _RUNTIME == 'launchd':
+        from .. import launchd
+        return launchd.label(unit) or unit
     return unit + '.service'
 
 
@@ -375,6 +399,8 @@ def _unit_state(unit):
         return _unit_state_windows(unit)
     if _RUNTIME == 'rcd':
         return _unit_state_rcd(unit)
+    if _RUNTIME == 'launchd':
+        return _unit_state_launchd(unit)
     if _RUNTIME == 'docker-compose':
         from .control_docker import unit_state as _docker_unit_state
         return _docker_unit_state(unit)
@@ -581,6 +607,8 @@ def _change_state(unit, action):
         return _change_state_windows(unit, action)
     if _RUNTIME == 'rcd':
         return _change_state_rcd(unit, action)
+    if _RUNTIME == 'launchd':
+        return _change_state_launchd(unit, action)
     if _RUNTIME == 'docker-compose':
         from .control_docker import change_state as _docker_change_state
         return _docker_change_state(unit, action)
@@ -632,6 +660,37 @@ def _change_state_rcd(unit, action):
         return False, '', 'sudo not found (pkg install sudo)'
     except Exception as exc:  # pylint: disable=broad-except
         return False, '', str(exc)
+
+
+def _change_state_launchd(unit, action):
+    """sudo launchctl ..., allowed by the sudoers rule the macOS installer
+    writes (launchd.sudoers_commands() lists exactly what it allows).
+    Stopping or restarting the web service from the web itself would kill
+    the request that asked: that one runs in its own session with nothing
+    tied to this process, and returns at once, starting two seconds later
+    so this request's reply gets out first."""
+    from .. import launchd
+    if not launchd.label(unit):
+        return False, '', f'no launchd service for {unit}'
+    cmd = launchd.change_command(unit, action, launchd.status(unit)['loaded'])
+    if not cmd:
+        return False, '', f'no launchd command for {unit} {action}'
+    cmd = ['sudo', '-n'] + cmd
+    if unit == 'anetbbs-web' and action != 'start':
+        try:
+            subprocess.Popen(['/bin/sh', '-c', 'sleep 2; exec "$@"', 'sh'] + cmd,
+                             stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL,
+                             start_new_session=True, close_fds=True)
+        except OSError as exc:
+            return False, '', str(exc)
+        return True, f'{action} requested', ''
+    try:
+        r = _run_subprocess(cmd, capture_output=True, text=True, timeout=90)
+        return r.returncode == 0, r.stdout, r.stderr
+    except subprocess.TimeoutExpired:
+        return False, '', 'timeout'
 
 
 def _change_state_windows(unit, action):
@@ -742,11 +801,26 @@ def _read_journal_rcd(unit, lines=200):
         return f'Could not read {path}: {exc}'
 
 
+def _read_journal_launchd(unit, lines=200):
+    """The service's output file under /Library/Logs/anetbbs (the
+    LaunchDaemon's StandardOutPath)."""
+    from .. import launchd
+    path = launchd.log_path(unit)
+    try:
+        return launchd.tail(path, lines=lines) or '(empty)'
+    except FileNotFoundError:
+        return f'No log yet: {path} (the service has not been started).'
+    except OSError as exc:
+        return f'Could not read {path}: {exc}'
+
+
 def _read_journal(unit, lines=200):
     if _RUNTIME == 'windows':
         return _read_journal_windows(unit, lines=lines)
     if _RUNTIME == 'rcd':
         return _read_journal_rcd(unit, lines=lines)
+    if _RUNTIME == 'launchd':
+        return _read_journal_launchd(unit, lines=lines)
     if _RUNTIME == 'docker-compose':
         from .control_docker import read_logs as _docker_read_logs
         return _docker_read_logs(unit, lines=lines)

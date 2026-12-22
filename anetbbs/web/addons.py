@@ -47,11 +47,12 @@ addons_bp = Blueprint('addons', __name__, url_prefix='/admin/addons')
 def _os_text(text):
     """Windows: the BBS is one service, restarted from the Control Center,
     and a newly switched-on listener also needs its firewall rule.
-    FreeBSD: rc.d services, restarted with service(8)."""
+    FreeBSD: rc.d services, restarted with service(8). macOS: launchd
+    services, restarted with launchctl kickstart."""
     if not text:
         return text
     from ..runtime import RUNTIME, restart_command
-    if RUNTIME == 'rcd':
+    if RUNTIME in ('rcd', 'launchd'):
         text = text.replace('sudo systemctl restart anetbbs.service', restart_command('anetbbs'))
         return text.replace('anetbbs.service', 'the anetbbs service')
     if os.name != 'nt':
