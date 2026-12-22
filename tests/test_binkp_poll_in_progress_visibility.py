@@ -262,6 +262,16 @@ class PollInProgressVisibilityTests(unittest.TestCase):
         self.assertIn(poll_logs[0].status, ('success', 'error'),
                      'must have moved on from running by the time the session ends')
 
+        # A SysOp can see checkpoints before the final transcript is written.
+        saved = [(status, text) for rows in session.commit_snapshots
+                 for _, status, text in rows if text]
+        self.assertTrue(any(status == 'running' for status, _ in saved))
+        self.assertEqual(saved[-1][0], 'success')
+        for _, text in saved:
+            self.assertIn('<< CMD PWD: [REDACTED]', text)
+            self.assertNotIn(network.binkp_password, text)
+            self.assertIn('>> CMD NUL: OPT CRAM-MD5-[REDACTED]', text)
+
     def test_no_running_row_for_downstream_node_sessions(self):
         """A downstream node polling US as its hub has no EchomailNetwork
         row to log against (EchomailPollLog.network_id is NOT NULL) --

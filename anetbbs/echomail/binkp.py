@@ -45,6 +45,17 @@ CMD_NAMES = {
     CMD_BSY: 'BSY', CMD_GET: 'GET', CMD_SKIP: 'SKIP',
 }
 
+
+def _command_log_text(cmd, text):
+    """Keep authentication data out of logs, including in-progress transcripts."""
+    if cmd == CMD_PWD:
+        return '[REDACTED]'  # Legacy password or CRAM response, never a partial value.
+    if cmd == CMD_NUL:
+        # A challenge can share the OPT line with other negotiated options.
+        return re.sub(r'(?i)(?<!\S)CRAM-MD5-\S+', 'CRAM-MD5-[REDACTED]', text)
+    return text
+
+
 # ArcMail 0.60 / FTS-0006 bundle extension: first 2 letters of the day
 # of week the bundle was created, keyed by datetime.weekday() (Mon=0).
 # Verified against the real, published FTSC document (WaZOO Filename
@@ -1648,7 +1659,8 @@ class BinkPClient:
 
     def _send_cmd(self, cmd: int, text: str = ''):
         name = CMD_NAMES.get(cmd, str(cmd))
-        self._log_transcript(f'>> CMD {name}' + (f': {text}' if text else ''))
+        logged = _command_log_text(cmd, text)
+        self._log_transcript(f'>> CMD {name}' + (f': {logged}' if logged else ''))
         if cmd != CMD_EOB:
             self._consecutive_peer_eobs = 0
         if cmd == CMD_FILE:
@@ -1688,7 +1700,7 @@ class BinkPClient:
                 self._consecutive_peer_eobs = 0
             if cmd == CMD_ERR:
                 self._session_protocol_error = True
-            text = data[1:].decode('latin-1', errors='replace')
+            text = _command_log_text(cmd, data[1:].decode('latin-1', errors='replace'))
             name = CMD_NAMES.get(cmd, str(cmd))
             self._log_transcript(f'<< CMD {name}' + (f': {text}' if text else ''))
         else:
@@ -1841,7 +1853,7 @@ class BinkPClient:
             text = data[1:].decode('latin-1', errors='replace')
 
             if cmd == CMD_NUL:
-                logger.debug("BinkP NUL: %s", text)
+                logger.debug("BinkP NUL: %s", _command_log_text(cmd, text))
                 # OPT line may carry a CRAM-MD5 challenge: "OPT CRAM-MD5-<hex>"
                 if text.upper().startswith('OPT '):
                     for opt in text[4:].split():

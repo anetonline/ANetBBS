@@ -252,6 +252,8 @@ class ServerCrashStillLoggedTests(unittest.TestCase):
         # this is the whole point: a sysop diagnosing the failure needs
         # to see what happened on the wire up to the failure point.
         self.assertIn('CMD OK', log.transcript)
+        self.assertIn('<< CMD PWD: [REDACTED]', log.transcript)
+        self.assertNotIn(network.binkp_password, log.transcript)
 
     def test_successful_session_still_logs_normally(self):
         """Baseline / guard against a too-broad fix: a session that
