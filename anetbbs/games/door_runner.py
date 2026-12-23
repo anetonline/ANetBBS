@@ -309,6 +309,111 @@ def _install_root_for_logs():
         pass
     return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+
+# A native door's error output (stderr) still reaches the caller as it
+# always did, and a copy goes to logs/door_<slug>_node<N>.log, so the
+# sysop can read why a door failed after the caller has seen only "ask
+# your sysop". The file is created only when the door writes something
+# there; past this size it moves to .1 at the next launch, and one launch
+# never writes more than this.
+DOOR_ERROR_LOG_MAX = 256 * 1024
+
+
+def _door_error_log_wanted(game):
+    """True when this launch should copy the door's stderr to a log.
+
+    DOOR_ERROR_LOG=off in .env turns it off for every door, and
+    DOOR_ERROR_LOG_SKIP lists door slugs to leave alone (space or comma
+    separated). With it off, stderr is the caller's terminal, as before.
+    """
+    if IS_WINDOWS or game.game_type != 'door_native':
+        return False
+    if os.environ.get('DOOR_ERROR_LOG', 'on').strip().lower() in (
+            'off', '0', 'false', 'no'):
+        return False
+    skip = {x.lower() for x in
+            os.environ.get('DOOR_ERROR_LOG_SKIP', '').replace(',', ' ').split()}
+    return (game.slug or '').lower() not in skip
+
+
+def _door_error_log_path(game, node):
+    slug = re.sub(r'[^A-Za-z0-9_-]', '', game.slug or '') or 'door'
+    return os.path.join(_install_root_for_logs(), 'logs',
+                        f'door_{slug}_node{node}.log')
+
+
+def _open_door_error_log(path, header):
+    """Open the log for appending (rotating an oversized one), or None."""
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            if os.path.getsize(path) > DOOR_ERROR_LOG_MAX:
+                os.replace(path, path + '.1')
+        except OSError:
+            pass
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND
+                     | getattr(os, 'O_NOFOLLOW', 0), 0o640)
+        f = os.fdopen(fd, 'ab', buffering=0)
+        f.write(header)
+        return f
+    except OSError as exc:
+        logger.warning('Could not open door error log %s: %s', path, exc)
+        return None
+
+
+def _stderr_tee(session_id, read_fd, emit_fn, log_path, header,
+                door_session=None, slug='door'):
+    """Background thread: copy a door's stderr to the caller and a log.
+
+    stderr is a pipe here, not the terminal, so the terminal's newline
+    translation doesn't happen: a bare LF goes out as CRLF, the way the
+    PTY would have sent it. After hangup it keeps logging, so an error
+    while the door saves is still recorded, but no longer shows it.
+    """
+    log = None
+    written = 0
+    try:
+        while True:
+            try:
+                data = os.read(read_fd, 4096)
+            except OSError:
+                break
+            if not data:
+                break
+            if log is None and log_path:
+                log = _open_door_error_log(log_path, header)
+                if log is None:
+                    log_path = None
+                else:
+                    logger.warning('Door %s (session %d) wrote error output; '
+                                   'see %s', slug, session_id, log_path)
+            if log is not None and written < DOOR_ERROR_LOG_MAX:
+                chunk = data[:DOOR_ERROR_LOG_MAX - written]
+                try:
+                    log.write(chunk)
+                    written += len(chunk)
+                    if written >= DOOR_ERROR_LOG_MAX:
+                        log.write(b'\n[log size limit reached]\n')
+                except OSError:
+                    pass
+            if door_session is not None and door_session._closed:
+                continue
+            try:
+                emit_fn(data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
+            except Exception:  # pylint: disable=broad-except
+                pass
+    finally:
+        if log is not None:
+            try:
+                log.close()
+            except OSError:
+                pass
+        try:
+            os.close(read_fd)
+        except OSError:
+            pass
+
+
 def _js_str(s):
     """Quote a string for safe insertion in a JS expression."""
     import json
@@ -2100,12 +2205,22 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         _remove_launch_dir(gs.id)
         return None
 
+    _err_r = _err_w = -1
+    if _door_error_log_wanted(game):
+        try:
+            _err_r, _err_w = os.pipe()
+        except OSError as exc:
+            logger.warning('No error log for game %s: %s', game.slug, exc)
+
     try:
         pid = os.fork()
     except OSError as exc:
         logger.error('Failed to fork process for game %s: %s', game.slug, exc)
         os.close(master_fd)
         os.close(slave_fd)
+        for _efd in (_err_r, _err_w):
+            if _efd >= 0:
+                os.close(_efd)
         for _tf in _door_temp_files:
             try: os.unlink(_tf)
             except OSError: pass
@@ -2135,6 +2250,11 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         os.dup2(slave_fd, 1)
         os.dup2(slave_fd, 2)
         os.close(slave_fd)
+        if _err_w >= 0:
+            # stderr goes to the parent, which shows it and logs a copy.
+            os.dup2(_err_w, 2)
+            os.close(_err_w)
+            os.close(_err_r)
         os.chdir(cwd)
         # Pass user/session info to the child via env vars so doors can read them.
         try:
@@ -2203,6 +2323,8 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
 
     # Parent
     os.close(slave_fd)
+    if _err_w >= 0:
+        os.close(_err_w)
     # door_dosemu: child owns the read end; we keep only the write end.
     if com1_rx_r >= 0:
         try: os.close(com1_rx_r)
@@ -2425,6 +2547,21 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         )
         door_session.readers.append(t)
         t.start()
+    if _err_r >= 0:
+        _uname = getattr(user, 'username', None) or 'guest'
+        _hdr = (f'=== {datetime.utcnow():%Y-%m-%d %H:%M:%S} UTC  {game.slug}  '
+                f'node {node}  session {gs.id}  user {_uname}\n').encode(
+                    'utf-8', 'replace')
+        te = threading.Thread(
+            target=_stderr_tee,
+            args=(gs.id, _err_r, socketio_emit_fn,
+                  _door_error_log_path(game, node), _hdr),
+            kwargs={'door_session': door_session, 'slug': game.slug},
+            daemon=True,
+            name=f'stderr-tee-{gs.id}',
+        )
+        door_session.readers.append(te)
+        te.start()
 
     # door_dosemu: clean up temp conf file after dosemu2 has had time to read
     # it (it's read at init, before FreeDOS boots, so 3s is more than enough).

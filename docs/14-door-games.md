@@ -907,6 +907,25 @@ python3 tools/prepare_dos_games.py \
 
 ## Troubleshooting
 
+**Start with the door's error log.** A native door (`door_native`) on
+Linux, macOS or FreeBSD prints its errors to stderr. ANetBBS still
+shows them to the caller and also keeps a copy in
+`logs/door_<slug>_node<N>.log`, with a line per launch giving the time,
+node, session and caller. The file appears only once a door has
+written an error, and `bbs.log` names it when that happens. When a
+caller reports a vague "ask your Sysop" or "check the game files",
+this log usually says what really failed, for example a permission
+error or "Read-only file system" (see
+[the door write paths](#environment-variables-passed-to-every-door)).
+One launch writes at most 256 KB; past that size the file moves to
+`.1` at the next launch. DOSBox and dosemu2 doors have their own logs,
+`logs/dosbox_<slug>_node<N>.log` and `logs/dosemu_<slug>_node<N>.log`.
+
+Copying stderr means the door's stderr is a pipe rather than the
+terminal. If a door draws its screen on stderr, or behaves differently
+when stderr isn't a terminal, list its slug in `DOOR_ERROR_LOG_SKIP` in
+`.env`, or set `DOOR_ERROR_LOG=off` for every door.
+
 - **`snap-confine is packaged without necessary permissions / cap_dac_override not found`** —
   your `dosbox` / `dosbox-staging` is a snap symlink. Snap-packaged
   binaries can't run from systemd services that grant only
