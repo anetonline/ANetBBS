@@ -434,10 +434,13 @@ class RegisterForm(AuthForm):
         # separately fixed) or field-injection into DOS door dropfiles
         # (games/dropfile.py) and DOSBox/dosemu autoexec generation
         # (games/door_runner.py).
-        Regexp(r"^[A-Za-z0-9][A-Za-z0-9 ._'\-]{1,79}$",
-              message="Username must start with a letter or digit, and only "
-                      "use letters, digits, spaces, dot, apostrophe, hyphen, "
-                      "or underscore.")
+        # The last character can't be a space either: a trailing space
+        # breaks BBSDEV.DRP doors, whose spec forbids edge whitespace
+        # (door audit B7). Existing accounts are left as they are.
+        Regexp(r"^[A-Za-z0-9][A-Za-z0-9 ._'\-]{0,78}[A-Za-z0-9._'\-]$",
+              message="Username must start with a letter or digit, not end "
+                      "with a space, and only use letters, digits, spaces, "
+                      "dot, apostrophe, hyphen, or underscore.")
     ])
     email = StringField('Email', validators=[DataRequired(), Email()])
     password = PasswordField('Password', validators=[

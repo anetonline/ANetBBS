@@ -44,6 +44,11 @@ from ..core.user_admin import (  # noqa: E402
 
 # ---- Forms ----
 
+# A username can't start or end with a space: doors using BBSDEV.DRP
+# reject one (door audit B7). Checked on new names and renames only, so
+# an existing account keeps the name its saved games are filed under.
+USERNAME_EDGE_SPACE_MSG = 'A username cannot start or end with a space.'
+
 class AddUserForm(FlaskForm):
     username = StringField('Username', validators=[DataRequired(), Length(min=3, max=80)])
     email = StringField('Email', validators=[DataRequired(), Email()])
@@ -52,6 +57,8 @@ class AddUserForm(FlaskForm):
     submit = SubmitField('Add User')
 
     def validate_username(self, field):
+        if field.data != field.data.strip():
+            raise ValidationError(USERNAME_EDGE_SPACE_MSG)
         if User.query.filter(
                 db.func.lower(User.username) == field.data.lower()).first():
             raise ValidationError('Username already taken.')
@@ -498,6 +505,10 @@ def edit_user(user_id):
     form = EditUserForm(obj=user)
 
     if form.validate_on_submit():
+        if (form.username.data != user.username
+                and form.username.data != form.username.data.strip()):
+            flash(USERNAME_EDGE_SPACE_MSG, 'danger')
+            return render_template('admin/user_form.html', form=form, title='Edit User', user=user)
         # Check username uniqueness
         existing = User.query.filter(
             db.func.lower(User.username) == form.username.data.lower()).first()

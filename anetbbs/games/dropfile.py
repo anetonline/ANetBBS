@@ -64,6 +64,22 @@ INT16_MAX = 32767
 NO_EXPIRY_DATE = '12/31/37'
 
 
+def _bbsdev_text(value, default):
+    """A BBSDEV.DRP text field the spec (and OpenDoors' reader) accepts.
+
+    The spec forbids control characters (below U+0020 and U+007F-U+009F)
+    and Unicode whitespace at either end of a field. OpenDoors rejects
+    the whole file otherwise ("Unable to read or validate BBSDEV.DRP"),
+    so one trailing space in a username, BBS name or sysop name stopped
+    every BBSDEV.DRP door. Lone surrogates, which can't be written as
+    UTF-8, go too. An empty result becomes the default.
+    """
+    text = ''.join(ch for ch in str(value or '')
+                   if ord(ch) >= 0x20 and not 0x7f <= ord(ch) <= 0x9f
+                   and not 0xd800 <= ord(ch) <= 0xdfff)
+    return text.strip() or default
+
+
 def _seconds_since_midnight():
     now = datetime.now()
     return now.hour * 3600 + now.minute * 60 + now.second
@@ -707,7 +723,9 @@ def generate_bbsdev_drp(user, node_number, minutes_remaining=60, bbs_name='ANetB
     except (TypeError, ValueError, IndexError):
         cols, rows = 80, 24
     user_id = _u(user, 'id') or 0
-    username = _u(user, 'username') or 'User'
+    # Line 4 is cleaned for the spec; line 5, the stable key doors file
+    # saved games under, is the plain user id and never changes.
+    username = _bbsdev_text(_u(user, 'username'), 'User')
     security_level = 100 if _u(user, 'is_admin') else 50
 
     # Line 11 (time of logoff) is a real deadline TIMESTAMP per spec
@@ -745,9 +763,9 @@ def generate_bbsdev_drp(user, node_number, minutes_remaining=60, bbs_name='ANetB
         deadline_str,                   # 11: Time of logoff (RFC 3339 UTC deadline)
         'IBM437',                       # 12: Encoding
         'en-US',                        # 13: Language
-        f'ANetBBS {_ANETBBS_VERSION}',  # 14: BBS software name and version
-        bbs_name,                       # 15: Board name
-        sysop_name or 'Sysop',          # 16: Sysop alias
+        _bbsdev_text(f'ANetBBS {_ANETBBS_VERSION}', 'ANetBBS'),  # 14: BBS software name and version
+        _bbsdev_text(bbs_name, 'ANetBBS'),  # 15: Board name
+        _bbsdev_text(sysop_name, 'Sysop'),  # 16: Sysop alias
         # 17: Access level -- the "sysop" token is more portable/
         # expressive than a magic security number, and BBSDEV.DRP is
         # the one format here that actually defines it; every other
