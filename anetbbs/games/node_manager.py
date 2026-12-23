@@ -4,7 +4,9 @@ Thread-safe node allocation and release for the ANetBBS Game Center.
 
 Prevents exceeding max_nodes per game and cleans up stale sessions.
 """
+import os
 import threading
+from calendar import timegm
 import logging
 from datetime import datetime, timedelta
 
@@ -105,27 +107,84 @@ def active_node_count(game_id):
         return sum(1 for (gid, _) in _active if gid == game_id)
 
 
-def cleanup_stale_sessions(timeout_seconds=3600):
-    """
-    Remove stale sessions from the in-memory table.
-    Should be called periodically or before allocation to prune dead processes.
+def door_process_alive(pid, started_at=None):
+    """True while pid is still running AND is the door process launched
+    at started_at (a GameSession's own start, naive UTC), not a later
+    process that reused the id.
 
-    Args:
-        timeout_seconds: Sessions older than this are considered stale
+    Uses psutil (a dependency), never os.kill(pid, 0): on Windows that
+    call doesn't test a process, it ends it. A process we may not
+    inspect counts as alive (we can't tell, so we don't touch it).
+    """
+    if not pid:
+        return False
+    try:
+        import psutil
+    except ImportError:
+        if os.name == 'nt':
+            return True
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except OSError:
+            return True
+        return True
+    try:
+        proc = psutil.Process(pid)
+        if proc.status() == psutil.STATUS_ZOMBIE:
+            return False  # exited; its parent just hasn't reaped it yet
+        created = proc.create_time()
+    except psutil.NoSuchProcess:
+        return False
+    except psutil.AccessDenied:
+        return True
+    except Exception:  # pylint: disable=broad-except
+        return True
+    if started_at is None:
+        return True
+    launched = timegm(started_at.timetuple()) + started_at.microsecond / 1e6
+    # The door is forked just after its GameSession row is written.
+    return launched - 5 <= created <= launched + 120
+
+
+def cleanup_stale_sessions(timeout_seconds=3600, no_pid_timeout_seconds=12 * 3600):
+    """Close GameSession rows a dead door left 'active', freeing the node.
+
+    Run daily by the cleanup_stale_game_sessions event. A row older than
+    timeout_seconds is closed only if its door is no longer running: a
+    caller who has played for more than an hour when the event runs keeps
+    the node (it used to be freed under them, so the next caller could be
+    given the same node). A reused pid is not taken for the door (see
+    door_process_alive()).
+
+    Rows with no pid are external rlogin/telnet game sessions (no
+    process here) or a door that died before its pid was saved; nothing
+    shows whether they are still live, so they are closed only past
+    no_pid_timeout_seconds.
     """
     from ..models import db, GameSession
-    cutoff = datetime.utcnow() - timedelta(seconds=timeout_seconds)
+    now = datetime.utcnow()
+    cutoff = now - timedelta(seconds=timeout_seconds)
+    no_pid_cutoff = now - timedelta(seconds=max(timeout_seconds, no_pid_timeout_seconds))
     try:
         stale = GameSession.query.filter(
             GameSession.status == 'active',
             GameSession.started_at < cutoff
         ).all()
+        closed = 0
         for session in stale:
+            if session.pid:
+                if door_process_alive(session.pid, session.started_at):
+                    continue
+            elif session.started_at is not None and session.started_at >= no_pid_cutoff:
+                continue
             session.status = 'timeout'
-            session.ended_at = datetime.utcnow()
+            session.ended_at = now
             release_node(session.game_id, session.node_number)
-        if stale:
+            closed += 1
+        if closed:
             db.session.commit()
-            logger.info('Cleaned up %d stale game sessions', len(stale))
+            logger.info('Cleaned up %d stale game sessions', closed)
     except Exception as exc:  # pylint: disable=broad-except
         logger.warning('Error cleaning up stale sessions: %s', exc)

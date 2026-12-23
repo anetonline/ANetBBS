@@ -2697,22 +2697,9 @@ def resize_terminal(session_id, rows, cols):
 
 
 def _same_door_process(pid, started_at):
-    """True while pid is still the door launched at started_at (a
-    GameSession's own start, naive UTC), not a later process that reused
-    the id. Without psutil, the start time can't be checked: trust it."""
-    try:
-        import psutil
-        created = psutil.Process(pid).create_time()
-    except ImportError:
-        return True
-    except Exception:  # pylint: disable=broad-except
-        return False  # gone (or unreadable): leave it alone
-    if started_at is None:
-        return True
-    from calendar import timegm
-    launched = timegm(started_at.timetuple()) + started_at.microsecond / 1e6
-    # The door is forked just after its GameSession row is written.
-    return launched - 5 <= created <= launched + 120
+    """True while pid is still the door launched at started_at."""
+    from .node_manager import door_process_alive
+    return door_process_alive(pid, started_at)
 
 
 def _escalate_foreign_door(session_id, pid, started_at, grace):
@@ -2720,12 +2707,6 @@ def _escalate_foreign_door(session_id, pid, started_at, grace):
     if it is still running after the grace period, SIGTERM its group,
     then SIGKILL. Each signal only while pid is still that door."""
     def _alive():
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        except OSError:
-            return True
         return _same_door_process(pid, started_at)
 
     def _wait(seconds):
