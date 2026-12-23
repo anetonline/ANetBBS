@@ -237,6 +237,20 @@ jobs:
           refused /bin/sh -c true
           refused /bin/launchctl kickstart -k system/com.apple.sshd
 
+      - name: One service off and on (install-macos.sh --service)
+        run: |
+          . tools/macos/ci_lib.sh; set -x
+          sudo bash install-macos.sh --service finger off
+          not_running anetbbs-finger
+          absent /Library/LaunchDaemons/anetbbs-finger.plist
+          sudo grep -qx 'FINGER_ENABLED=false' /usr/local/anetbbs/.env || die "FINGER_ENABLED not false"
+          sudo bash install-macos.sh --service finger on
+          running anetbbs-finger
+          sudo grep -qx 'FINGER_ENABLED=true' /usr/local/anetbbs/.env || die "FINGER_ENABLED not true"
+          [ "$(sudo stat -f %Su /usr/local/anetbbs/.env)" = _anetbbs ] || die ".env no longer the service account's"
+          wait_web
+          if sudo bash install-macos.sh --service web off; then die "the web service may not be switched off"; fi
+
       - name: Update (sudo bash update-macos.sh)
         # Run from the checkout, which the service account may not enter
         # (/Users/runner is 750), just like a release unpacked in a home folder.

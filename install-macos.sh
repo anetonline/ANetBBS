@@ -6,6 +6,10 @@
 #   sudo bash install-macos.sh --defaults    accept every default
 #   sudo bash install-macos.sh --force       also rewrite .env and the database
 #   sudo bash install-macos.sh --uninstall   remove an install
+#   sudo bash install-macos.sh --service NAME on|off
+#                                  start or stop running one service
+#                                  (finger, binkp, mail, mrc-bridge,
+#                                  anetbbs) on an existing install
 #
 # The macOS counterpart of install.sh: same questions, same .env, same
 # admin account, with macOS's own tools -- Homebrew for the packages
@@ -46,15 +50,72 @@ require_homebrew
 USE_DEFAULTS=false
 FORCE_OVERWRITE=false
 MODE=install
-for arg in "$@"; do
-    case "$arg" in
+while [ $# -gt 0 ]; do
+    case "$1" in
         --defaults)  USE_DEFAULTS=true ;;
         --force)     FORCE_OVERWRITE=true ;;
         --uninstall) MODE=uninstall ;;
-        -h|--help)   sed -n '3,15p' "$0"; exit 0 ;;
-        *) fail "Unknown option: $arg"; exit 1 ;;
+        --service)
+            MODE=service; SVC_NAME=${2:-}; SVC_STATE=${3:-}
+            [ $# -ge 3 ] || { fail "Usage: --service NAME on|off"; exit 1; }
+            shift 2 ;;
+        -h|--help)   sed -n '3,19p' "$0"; exit 0 ;;
+        *) fail "Unknown option: $1"; exit 1 ;;
     esac
+    shift
 done
+
+# ---------------------------------------------------------------- --service
+
+# One optional service on or off after the install (FreeBSD does this
+# with sysrc). Its LaunchDaemon is written or removed, and for finger,
+# BinkP and mail the .env setting that records the choice is updated, so
+# the web admin shows the right ports. The web service is always on.
+if [ "$MODE" = service ]; then
+    case "$SVC_NAME" in
+        anetbbs|terminal) SVC=anetbbs; FLAG= ;;
+        finger|anetbbs-finger) SVC=anetbbs-finger; FLAG=FINGER_ENABLED ;;
+        binkp|anetbbs-binkp) SVC=anetbbs-binkp; FLAG=BINKP_ENABLED ;;
+        mail|anetbbs-mail) SVC=anetbbs-mail; FLAG=MAIL_ENABLED ;;
+        mrc|mrc-bridge|anetbbs-mrc-bridge) SVC=anetbbs-mrc-bridge; FLAG= ;;
+        *) fail "Unknown service '$SVC_NAME' (finger, binkp, mail, mrc-bridge or anetbbs)"; exit 1 ;;
+    esac
+    case "$SVC_STATE" in on|off) ;; *) fail "Say on or off, not '$SVC_STATE'"; exit 1 ;; esac
+    INSTALL_DIR=$(recorded_install_dir); SERVICE_USER=$(recorded_service_user)
+    root_file_ok "$INSTALL_CONF" && [ -f "$INSTALL_DIR/.env" ] \
+        || { fail "No ANetBBS install recorded in $INSTALL_CONF"; exit 1; }
+    if [ -n "$FLAG" ]; then
+        _v=false; [ "$SVC_STATE" = on ] && _v=true
+        # As the service account: it owns .env.
+        if as_service grep -q "^$FLAG=" "$INSTALL_DIR/.env"; then
+            as_service sed -i '' "s/^$FLAG=.*/$FLAG=$_v/" "$INSTALL_DIR/.env"
+        else
+            printf '%s=%s\n' "$FLAG" "$_v" | as_service tee -a "$INSTALL_DIR/.env" >/dev/null
+        fi
+        ok "$FLAG=$_v in .env"
+    fi
+    if [ "$SVC_STATE" = on ]; then
+        prepare_log_dir
+        write_plist "$SVC" || { fail "Could not write the $SVC LaunchDaemon"; exit 1; }
+        svc_stop "$SVC"; svc_start "$SVC"; sleep 5
+        if svc_running "$SVC"; then ok "$SVC is running and starts at boot"
+        else
+            bad "$SVC did not start -- last log lines:"
+            tail -10 "$LOG_DIR/$SVC.log" 2>/dev/null | sed 's/^/    /'; exit 1
+        fi
+        case "$SVC" in
+            anetbbs-finger) echo "  Forward 79/tcp to this Mac for finger from outside." ;;
+            anetbbs-binkp)  echo "  Forward 24554/tcp to this Mac for inbound BinkP." ;;
+            anetbbs-mail)   echo "  Forward 25/tcp to this Mac, and read docs/19-email.md first." ;;
+        esac
+    else
+        svc_stop "$SVC"; rm -f "$PLIST_DIR/$SVC.plist"
+        ok "$SVC stopped and will not start at boot"
+    fi
+    # The web admin reads the flags when it starts.
+    [ -n "$FLAG" ] && svc_restart anetbbs-web
+    exit 0
+fi
 
 ask() {   # ask VAR "prompt" default
     if $USE_DEFAULTS; then
