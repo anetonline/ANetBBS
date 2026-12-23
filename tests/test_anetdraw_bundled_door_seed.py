@@ -156,6 +156,39 @@ class AnetdrawBinaryNameTests(unittest.TestCase):
             self.assertTrue(_bundled_door_runs_here(linux_sysv))
             self.assertTrue(_bundled_door_runs_here(linux_gnu))
 
+    def test_macos_skips_every_elf_program(self):
+        from anetbbs.web_app import _bundled_door_runs_here
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+
+        def prog(name, data):
+            path = os.path.join(tmp.name, name)
+            with open(path, 'wb') as f:
+                f.write(data)
+            return {'game_type': 'door_native', 'executable_path': path}
+
+        elf = b'\x7fELF\x02\x01\x01'
+        linux = prog('anetsims', elf + b'\x00' * 13)
+        freebsd = prog('anetdraw-freebsd-x64', elf + b'\x09' + b'\x00' * 12)
+        macho = prog('anetdraw-macos-arm64', b'\xcf\xfa\xed\xfe\x0c\x00\x00\x01' + b'\x00' * 8)
+        script = prog('anetbbs-cfg', b'#!/usr/bin/env python3\n')
+        missing = {'game_type': 'door_native', 'executable_path': os.path.join(tmp.name, 'nope')}
+        with patch.object(os, 'name', 'posix'), patch.object(sys, 'platform', 'darwin'):
+            self.assertFalse(_bundled_door_runs_here(linux))
+            self.assertFalse(_bundled_door_runs_here(freebsd))
+            self.assertTrue(_bundled_door_runs_here(macho))
+            self.assertTrue(_bundled_door_runs_here(script))
+            self.assertTrue(_bundled_door_runs_here(missing))
+
+    def test_macos_never_picks_a_linux_anetdraw(self):
+        from anetbbs.web_app import _anetdraw_binary_name
+        with patch.object(os, 'name', 'posix'), patch.object(sys, 'platform', 'darwin'), \
+                patch('platform.machine', return_value='arm64'):
+            name = _anetdraw_binary_name()
+        self.assertEqual(name, 'anetdraw-macos-arm64')
+        # Not shipped yet: the must_exist gate leaves the door out.
+        self.assertFalse((REPO_ROOT / 'vendor' / 'games' / 'anetdraw' / name).exists())
+
     def test_vendored_freebsd_build_is_a_freebsd_x86_64_program(self):
         path = REPO_ROOT / 'vendor' / 'games' / 'anetdraw' / 'anetdraw-freebsd-x64'
         if not path.is_file():
