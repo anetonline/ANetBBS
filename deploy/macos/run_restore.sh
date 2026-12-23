@@ -25,6 +25,9 @@
 set -eu
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
+# Start from /, never the caller's folder: the service-account commands
+# below may not be allowed into it (macOS home folders are 750).
+cd /
 SERVICES="anetbbs-web anetbbs anetbbs-mrc-bridge anetbbs-finger anetbbs-binkp anetbbs-mail"
 PLIST_DIR=/Library/LaunchDaemons
 CONF=/usr/local/etc/anetbbs/install.conf

@@ -24,6 +24,9 @@
 set -eu
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
+# Start from /, never the caller's folder: the service-account commands
+# below may not be allowed into it (macOS home folders are 750).
+cd /
 umask 022
 
 TRUST_DIR=/usr/local/etc/anetbbs

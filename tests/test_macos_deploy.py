@@ -250,6 +250,11 @@ class HelperTests(unittest.TestCase):
             self.assertIn('SERVICE_USER=$(_kv "$CONF" SERVICE_USER)', code, name)
             self.assertIn("grep -qxE '/[A-Za-z0-9._/-]+'", code, name)
 
+    def test_start_from_root_not_the_callers_folder(self):
+        for name in ('run_upgrade.sh', 'run_restore.sh'):
+            code = _code(SCRIPTS[name].read_text())
+            self.assertIn('export PATH\ncd /\n', code, name)
+
     def test_detach_into_a_new_session(self):
         # launchd stops a stopped job's whole process group: the upgrade
         # and the database restore stop the web service that started them.
