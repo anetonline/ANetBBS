@@ -72,8 +72,13 @@ def _save(output_path, content, encoding='cp437'):
     two wrong characters); a character CP437 lacks becomes "?".
     BBSDEV.DRP is UTF-8, as its spec says."""
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    with open(output_path, 'w', encoding=encoding, errors='replace',
-              newline='') as f:
+    # Readable by the BBS account only (0600), and never written through
+    # a link someone left in its place.
+    fd = os.open(output_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+                 | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    if hasattr(os, 'fchmod'):
+        os.fchmod(fd, 0o600)        # an older file kept its old mode
+    with open(fd, 'w', encoding=encoding, errors='replace', newline='') as f:
         f.write(content)
 
 # Subscription expiration for formats that have one: ANetBBS accounts

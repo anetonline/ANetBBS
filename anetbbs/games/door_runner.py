@@ -2080,6 +2080,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
             user, game, node, minutes_remaining, bbs_name,
             token_ctx=token_ctx, sysop_name=sysop, window_size=window_size,
             comm_handle=win_pair[1].fileno() if win_pair else None)
+        _stamp_drop_file(gs.id, drop_path, (token_ctx or {}).get('%P'))
     except Exception as exc:  # pylint: disable=broad-except
         logger.warning('Drop file error for game %s: %s', game.slug, exc)
 
@@ -2837,12 +2838,46 @@ def _finish_after_exit(session_id, exited, app):
             _exit_pending.discard(session_id)
 
 
+# Drop files a launch wrote outside its own folder (a sysop-set path):
+# session id -> (path, inode, mtime_ns) as written.
+_DROP_STAMPS = {}
+
+
+def _stamp_drop_file(session_id, drop_path, launch_folder):
+    """Remember a drop file written outside the launch folder, so it can
+    be deleted once the door has exited. Inside the folder it goes with
+    the folder."""
+    if not drop_path:
+        return
+    try:
+        if launch_folder and os.path.commonpath(
+                [os.path.realpath(drop_path), os.path.realpath(launch_folder)]
+        ) == os.path.realpath(launch_folder):
+            return
+        st = os.stat(drop_path)
+        _DROP_STAMPS[session_id] = (drop_path, st.st_ino, st.st_mtime_ns)
+    except (OSError, ValueError):
+        pass
+
+
 def _remove_launch_dir(session_id):
+    """Remove what this launch wrote: its folder, and a drop file it put
+    elsewhere if that file is still exactly as written. A door that
+    rewrote it, or a later launch that wrote it again, keeps it."""
     try:
         from .node_paths import remove_launch_dir
         remove_launch_dir(session_id)
     except Exception:  # pylint: disable=broad-except
         logger.exception('Launch folder cleanup failed for session %d', session_id)
+    stamp = _DROP_STAMPS.pop(session_id, None)
+    if stamp:
+        path, ino, mtime = stamp
+        try:
+            st = os.lstat(path)
+            if st.st_ino == ino and st.st_mtime_ns == mtime:
+                os.unlink(path)
+        except OSError:
+            pass
 
 
 def _finish_session(session_id):

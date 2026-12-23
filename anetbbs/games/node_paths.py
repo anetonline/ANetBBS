@@ -116,10 +116,17 @@ def launch_dir(session_id: int) -> str:
 
 def ensure_launch_dir(session_id: int) -> Optional[str]:
     """Create launch_dir(session_id) and return it, or None if it can't
-    be created (the caller then falls back to the node folder)."""
+    be created (the caller then falls back to the node folder).
+
+    The folder is private to the BBS account (0700): the drop files in
+    it carry the caller's name, access level and, in DOOR.SYS, email
+    address. A door run as another account (through sudo, say) needs a
+    deliberate exception."""
     path = launch_dir(session_id)
     try:
-        os.makedirs(path, exist_ok=True)
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        if os.name != 'nt':
+            os.chmod(path, 0o700)   # makedirs' mode is filtered by the umask
     except OSError as exc:
         logger.warning('Could not create the launch folder %s: %s', path, exc)
         return None

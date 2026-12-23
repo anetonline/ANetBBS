@@ -201,6 +201,14 @@ the door exits. A door's saved games belong in its own directory or in
 The `temp/node1` … `temp/nodeN` directories are still created at
 startup for older setups, but the BBS no longer writes drop files there.
 
+Drop files hold the caller's name, access level and (in `DOOR.SYS`)
+email address, so the scratch directory is readable by the BBS account
+only (mode 0700) and each drop file is 0600. A door that runs as a
+different account, through `sudo` for example, can't read them unless
+you give it access deliberately. A drop file path set outside `%P` is
+also deleted once the door has exited, unless the door rewrote the file
+while it ran.
+
 ## When a caller hangs up
 
 When a caller disconnects, presses the abort key, hits the idle timeout
