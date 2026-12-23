@@ -170,17 +170,36 @@ dedicated admin view for achievements — only the per-user profile
 listing and an aggregate count on the stats page
 (`anetbbs/web/stats.py`).
 
-## Per-node scratch directories
+## Scratch directories (`%P`)
 
-Every active terminal node gets its own scratch directory under
-`<install>/data/temp/nodeN/` (where N is 1..`BBS_NODES`). They're
-auto-created on app boot. This is where the BBS writes the drop file
-for each door launch, so two callers running the same door on
-different nodes don't fight over `DOOR.SYS` or `DOOR32.SYS`.
+Every door launch gets its own scratch directory,
+`<install>/data/temp/s<id>/`, where `<id>` is that launch's session
+number in base 36 (for example `temp/s2bi/`). The BBS writes the drop
+file there and deletes the directory once the door has exited. So two
+callers never share a drop file: not two callers in the same game, and
+not two callers in *different* games who were both given node 1 (node
+numbers are counted per game).
 
-You don't have to think about this — the per-node dir just exists. You
-reference it via the `%P` token (Mystic style) or the runner's working
-directory (Synchronet style) in the door's command line.
+You reference it with the `%P` token (Mystic style) in the drop file
+path, working directory or command line, for example `%PDOOR32.SYS`
+plus `-D %f` on the command line. DOS doors see the same directory as
+their scratch drive (`E:` in DOSBox, `I:` in dosemu2).
+
+**If you're upgrading:** before this change `%P` was
+`<install>/data/temp/nodeN/`. Doors set up with `%P`, `%f` or the
+`E:`/`I:` drive need no change. A door whose *own* config file names a
+fixed path such as `data/temp/node1/DOOR32.SYS` must be changed to take
+the path from its command line (`-D %f` for OpenDoors doors) or to read
+the scratch drive. A drop file path typed as a fixed directory, or with
+the old `{node}` placeholder, still works, but two games can collide
+there: use `%P`.
+
+Don't keep anything in `%P` you want to keep: the directory goes when
+the door exits. A door's saved games belong in its own directory or in
+`<install>/data/games/doors/<slug>/`.
+
+The `temp/node1` … `temp/nodeN` directories are still created at
+startup for older setups, but the BBS no longer writes drop files there.
 
 ## Drop files
 
@@ -196,8 +215,8 @@ directory (Synchronet style) in the door's command line.
 
 Set `Game.drop_file_path` to where the door expects to read it. The
 path is %-token expanded (see below) — so the canonical pattern is
-`%Pdoor32.sys` for "the door32.sys file in this caller's per-node
-scratch dir".
+`%Pdoor32.sys` for "the door32.sys file in this launch's scratch
+dir".
 
 `bbsdev.drp` is different from every other type here in one way: per
 its own spec, the door is required to discover the file via a
@@ -271,7 +290,7 @@ Reference: Mystic's `MENU.MAC` and `MUTIL.PDF`.
 
 | Token | Resolves to                                                        |
 |-------|--------------------------------------------------------------------|
-| `%P`  | Path to this node's temp dir, **with trailing `/`** (so `%Pfoo` = `<temp>/nodeN/foo`) |
+| `%P`  | Path to this launch's scratch dir, **with trailing `/`** (so `%Pfoo` = `<temp>/s<id>/foo`) |
 | `%N`  | Node number                                                        |
 | `%M`  | Minutes left                                                       |
 | `%U`  | Username                                                           |
@@ -325,13 +344,13 @@ tell it to.
 |------|----------------------|---------------------------|-----------|
 | Game working dir  | `C:` | `H:` | `Game.working_directory` (or dir of `executable_path` if blank) |
 | FOSSIL bundle      | `D:` | `G:` | `anetbbs/games/dos_runtime/` (read-only) |
-| Per-node scratch   | `E:` | `I:` | `<install>/data/temp/nodeN/` — drop file goes here, isolated per node |
+| Scratch (`%P`)     | `E:` | `I:` | `<install>/data/temp/s<id>/` — drop file goes here, one per launch |
 
 **Drop file path differs by emulator.** In **LORDCFG**, **TWCFG**,
 etc., point the dropfile path at `E:\` for a DOSBox (`door_dos`) game,
 or `I:\` for a dosemu2 (`door_dosemu`) game. The BBS writes the drop
 file to the right host path automatically
-(`<install>/data/temp/nodeN/DOOR.SYS`); each emulator's generated
+(`%PDOOR.SYS`, so `<install>/data/temp/s<id>/DOOR.SYS`); each emulator's generated
 autoexec/batch step copies it from the scratch drive into the game
 drive before launch, so the door finds it in its own working
 directory either way. Multi-node Just Works.
@@ -409,16 +428,17 @@ sysop-configured directory.
    - Executable: `/opt/anetbbs/doors/lord/LORD.EXE`
    - Working directory: `/opt/anetbbs/doors/lord` (so C: = the LORD dir)
    - Drop file type: `door.sys`
-   - Drop file path: `%PDOOR.SYS` (writes to `<install>/data/temp/nodeN/DOOR.SYS`,
+   - Drop file path: `%PDOOR.SYS` (writes to `<install>/data/temp/s<id>/DOOR.SYS`,
      visible inside DOSBox as `E:\DOOR.SYS`)
    - Max nodes: 4 (or however many simultaneous LORD games you want)
 
 4. When a caller launches LORD, the BBS:
 
    - Allocates them a node (say node 3).
-   - Writes `DOOR.SYS` to `<install>/data/temp/node3/DOOR.SYS`.
+   - Makes this launch's scratch dir, say `<install>/data/temp/s2bi/`,
+     and writes `DOOR.SYS` there.
    - Boots DOSBox with C: = the LORD dir, D: = our FOSSIL dir,
-     E: = `<install>/data/temp/node3/`.
+     E: = `<install>/data/temp/s2bi/`.
    - autoexec loads BNU on COM1 and runs `LORD.EXE`.
    - LORD reads `E:\DOOR.SYS` (per its LORDCFG setting), takes the
      caller's name, plays.
@@ -870,9 +890,8 @@ python3 tools/prepare_dos_games.py \
 
 - **Door 404 / "executable not found"** — `executable_path` doesn't
   point at a real file. Check the path with `ls`. Tokens are expanded
-  before the file check, so `%P` resolves to a real per-node dir only
-  if `BBS_NODES >= node_number` (it always is at runtime, but try the
-  command manually with `node1`).
+  before the file check. To try the command by hand, put any existing
+  directory in place of `%P`.
 
 - **Drop file written but door reads garbage** — wrong drop file type.
   LORD wants `door32.sys`. Older doors want `dorinfo` or `door.sys`.
@@ -884,8 +903,8 @@ python3 tools/prepare_dos_games.py \
   launches) or `bbs.log` (terminal launches).
 
 - **DOSBox doors freeze on launch** — likely the TCP nullmodem bridge
-  isn't binding. Check the per-node DOSBox config the runner generates
-  in `<install>/data/temp/nodeN/dosbox.conf` — `serial1=nullmodem
+  isn't binding. Check the DOSBox config the runner writes to the
+  system temp directory (`*_dosbox.conf`) — `serial1=nullmodem
   port:NNNN` should match what the bridge is listening on.
 
 - **`door_dosemu` game crashes with `ERROR: MFS: failed to get xattrs

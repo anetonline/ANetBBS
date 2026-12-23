@@ -980,6 +980,34 @@ def _windows_dosbox_x():
     return None
 
 
+def _scratch_host_dir(token_ctx, node_number):
+    """The host folder mounted as the DOS door's scratch drive (DOSBox E:,
+    dosemu I:), without a trailing separator: the same folder as %P, so
+    the drop file written to %P... is the one the door sees there. With
+    no token context (direct calls), the node folder, as before."""
+    p = (token_ctx or {}).get('%P') or ''
+    if not p:
+        try:
+            from .node_paths import node_dir as _node_dir
+            p = _node_dir(node_number)
+        except Exception:
+            return None
+    return p.rstrip('/\\') or None
+
+
+def _dosemu_com1_paths(scratch_host, node_number):
+    """(pts symlink path, dosemu conf path) for one dosemu launch. Named
+    after the launch folder: the node number alone is per game, so two
+    games' "node 1" in one process used to share these files."""
+    from .node_paths import temp_root as _temp_root
+    _tr = _temp_root()
+    os.makedirs(_tr, exist_ok=True)
+    tag = os.path.basename(scratch_host or '') or f'n{int(node_number)}'
+    tag = re.sub(r'[^A-Za-z0-9_-]', '_', tag)
+    return (os.path.join(_tr, f'anetbbs_com1_{tag}_{os.getpid()}'),
+            os.path.join(_tr, f'anetbbs_dosemu_{tag}_{os.getpid()}.conf'))
+
+
 def _build_dos_command(game, node_number, cwd, token_ctx=None,
                        bridge_port=None, temp_files_out=None):
     """Build a DOSBox invocation using TCP nullmodem (works with VANILLA DOSBox).
@@ -1156,11 +1184,7 @@ def _build_dos_command(game, node_number, cwd, token_ctx=None,
     # players. Sysop configures LORDCFG / TWCFG / etc. with `E:\` as the
     # dropfile path; the BBS writes the drop file into the host's
     # <install>/data/temp/nodeN/ which DOSBox sees as E:\.
-    try:
-        from .node_paths import node_dir as _node_dir
-        per_node_host = _node_dir(node_number).rstrip(os.sep) or None
-    except Exception:
-        per_node_host = None
+    per_node_host = _scratch_host_dir(token_ctx, node_number)
     mount_e_line = (f'mount e "{per_node_host}"\n' if per_node_host else '')
     # %f / %P in command_line_args expand to the host's per-node folder,
     # which DOS can't see; inside DOSBox that folder is E:. (dosemu does
@@ -1349,12 +1373,8 @@ def _build_dosemu_command(game, node_number, dosemu_path, token_ctx=None):
     fossil_base = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                'dos_runtime')
 
-    # I: = per-node scratch dir (drop file lands here, multi-node safe)
-    try:
-        from .node_paths import node_dir as _node_dir
-        per_node_host = _node_dir(node_number).rstrip(os.sep) or None
-    except Exception:
-        per_node_host = None
+    # I: = this launch's scratch dir (drop file lands here, multi-node safe)
+    per_node_host = _scratch_host_dir(token_ctx, node_number)
 
     _slug_lc = (game.slug or '').lower()
     _is_tw2002 = 'tw2002' in _slug_lc or exe_name.lower().startswith('tw2002')
@@ -1434,11 +1454,7 @@ def _build_dosemu_command(game, node_number, dosemu_path, token_ctx=None):
     # pts COM1 config: dosemu2 creates an internal PTY pair, holds the master,
     # and symlinks the slave at pts_path.  ANetBBS polls for the symlink then
     # opens it as com1_slave_fd.  DCD=1 is automatic (pseudo=TRUE).
-    from .node_paths import temp_root as _temp_root
-    _tr = _temp_root()
-    os.makedirs(_tr, exist_ok=True)
-    pts_path = os.path.join(_tr, f'anetbbs_com1_n{node_number}_{os.getpid()}')
-    conf_path = os.path.join(_tr, f'anetbbs_dosemu_n{node_number}_{os.getpid()}.conf')
+    pts_path, conf_path = _dosemu_com1_paths(per_node_host, node_number)
     try:
         with open(conf_path, 'w') as _cf:
             _cf.write(f'$_com1 = "pts {pts_path}"\n')
@@ -1745,10 +1761,15 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
             os.environ.get('SYSOP_NAME', 'Sysop')
     except Exception:
         sysop = os.environ.get('SYSOP_NAME', 'Sysop')
+    # This launch's own folder for %P (and so the drop file and the DOS
+    # E:/I: drives): node numbers are per game, so temp/node<N>/ could be
+    # shared by two games at once. See node_paths.launch_dir().
+    from .node_paths import ensure_launch_dir
     token_ctx = build_token_context(
         user=user, node_number=node,
         minutes_left=minutes_remaining, bbs_name=bbs_name,
         sysop_name=sysop,
+        launch_dir=ensure_launch_dir(gs.id) or '',
     )
 
     # Write drop file (drop_file_path itself gets %-token expanded).
@@ -1763,6 +1784,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
             gs.ended_at = datetime.utcnow()
             db.session.commit()
             release_node(game.id, node)
+            _remove_launch_dir(gs.id)
             return None
         try:
             if game.game_type == 'door_native' or game.game_type in WINDOWS_STDIO_DOOR_TYPES:
@@ -1777,6 +1799,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
             gs.ended_at = datetime.utcnow()
             db.session.commit()
             release_node(game.id, node)
+            _remove_launch_dir(gs.id)
             return None
 
     drop_path = None
@@ -1813,6 +1836,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
             gs.ended_at = datetime.utcnow()
             db.session.commit()
             release_node(game.id, node)
+            _remove_launch_dir(gs.id)
             return None
 
     # Fork PTY
@@ -1820,10 +1844,8 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
     # _build_dosemu_command so we can retrieve them after _build_command
     # returns its standard 2-tuple.
     if game.game_type == 'door_dosemu':
-        from .node_paths import temp_root as _temp_root
-        _tr = _temp_root()
-        _dosemu_pts_path = os.path.join(_tr, f'anetbbs_com1_n{node}_{os.getpid()}')
-        _dosemu_conf_path = os.path.join(_tr, f'anetbbs_dosemu_n{node}_{os.getpid()}.conf')
+        _dosemu_pts_path, _dosemu_conf_path = _dosemu_com1_paths(
+            _scratch_host_dir(token_ctx, node), node)
     else:
         _dosemu_pts_path = None
         _dosemu_conf_path = None
@@ -1852,6 +1874,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         gs.ended_at = datetime.utcnow()
         db.session.commit()
         release_node(game.id, node)
+        _remove_launch_dir(gs.id)
         return None
 
     # door_dosemu: always write DOOR.SYS directly into the game directory
@@ -1906,6 +1929,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         gs.ended_at = datetime.utcnow()
         db.session.commit()
         release_node(game.id, node)
+        _remove_launch_dir(gs.id)
         return None
 
     try:
@@ -1924,6 +1948,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         gs.ended_at = datetime.utcnow()
         db.session.commit()
         release_node(game.id, node)
+        _remove_launch_dir(gs.id)
         return None
 
     if pid == 0:
@@ -2300,6 +2325,7 @@ def _launch_door_windows(game, user, gs, node, cmd, cwd, drop_path,
         gs.ended_at = datetime.utcnow()
         db.session.commit()
         release_node(game.id, node)
+        _remove_launch_dir(gs.id)
         return None
     # The door has its own copy of the socket now; ours would only keep
     # the connection open after the door quits.
@@ -2497,8 +2523,18 @@ def _finish_after_exit(session_id, exited, app):
             _exit_pending.discard(session_id)
 
 
+def _remove_launch_dir(session_id):
+    try:
+        from .node_paths import remove_launch_dir
+        remove_launch_dir(session_id)
+    except Exception:  # pylint: disable=broad-except
+        logger.exception('Launch folder cleanup failed for session %d', session_id)
+
+
 def _finish_session(session_id):
-    """Mark a session's GameSession completed and free its node."""
+    """Mark a session's GameSession completed, free its node and remove
+    its launch folder (the door has gone by now)."""
+    _remove_launch_dir(session_id)
     try:
         gs = GameSession.query.get(session_id)
         if gs and gs.status == 'active':

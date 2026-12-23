@@ -1109,10 +1109,10 @@ per launch. `/admin/games/` → **Add Game**, type `door_dos`:
 - **Working Directory**: `<install>/doors/lord/`
 - **Drop File Type**: `door.sys` (or `door32.sys`)
 - **Drop File Path**: `E:\\` (see [[Door Setup]]'s drive-layout table
-  — `E:` is always the per-node scratch drive on DOSBox)
+  — `E:` is always the launch's own scratch drive on DOSBox)
 
 At launch, ANetBBS mounts `C:` = your working directory, `D:` = its
-bundled FOSSIL driver bundle, `E:` = a per-node scratch directory,
+bundled FOSSIL driver bundle, `E:` = this launch's own scratch directory,
 loads `BNU.COM` on COM1 automatically, copies the drop file from `E:`
 into `C:` so LORD finds it in its own directory, then runs your
 executable. See [[Door Setup]] for the full drive-letter table
@@ -2266,8 +2266,8 @@ See also [[BinkP Setup]], [[Echomail]], and [[ANotherNetwork]].
   hard way mid-launch.
 - **Door 404 / "executable not found"** → `executable_path` doesn't
   point at a real file. Check the path with `ls`. Tokens are
-  expanded before the file check, so `%P` only resolves to a real
-  per-node dir if `BBS_NODES >= node_number`.
+  expanded before the file check. To try the command by hand, put
+  any existing directory in place of `%P`.
 - **Drop file written but door reads garbage** → wrong drop file
   type. LORD wants `door32.sys`. Older doors want `dorinfo` or
   `door.sys`. Check the door's docs.
@@ -2276,8 +2276,8 @@ See also [[BinkP Setup]], [[Echomail]], and [[ANotherNetwork]].
   Mystic download step. Errors are logged to `journalctl -u
   anetbbs-web` (web launches) or `bbs.log` (terminal launches).
 - **DOSBox doors freeze on launch** → likely the TCP nullmodem
-  bridge isn't binding. Check the per-node DOSBox config the runner
-  generates in `<install>/data/temp/nodeN/dosbox.conf` —
+  bridge isn't binding. Check the DOSBox config the runner
+  writes to the system temp directory (`*_dosbox.conf`) —
   `serial1=nullmodem port:NNNN` should match what the bridge is
   listening on.
 - **dosemu2 commands fail with "TERM environment variable needs
@@ -3617,7 +3617,7 @@ the defaults above)
 
 At launch, ANetBBS picks a free bridge port itself, mounts `C:` =
 your working directory, `D:` = its bundled FOSSIL driver bundle, `E:`
-= a per-node scratch directory holding the drop file, loads
+= this launch's own scratch directory holding the drop file, loads
 `BNU.COM` on COM1, then runs `LORD.EXE`. `LORDCFG` runs the first
 time to write `NODE1.DAT` into the working directory — leave that
 file alone once it exists.

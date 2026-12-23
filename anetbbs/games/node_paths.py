@@ -84,6 +84,65 @@ def node_dir(node_number: int) -> str:
     return os.path.join(temp_root(), f'node{int(node_number)}') + os.sep
 
 
+def _base36(n: int) -> str:
+    digits = '0123456789abcdefghijklmnopqrstuvwxyz'
+    n = int(n)
+    out = ''
+    while True:
+        n, r = divmod(n, 36)
+        out = digits[r] + out
+        if not n:
+            return out
+
+
+def launch_dir(session_id: int) -> str:
+    """The scratch folder of ONE door launch: ``<DATA_DIR>/temp/s<id>/``,
+    where <id> is the GameSession id in base 36. Trailing separator, like
+    node_dir().
+
+    Node numbers are counted per game (node_manager.allocate_node), so
+    the first caller in two different games are both "node 1": a shared
+    temp/node1/ let one launch overwrite the other's drop file before
+    the first door had read it, handing a door the wrong caller. A
+    GameSession id is unique across games and across the web and
+    terminal processes (it comes from the database).
+
+    The name is kept short on purpose: OpenDoors silently truncates a
+    -D path at 59 bytes, and ``s<base36>`` is no longer than ``node1``
+    until 1.6 million sessions, so no path that works today gets longer.
+    """
+    return os.path.join(temp_root(), 's' + _base36(session_id)) + os.sep
+
+
+def ensure_launch_dir(session_id: int) -> Optional[str]:
+    """Create launch_dir(session_id) and return it, or None if it can't
+    be created (the caller then falls back to the node folder)."""
+    path = launch_dir(session_id)
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError as exc:
+        logger.warning('Could not create the launch folder %s: %s', path, exc)
+        return None
+    return path
+
+
+def remove_launch_dir(session_id: int) -> None:
+    """Delete one launch's folder (launch_dir()) once its door has gone.
+    Only ever that exact folder: never a node folder, a door's own
+    folder or anything a sysop configured."""
+    import shutil
+    path = launch_dir(session_id).rstrip(os.sep)
+    root = os.path.realpath(temp_root())
+    if (os.path.dirname(os.path.realpath(path)) != root
+            or not re.fullmatch(r's[0-9a-z]+', os.path.basename(path))
+            or os.path.islink(path) or not os.path.isdir(path)):
+        return
+    try:
+        shutil.rmtree(path)
+    except OSError as exc:
+        logger.warning('Could not remove the launch folder %s: %s', path, exc)
+
+
 def ensure_node_dirs(node_count: Optional[int] = None) -> None:
     """Create temp/node1..temp/nodeN at startup. Idempotent."""
     if node_count is None:
@@ -172,12 +231,16 @@ def build_token_context(*, user, node_number: int, drop_file_path: str = '',
                         data_dir: str = '',
                         ctrl_dir: str = '',
                         exec_dir: str = '',
-                        working_dir: str = '') -> dict:
+                        working_dir: str = '',
+                        launch_dir: str = '') -> dict:
     """Build the substitution map used by :func:`expand_tokens`.
 
     `user` may be a SQLAlchemy User row OR a plain dict (the BBS
     terminal stores user as a dict on the session object). We use the
     same `_u()` accessor pattern as `dropfile.py`.
+
+    `launch_dir`: this launch's own folder (see launch_dir()); %P points
+    there. Without it %P is the node folder, as before.
     """
     def _u(field, default=''):
         # Real injection gap found in a full access-control audit:
@@ -221,7 +284,7 @@ def build_token_context(*, user, node_number: int, drop_file_path: str = '',
             val = val.replace('/', '').replace('\\', '')
         return val
 
-    nd = node_dir(node_number)
+    nd = launch_dir or node_dir(node_number)
     sec = 255 if _u('is_admin') else 50
     n = str(int(node_number))
     return {
