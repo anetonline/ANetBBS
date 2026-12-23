@@ -64,6 +64,11 @@ INT16_MAX = 32767
 NO_EXPIRY_DATE = '12/31/37'
 
 
+def _seconds_since_midnight():
+    now = datetime.now()
+    return now.hour * 3600 + now.minute * 60 + now.second
+
+
 def _screen(window_size, default=(80, 24)):
     """(cols, rows) from a window_size tuple, or the default if it is
     missing or not two positive numbers."""
@@ -585,11 +590,11 @@ def generate_sfdoors_dat(user, node_number, minutes_remaining=60, bbs_name='ANet
         str(_u(user, 'id') or 0),      # 1: User number
         _u(user, 'username') or 'User',  # 2: User name
         '',                            # 3: Password (left blank)
-        '',                            # 4: unused
+        (_u(user, 'username') or 'User').split(None, 1)[0],  # 4: First name
         '38400',                       # 5: Baud rate
-        str(node_number),              # 6: Serial port number
-        str(minutes_remaining),        # 7: Time remaining, in MINUTES
-        '',                            # 8: unused
+        '1',                           # 6: COM port (it was the node number)
+        str(min(max(int(minutes_remaining), 0), INT16_MAX)),  # 7: Time left, MINUTES
+        str(_seconds_since_midnight()),  # 8: Seconds since midnight (now)
         '',                            # 9: unused
         'T',                           # 10: ANSI mode (T=true)
         str(security_level),           # 11: Security level
@@ -598,7 +603,9 @@ def generate_sfdoors_dat(user, node_number, minutes_remaining=60, bbs_name='ANet
         '',                            # 14: unused
         '0',                           # 15: Login time (minutes since midnight)
         '',                            # 16: unused
-        'T' if _u(user, 'is_admin') else 'F',  # 17: Sysop-next flag
+        # 17: "Sysop next": the sysop wants to chat after this caller.
+        # Not "this caller is the sysop"; Synchronet always writes FALSE.
+        'F',
         '',                            # 18: unused
         '',                            # 19: unused
         '',                            # 20: unused
