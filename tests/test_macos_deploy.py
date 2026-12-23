@@ -133,6 +133,31 @@ class ScriptTests(unittest.TestCase):
             self.assertNotIn('Homebrew/install', p.read_text(), name)
 
 
+class WorkflowTests(unittest.TestCase):
+    WORKFLOW = ROOT / '.github' / 'workflows' / 'macos.yml'
+
+    # The Docker CI image leaves .github/ out.
+    @unittest.skipUnless(WORKFLOW.exists(), 'no .github/ here')
+    def test_install_job_checks_can_fail(self):
+        # bash -e ignores a failing "! command" and all but the last
+        # command of an && list: a check written either way never fails.
+        text = self.WORKFLOW.read_text()
+        job = text[text.index('\n  install:\n'):]
+        for line in job.splitlines():
+            code = line.split('#', 1)[0].strip()
+            self.assertFalse(code.startswith('! '), line)
+            if code.startswith('[ ') and '&&' in code:
+                self.fail(f'&& list as a check: {line}')
+        self.assertIn('. tools/macos/ci_lib.sh', job)
+        for mode in ('production', 'behind', 'test'):
+            self.assertIn(mode, job)
+
+    def test_ci_helpers_parse(self):
+        r = subprocess.run(['bash', '-n', str(ROOT / 'tools' / 'macos' / 'ci_lib.sh')],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 class AsServiceTests(unittest.TestCase):
     """as_service never hands the service account a working directory it
     may not enter (a real failure: Homebrew's rsync stopped the update's

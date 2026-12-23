@@ -10,7 +10,8 @@
 # it ends Intel support in September 2027; Apple's macOS 27 and GitHub's
 # runners drop Intel too.
 #
-# The install job runs the real installer on a throwaway Mac: install,
+# The install job runs the real installer, in each of its three modes,
+# on a throwaway Mac: install,
 # the service buttons' sudo rule, an update, a database restore through
 # the web admin's helper, log trimming, then uninstall.
 #
@@ -150,117 +151,151 @@ jobs:
         run: grep '^PROBE ' probe.txt || true
 
   install:
+    # The real installer in each of its three modes. production: nginx in
+    # front on port 80 (no certificate: no domain points at a runner).
+    # behind: no nginx, the web service on 0.0.0.0:8080 for an existing
+    # web server. test: no nginx, the web service on 127.0.0.1:8080 only.
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15, macos-26]
+        mode: [production, behind, test]
+    name: install (${{ matrix.os }}, ${{ matrix.mode }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      MODE: ${{ matrix.mode }}
+      WEB_PORT: ${{ matrix.mode == 'production' && '5000' || '8080' }}
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install (sudo bash install-macos.sh --defaults)
-        # Production mode on localhost: nginx in front, no certificate.
-        # The installer installs its own Homebrew formulae, as the runner
-        # user that owns Homebrew. Retried once, for download timeouts.
+      - name: Install
+        # production takes every default (--defaults). The other modes
+        # answer the questions on stdin as a sysop would: the mode, then
+        # a blank line (the default) for every other question. The
+        # installer installs its own Homebrew formulae, as the runner user
+        # that owns Homebrew. Retried once, for download timeouts.
         run: |
           set -o pipefail   # so tee can't hide the installer's exit status
-          sudo bash install-macos.sh --defaults 2>&1 | tee install.txt \
-            || sudo bash install-macos.sh --defaults 2>&1 | tee install.txt
+          answers() { echo "$MODE"; for i in $(seq 1 60); do echo; done; }
+          install() {
+            if [ "$MODE" = production ]; then sudo bash install-macos.sh --defaults
+            else answers | sudo bash install-macos.sh; fi
+          }
+          install 2>&1 | tee install.txt || install 2>&1 | tee install.txt
           grep -q '== Installation Complete ==' install.txt
+          grep -q "Mode: $MODE" install.txt
 
       - name: Services up
         run: |
-          set -x
-          for s in anetbbs-web anetbbs anetbbs-mrc-bridge; do
-            launchctl print system/$s | grep -E '^\s*(state|pid) ='   # works without root
-          done
+          . tools/macos/ci_lib.sh; set -x
+          running anetbbs-web; running anetbbs; running anetbbs-mrc-bridge
+          case $MODE in
+            production) running anetbbs-finger; running anetbbs-binkp ;;
+            behind)     not_running anetbbs-finger; running anetbbs-binkp ;;
+            test)       not_running anetbbs-finger; not_running anetbbs-binkp ;;
+          esac
           dscl . -read /Users/_anetbbs UniqueID UserShell NFSHomeDirectory IsHidden
-          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:5000/healthz && break; sleep 2; done
-          curl -fsS -o /dev/null -w 'web via nginx: %{http_code}\n' http://localhost/
-          (sleep 3) | nc 127.0.0.1 2233 | head -c 400 | strings | head -5
+          wait_web
+          ip=$(my_ip); echo "this Mac: $ip"
+          [ -n "$ip" ] || die "no network address to test from"
+          case $MODE in
+            production)
+              [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost/)" = 200 ] || die "nginx did not serve the site"
+              running anetbbs-nginx
+              # The web service itself stays on 127.0.0.1 behind nginx.
+              if curl -fsS -m 5 "http://$ip:5000/healthz" >/dev/null 2>&1; then die "web reachable past nginx"; fi ;;
+            behind)
+              wait_web "http://$ip:8080/healthz"
+              not_running anetbbs-nginx ;;
+            test)
+              if curl -fsS -m 5 "http://$ip:8080/healthz" >/dev/null 2>&1; then die "test install reachable from the network"; fi
+              not_running anetbbs-nginx ;;
+          esac
+          banner=$( (sleep 3) | nc 127.0.0.1 2233 | head -c 400 | strings | head -5 )
+          echo "$banner"; [ -n "$banner" ] || die "no telnet banner"
           ps -o user=,command= -ax | grep -E '[a]netbbs|[s]erve.py' | cut -c1-120
           if ps -o user=,command= -ax | grep -E '[s]erve.py|venv/bin/[a]netbbs' | grep -qv '^_anetbbs '; then
-            echo "FAIL: a BBS process runs as another account"; exit 1
+            die "a BBS process runs as another account"
           fi
           sudo ls -l /Library/Logs/anetbbs /var/log/anetbbs /Library/LaunchDaemons | grep -i anetbbs
 
       - name: Service buttons (sudo as the service account)
         run: |
-          set -x
+          . tools/macos/ci_lib.sh; set -x
           sudo -u _anetbbs sudo -n -l | grep -F 'kickstart -k system/anetbbs-web'
-          old=$(launchctl print system/anetbbs-web | awk '$1=="pid"{print $3}')
+          old=$(pid_of anetbbs-web)
           sudo -u _anetbbs sudo -n /bin/launchctl kickstart -k system/anetbbs-web
           sleep 5
-          new=$(launchctl print system/anetbbs-web | awk '$1=="pid"{print $3}')
-          [ -n "$new" ] && [ "$new" != "$old" ]
-          # Anything else is refused. (-l only asks; it runs nothing.)
-          # Each check is an if: bash -e ignores a failing "! command".
-          if sudo -u _anetbbs sudo -n -l /bin/launchctl bootout system/com.apple.sshd >/dev/null 2>&1; then
-            echo "FAIL: sudo would let the service account stop sshd"; exit 1
-          fi
-          if sudo -u _anetbbs sudo -n -l /bin/sh -c true >/dev/null 2>&1; then
-            echo "FAIL: sudo would give the service account a root shell"; exit 1
-          fi
+          new=$(pid_of anetbbs-web)
+          [ -n "$new" ] || die "anetbbs-web has no pid after the restart"
+          [ "$new" != "$old" ] || die "anetbbs-web was not restarted (pid $old)"
+          wait_web
+          refused /bin/launchctl bootout system/com.apple.sshd
+          refused /bin/sh -c true
+          refused /bin/launchctl kickstart -k system/com.apple.sshd
 
       - name: Update (sudo bash update-macos.sh)
         # Run from the checkout, which the service account may not enter
         # (/Users/runner is 750), just like a release unpacked in a home folder.
         run: |
+          . tools/macos/ci_lib.sh
           set -o pipefail   # so tee can't hide the updater's exit status
           sudo bash update-macos.sh 2>&1 | tee update.txt
           grep -q 'Code snapshot stored' update.txt
           grep -q 'Update Complete!' update.txt
-          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:5000/healthz && break; sleep 2; done
+          wait_web
           sudo ls -l /usr/local/anetbbs/data/backups/
 
       - name: Database restore (the web admin's helper)
         run: |
-          set -x
+          . tools/macos/ci_lib.sh; set -x
           # Expanded as root: the runner account can't list the BBS's data.
           B=$(sudo sh -c 'ls -1d /usr/local/anetbbs/data/backups/anetbbs-backup-*' | tail -1)
-          [ -n "$B" ]
+          [ -n "$B" ] || die "no backup to restore"
           sudo -u _anetbbs sudo -n /usr/local/libexec/anetbbs/run_restore.sh db "$B"
           for i in $(seq 1 60); do
             sudo grep -qE '^[^ ]+ (ok|fail) ' /usr/local/anetbbs/data/backups/.last-restore 2>/dev/null && break
             sleep 2
           done
           sudo cat /usr/local/anetbbs/data/backups/.last-restore
-          sudo grep -qE '^[^ ]+ ok database data/[^ ]+ restored' /usr/local/anetbbs/data/backups/.last-restore
-          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:5000/healthz && break; sleep 2; done
-          launchctl print system/anetbbs | grep -E '^\s*state = running'
+          sudo grep -qE '^[^ ]+ ok database data/[^ ]+ restored' /usr/local/anetbbs/data/backups/.last-restore \
+            || die "the restore did not report ok"
+          wait_web
+          running anetbbs
           sudo tail -20 /var/log/anetbbs/restore.log
 
       - name: Log trimming
         # The hourly job, run now with a tiny limit: the logs are copied
         # and emptied, and launchd's writer carries on in the emptied file.
         run: |
-          set -x
+          . tools/macos/ci_lib.sh; set -x
           sudo -u _anetbbs env ANETBBS_LOG_LIMIT=1 /bin/sh /usr/local/anetbbs/deploy/macos/rotate_logs.sh /Library/Logs/anetbbs
           sudo ls -l /Library/Logs/anetbbs
-          sudo test -f /Library/Logs/anetbbs/anetbbs-web.log.1.gz
+          sudo test -f /Library/Logs/anetbbs/anetbbs-web.log.1.gz || die "the web log was not trimmed"
           sudo -u _anetbbs sudo -n /bin/launchctl kickstart -k system/anetbbs-web
-          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:5000/healthz >/dev/null && break; sleep 2; done
+          wait_web
           sleep 3
           sz=$(sudo stat -f %z /Library/Logs/anetbbs/anetbbs-web.log)
           sudo head -c 300 /Library/Logs/anetbbs/anetbbs-web.log | strings | head -3
-          [ "$sz" -gt 0 ]
+          [ "$sz" -gt 0 ] || die "nothing written to the trimmed log"
           # Written from the start of the file, not past a hole.
-          [ "$(sudo head -c 1 /Library/Logs/anetbbs/anetbbs-web.log | od -An -tx1 | tr -d ' ')" != 00 ]
+          first=$(sudo head -c 1 /Library/Logs/anetbbs/anetbbs-web.log | od -An -tx1 | tr -d ' ')
+          [ "$first" != 00 ] || die "the log was written past a hole (not O_APPEND)"
 
       - name: Uninstall
         run: |
-          set -x
+          . tools/macos/ci_lib.sh; set -x
           printf '\n\n/usr/local/anetbbs\n' | sudo bash install-macos.sh --uninstall
-          # Each check is an if: bash -e ignores a failing "! command".
-          if id _anetbbs 2>/dev/null; then echo "FAIL: account left"; exit 1; fi
-          if ls /Library/LaunchDaemons | grep -i anetbbs; then echo "FAIL: LaunchDaemon left"; exit 1; fi
-          if launchctl print system/anetbbs-web >/dev/null 2>&1; then echo "FAIL: service still loaded"; exit 1; fi
-          [ ! -e /usr/local/anetbbs ] && [ ! -e /etc/sudoers.d/anetbbs ] && [ ! -e /usr/local/libexec/anetbbs ]
-          if curl -fsS http://127.0.0.1:5000/healthz 2>/dev/null; then echo "FAIL: web still answering"; exit 1; fi
+          if id _anetbbs 2>/dev/null; then die "account left"; fi
+          if ls /Library/LaunchDaemons | grep -i anetbbs; then die "LaunchDaemon left"; fi
+          for s in anetbbs-web anetbbs anetbbs-mrc-bridge anetbbs-binkp anetbbs-nginx; do not_running "$s"; done
+          absent /usr/local/anetbbs /etc/sudoers.d/anetbbs /usr/local/libexec/anetbbs \
+                 /usr/local/etc/anetbbs /var/db/anetbbs /Library/Logs/anetbbs /var/log/anetbbs \
+                 /opt/homebrew/etc/nginx/servers/anetbbs.conf /usr/local/bin/anetbbs
+          if curl -fsS -m 5 "http://127.0.0.1:$WEB_PORT/healthz" 2>/dev/null; then die "web still answering"; fi
 
       - name: Logs
         if: always()

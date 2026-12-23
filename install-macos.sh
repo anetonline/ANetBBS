@@ -75,10 +75,10 @@ ask_secret() {   # ask_secret VAR "prompt" -- blank means generate one
     if $USE_DEFAULTS; then eval "$1="; return; fi
     while :; do
         printf '  %s (leave blank to auto-generate): ' "$2"
-        stty -echo; read -r _p1; stty echo; echo
+        read -rs _p1; echo   # -s: not echoed (works without a terminal too)
         if [ -z "$_p1" ]; then eval "$1="; return; fi
         printf '  Confirm password: '
-        stty -echo; read -r _p2; stty echo; echo
+        read -rs _p2; echo
         if [ "$_p1" = "$_p2" ]; then eval "$1=\$_p1"; return; fi
         warn "Passwords didn't match. Try again."
     done
