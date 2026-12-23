@@ -14,6 +14,7 @@ import plistlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -143,10 +144,11 @@ class WorkflowTests(unittest.TestCase):
         # command of an && list: a check written either way never fails.
         text = self.WORKFLOW.read_text()
         job = text[text.index('\n  install:\n'):]
-        for line in job.splitlines():
+        for line in job.replace('\\\n', ' ').splitlines():
             code = line.split('#', 1)[0].strip()
             self.assertFalse(code.startswith('! '), line)
-            if code.startswith('[ ') and '&&' in code:
+            # "&& break" ends a retry loop; it is not a check.
+            if code.startswith('[ ') and '&&' in code and not code.endswith('&& break'):
                 self.fail(f'&& list as a check: {line}')
         self.assertIn('. tools/macos/ci_lib.sh', job)
         for mode in ('production', 'behind', 'test'):
@@ -156,6 +158,34 @@ class WorkflowTests(unittest.TestCase):
         r = subprocess.run(['bash', '-n', str(ROOT / 'tools' / 'macos' / 'ci_lib.sh')],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+
+class ManualGuideTests(unittest.TestCase):
+    """docs/INSTALL-MACOS-MANUAL.md is run on GitHub's Macs through
+    tools/macos/doc_steps.py: each section CI runs must still give a
+    script that parses."""
+    GUIDE = ROOT / 'docs' / 'INSTALL-MACOS-MANUAL.md'
+
+    def _script(self, section):
+        r = subprocess.run([sys.executable, str(ROOT / 'tools' / 'macos' / 'doc_steps.py'),
+                            str(self.GUIDE), section], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        p = subprocess.run(['bash', '-n'], input=r.stdout, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return r.stdout
+
+    def test_sections_ci_runs(self):
+        try_out = self._script('Try it without root')
+        # The two long-running commands start in the background.
+        self.assertEqual(try_out.count('echo $! >> "$DOC_PIDS"'), 2)
+        by_hand = self._script('Install it by hand')
+        self.assertIn('install-macos.sh" --service binkp on', by_hand)
+        self.assertNotIn('vX.Y.Z', by_hand)      # the download is a console block
+        self._script('Removing it')
+
+    def test_root_only_folder_is_never_entered(self):
+        # $SRC is under /var/root, which only root may enter.
+        self.assertNotIn('cd "$SRC"', self.GUIDE.read_text())
 
 
 class AsServiceTests(unittest.TestCase):

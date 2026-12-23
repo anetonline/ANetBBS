@@ -440,8 +440,10 @@ first boot, active by default, the same way `anetsims` already is —
 whatever the install is actually running on (x86-64 live server, or an
 aarch64 Raspberry Pi) with no sysop action needed. FreeBSD amd64 gets
 its own native build, `anetdraw-freebsd-x64`; there is no FreeBSD
-arm64 build yet. ANetSIMS ships only as a Linux program, so it is not
-added on FreeBSD (or Windows). Just open `/games/`
+arm64 build yet. On macOS the Linux builds can't run; a native
+`anetdraw-macos-arm64` comes with a later ANetDRAW release, and until
+then the door is not listed. ANetSIMS ships only as a Linux program, so
+it is not added on FreeBSD, macOS (or Windows). Just open `/games/`
 → **ANetDRAW** to draw — text/font/line/box/fill/shading tools, mouse
 support, TheDraw fonts, block ops, image import, ZMODEM, a gallery and
 a live shared wall.

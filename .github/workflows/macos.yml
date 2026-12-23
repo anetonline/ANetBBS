@@ -316,3 +316,107 @@ jobs:
         run: |
           sudo sh -c 'tail -n 40 /Library/Logs/anetbbs/*.log /var/log/anetbbs/*.log' 2>/dev/null || true
           tail -n 60 install.txt update.txt 2>/dev/null || true
+
+  manual:
+    # docs/INSTALL-MACOS-MANUAL.md, run as written: tools/macos/doc_steps.py
+    # turns each section's sh blocks into a script. The release tarball
+    # is made from this checkout (the guide's download step needs a
+    # published release, so it is the one part not run).
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      V: vCI
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Homebrew packages the guide installs
+        # Installed beforehand, with retries (download timeouts, and a link
+        # clash with the runner image's own Python), so the guide's own
+        # brew install lines find them already there.
+        run: |
+          for i in 1 2 3; do
+            brew install python@3.12 rsync lrzsz node nginx || true
+            [ -x /opt/homebrew/opt/python@3.12/bin/python3.12 ] && [ -x /opt/homebrew/bin/nginx ] \
+              && [ -x /opt/homebrew/bin/rsync ] && break
+            sleep 20
+          done
+          /opt/homebrew/opt/python@3.12/bin/python3.12 --version
+
+      - name: Scripts from the guide, and a release tarball
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/doc"
+          for sec in "Try it without root" "Install it by hand" "Removing it"; do
+            f="$RUNNER_TEMP/doc/$(echo "$sec" | tr ' ' _).sh"
+            python3 tools/macos/doc_steps.py docs/INSTALL-MACOS-MANUAL.md "$sec" > "$f"
+            echo "== $sec: $(wc -l < "$f") lines"
+          done
+          git archive --prefix="ANetBBS-$V/" -o "$RUNNER_TEMP/ANetBBS-$V.tar.gz" HEAD
+
+      - name: Try it without root
+        run: |
+          . tools/macos/ci_lib.sh
+          export DOC_PIDS=$RUNNER_TEMP/doc/pids DOC_LOG_DIR=$RUNNER_TEMP/doc
+          mkdir -p "$RUNNER_TEMP/try" && cd "$RUNNER_TEMP/try"
+          cp "$RUNNER_TEMP/ANetBBS-$V.tar.gz" .
+          bash "$RUNNER_TEMP/doc/Try_it_without_root.sh"
+          wait_web http://127.0.0.1:5000/healthz
+          for i in $(seq 1 20); do nc -z 127.0.0.1 2233 && break; sleep 2; done
+          banner=$( (sleep 3) | nc 127.0.0.1 2233 | head -c 400 | strings | head -5 )
+          echo "$banner"; [ -n "$banner" ] || die "no telnet banner"
+          if ps -o user=,command= -ax | grep -E '[s]erve.py|venv/bin/[a]netbbs' | grep -q '^root '; then die "something runs as root"; fi
+          kill $(cat "$DOC_PIDS"); sleep 3
+          if curl -fsS -m 3 http://127.0.0.1:5000/healthz 2>/dev/null; then die "try-out still running"; fi
+
+      - name: Install it by hand
+        run: |
+          . tools/macos/ci_lib.sh
+          mkdir -p "$RUNNER_TEMP/hand" && cd "$RUNNER_TEMP/hand"
+          cp "$RUNNER_TEMP/ANetBBS-$V.tar.gz" .
+          set -o pipefail   # so tee can't hide a failing step
+          bash "$RUNNER_TEMP/doc/Install_it_by_hand.sh" 2>&1 | tee hand.txt
+          set -x
+          running anetbbs-web; running anetbbs; running anetbbs-binkp; running anetbbs-nginx
+          launchctl print system/anetbbs-logrotate >/dev/null || die "log trimming not loaded"
+          wait_web
+          [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost/)" = 200 ] || die "nginx did not serve the site"
+          sudo grep -qx 'BINKP_ENABLED=true' /usr/local/anetbbs/.env || die "--service did not record binkp"
+          sudo -u _anetbbs sudo -n -l | grep -F 'kickstart -k system/anetbbs-web' || die "sudo rule missing"
+          [ "$(dscl . -read /Users/_anetbbs IsHidden | awk '{print $2}')" = 1 ] || die "account not hidden"
+          if ps -o user=,command= -ax | grep -E '[s]erve.py|venv/bin/[a]netbbs' | grep -qv '^_anetbbs '; then
+            die "a BBS process runs as another account"
+          fi
+
+      - name: update-macos.sh on the hand-made install
+        run: |
+          . tools/macos/ci_lib.sh
+          set -o pipefail
+          sudo bash "/var/root/anetbbs-release/ANetBBS-$V/update-macos.sh" 2>&1 | tee update.txt
+          grep -q 'Update Complete!' update.txt || die "update failed"
+          wait_web
+          running anetbbs; running anetbbs-binkp
+
+      - name: Removing it
+        run: |
+          . tools/macos/ci_lib.sh
+          bash "$RUNNER_TEMP/doc/Removing_it.sh"
+          set -x
+          if id _anetbbs 2>/dev/null; then die "account left"; fi
+          for s in anetbbs-web anetbbs anetbbs-binkp anetbbs-nginx anetbbs-logrotate; do not_running "$s"; done
+          absent /usr/local/anetbbs /Library/Logs/anetbbs
+          # Only root may look inside /var/root.
+          if sudo test -e /var/root/anetbbs-release; then die "release copy left"; fi
+          if ls /Library/LaunchDaemons | grep -i anetbbs; then die "LaunchDaemon left"; fi
+          if curl -fsS -m 3 http://127.0.0.1:5000/healthz 2>/dev/null; then die "web still answering"; fi
+
+      - name: Logs
+        if: always()
+        run: |
+          sudo sh -c 'tail -n 40 /Library/Logs/anetbbs/*.log /var/log/anetbbs/*.log' 2>/dev/null || true
+          tail -n 40 "$RUNNER_TEMP"/doc/doc_bg_*.log 2>/dev/null || true
