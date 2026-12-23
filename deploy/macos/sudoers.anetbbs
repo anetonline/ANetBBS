@@ -1,0 +1,44 @@
+# /etc/sudoers.d/anetbbs (macOS)
+#
+# Lets the ANetBBS web admin (running as the _anetbbs service account)
+# start, stop and restart its own launchd services, and run the two
+# root-owned helpers behind its Upgrade and Backups pages. The service
+# commands are spelled out in full: exactly the ones anetbbs/launchd.py
+# runs (tests/test_macos_deploy.py checks they match). The helpers take
+# arguments, and check every one themselves.
+#
+# Check it before installing: visudo -cf deploy/macos/sudoers.anetbbs
+
+Cmnd_Alias ANETBBS_SERVICES = \
+    /bin/launchctl bootout system/anetbbs, \
+    /bin/launchctl kickstart -k system/anetbbs, \
+    /bin/launchctl kickstart system/anetbbs, \
+    /bin/launchctl bootstrap system /Library/LaunchDaemons/anetbbs.plist, \
+    /bin/launchctl bootout system/anetbbs-web, \
+    /bin/launchctl kickstart -k system/anetbbs-web, \
+    /bin/launchctl kickstart system/anetbbs-web, \
+    /bin/launchctl bootstrap system /Library/LaunchDaemons/anetbbs-web.plist, \
+    /bin/launchctl bootout system/anetbbs-mrc-bridge, \
+    /bin/launchctl kickstart -k system/anetbbs-mrc-bridge, \
+    /bin/launchctl kickstart system/anetbbs-mrc-bridge, \
+    /bin/launchctl bootstrap system /Library/LaunchDaemons/anetbbs-mrc-bridge.plist, \
+    /bin/launchctl bootout system/anetbbs-finger, \
+    /bin/launchctl kickstart -k system/anetbbs-finger, \
+    /bin/launchctl kickstart system/anetbbs-finger, \
+    /bin/launchctl bootstrap system /Library/LaunchDaemons/anetbbs-finger.plist, \
+    /bin/launchctl bootout system/anetbbs-binkp, \
+    /bin/launchctl kickstart -k system/anetbbs-binkp, \
+    /bin/launchctl kickstart system/anetbbs-binkp, \
+    /bin/launchctl bootstrap system /Library/LaunchDaemons/anetbbs-binkp.plist, \
+    /bin/launchctl bootout system/anetbbs-mail, \
+    /bin/launchctl kickstart -k system/anetbbs-mail, \
+    /bin/launchctl kickstart system/anetbbs-mail, \
+    /bin/launchctl bootstrap system /Library/LaunchDaemons/anetbbs-mail.plist
+
+# /usr/local/libexec/anetbbs is root's, so the service user can't change
+# what these run (install-macos.sh / update-macos.sh install them).
+Cmnd_Alias ANETBBS_HELPERS = \
+    /usr/local/libexec/anetbbs/run_upgrade.sh *, \
+    /usr/local/libexec/anetbbs/run_restore.sh *
+
+_anetbbs ALL=(root) NOPASSWD: ANETBBS_SERVICES, ANETBBS_HELPERS

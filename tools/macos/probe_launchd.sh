@@ -48,6 +48,7 @@ for addr in ('127.0.0.1',):
 print('PATH', os.environ.get('PATH'), flush=True)
 while True:
     time.sleep(1)
+    print('tick', time.time(), flush=True)
 EOF
 sudo chmod 755 "$WORK"; sudo chmod 644 "$WORK/serve.py"
 
@@ -140,6 +141,17 @@ say rotate_files "$(ls -l $LOGDIR | tail -n +2 | awk '{print $1, $3, $5, $9}' | 
 sudo launchctl kickstart -k system/$LABEL; sleep 3
 say after_rotate_restart "$(sudo tail -n 2 $LOGDIR/probe.log | tr '\n' ' ')"
 
+# 9b. Does launchd open the log in append mode? Then emptying it in place
+#     (copy, then truncate) is safe: the next write lands at the new end.
+#     Without append mode the next write lands at the old offset, and the
+#     file jumps back to (at least) its old size.
+sleep 3
+_before=$(sudo stat -f %z "$LOGDIR/probe.log")
+sudo sh -c ": > '$LOGDIR/probe.log'"
+sleep 3
+_after=$(sudo stat -f %z "$LOGDIR/probe.log")
+say log_truncate "before=$_before after=$_after ($( [ "$_after" -lt "$_before" ] && echo append-mode-ok || echo NOT-append))"
+
 # 10. bootout (stop) and the plist still there.
 sudo launchctl bootout system/$LABEL; say bootout_rc $?
 sleep 2
@@ -148,5 +160,11 @@ say after_bootout "$(launchctl print system/$LABEL >/dev/null 2>&1; echo print_r
 # 11. Disk layout and tools the installer would rely on.
 say usr_local "$(ls -ld /usr/local 2>&1)"
 say tools "flock=$(command -v flock || echo none) gtimeout=$(command -v gtimeout || echo none) sysadminctl=$(command -v sysadminctl || echo none) dscl=$(command -v dscl)"
+say perl_setsid "$(/usr/bin/perl -MPOSIX -e 'my $p = fork(); if ($p == 0) { POSIX::setsid(); exec("/bin/sh", "-c", "ps -o pid=,pgid=,sess= -p \$\$ > /tmp/probe_setsid") } waitpid($p, 0); print "rc=$?"' 2>&1; sleep 1; echo " $(cat /tmp/probe_setsid 2>&1) parent_pgid=$(ps -o pgid= -p $$)")"
+rm -f /tmp/probe_shlock; shlock -f /tmp/probe_shlock -p $$; _l1=$?; shlock -f /tmp/probe_shlock -p 1; _l2=$?
+say shlock "first=$_l1 second=$_l2 (0 then 1 = works) $(command -v shlock)"
+say shasum "$(printf abc | shasum -a 256 | cut -d' ' -f1)"
+say lsof "$(command -v lsof) $(lsof -nP -Fn -p $$ 2>/dev/null | grep -c '^n')"
+say sudoers_includedir "$(sudo grep -n 'includedir' /etc/sudoers)"
 say sed_inplace "$(printf 'a\n' > /tmp/sedp && sed -i '' 's/a/b/' /tmp/sedp && cat /tmp/sedp)"
 exit 0

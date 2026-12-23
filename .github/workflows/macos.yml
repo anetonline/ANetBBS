@@ -10,6 +10,10 @@
 # it ends Intel support in September 2027; Apple's macOS 27 and GitHub's
 # runners drop Intel too.
 #
+# The install job runs the real installer on a throwaway Mac: install,
+# the service buttons' sudo rule, an update, a database restore through
+# the web admin's helper, log trimming, then uninstall.
+#
 # It runs only on the port branch and by hand, so it never gates main.
 
 name: macos
@@ -144,3 +148,106 @@ jobs:
       - name: Results
         if: always()
         run: grep '^PROBE ' probe.txt || true
+
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install (sudo bash install-macos.sh --defaults)
+        # Production mode on localhost: nginx in front, no certificate.
+        # The installer installs its own Homebrew formulae, as the runner
+        # user that owns Homebrew. Retried once, for download timeouts.
+        run: |
+          sudo bash install-macos.sh --defaults 2>&1 | tee install.txt \
+            || sudo bash install-macos.sh --defaults 2>&1 | tee install.txt
+          grep -q '== Installation Complete ==' install.txt
+
+      - name: Services up
+        run: |
+          set -x
+          for s in anetbbs-web anetbbs anetbbs-mrc-bridge; do
+            launchctl print system/$s | grep -E '^\s*(state|pid) ='   # works without root
+          done
+          dscl . -read /Users/_anetbbs UniqueID UserShell NFSHomeDirectory IsHidden
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:5000/healthz && break; sleep 2; done
+          curl -fsS -o /dev/null -w 'web via nginx: %{http_code}\n' http://localhost/
+          (sleep 3) | nc 127.0.0.1 2233 | head -c 400 | strings | head -5
+          ps -o user=,command= -ax | grep -E '[a]netbbs|[s]erve.py' | cut -c1-120
+          ! ps -o user=,command= -ax | grep -E '[s]erve.py|venv/bin/[a]netbbs' | grep -qv '^_anetbbs '
+          sudo ls -l /Library/Logs/anetbbs /var/log/anetbbs /Library/LaunchDaemons | grep -i anetbbs
+
+      - name: Service buttons (sudo as the service account)
+        run: |
+          set -x
+          sudo -u _anetbbs sudo -n -l | grep -F 'kickstart -k system/anetbbs-web'
+          old=$(launchctl print system/anetbbs-web | awk '$1=="pid"{print $3}')
+          sudo -u _anetbbs sudo -n /bin/launchctl kickstart -k system/anetbbs-web
+          sleep 5
+          new=$(launchctl print system/anetbbs-web | awk '$1=="pid"{print $3}')
+          [ -n "$new" ] && [ "$new" != "$old" ]
+          # Anything else is refused.
+          ! sudo -u _anetbbs sudo -n /bin/launchctl bootout system/com.apple.sshd 2>/dev/null
+          ! sudo -u _anetbbs sudo -n /bin/sh -c true 2>/dev/null
+
+      - name: Update (sudo bash update-macos.sh)
+        run: |
+          sudo bash update-macos.sh 2>&1 | tee update.txt
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:5000/healthz && break; sleep 2; done
+          sudo ls /usr/local/anetbbs/data/backups/
+
+      - name: Database restore (the web admin's helper)
+        run: |
+          set -x
+          B=$(sudo ls -d /usr/local/anetbbs/data/backups/anetbbs-backup-* | tail -1)
+          sudo -u _anetbbs sudo -n /usr/local/libexec/anetbbs/run_restore.sh db "$B"
+          for i in $(seq 1 60); do
+            sudo grep -qE '^[^ ]+ (ok|fail) ' /usr/local/anetbbs/data/backups/.last-restore 2>/dev/null && break
+            sleep 2
+          done
+          sudo cat /usr/local/anetbbs/data/backups/.last-restore
+          sudo grep -qE '^[^ ]+ ok database data/[^ ]+ restored' /usr/local/anetbbs/data/backups/.last-restore
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:5000/healthz && break; sleep 2; done
+          launchctl print system/anetbbs | grep -E '^\s*state = running'
+          sudo tail -20 /var/log/anetbbs/restore.log
+
+      - name: Log trimming
+        # The hourly job, run now with a tiny limit: the logs are copied
+        # and emptied, and launchd's writer carries on in the emptied file.
+        run: |
+          set -x
+          sudo -u _anetbbs env ANETBBS_LOG_LIMIT=1 /bin/sh /usr/local/anetbbs/deploy/macos/rotate_logs.sh /Library/Logs/anetbbs
+          sudo ls -l /Library/Logs/anetbbs
+          sudo test -f /Library/Logs/anetbbs/anetbbs-web.log.1.gz
+          sudo -u _anetbbs sudo -n /bin/launchctl kickstart -k system/anetbbs-web
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:5000/healthz >/dev/null && break; sleep 2; done
+          sleep 3
+          sz=$(sudo stat -f %z /Library/Logs/anetbbs/anetbbs-web.log)
+          sudo head -c 300 /Library/Logs/anetbbs/anetbbs-web.log | strings | head -3
+          [ "$sz" -gt 0 ]
+          # Written from the start of the file, not past a hole.
+          [ "$(sudo head -c 1 /Library/Logs/anetbbs/anetbbs-web.log | od -An -tx1 | tr -d ' ')" != 00 ]
+
+      - name: Uninstall
+        run: |
+          set -x
+          printf '\n\n/usr/local/anetbbs\n' | sudo bash install-macos.sh --uninstall
+          ! id _anetbbs 2>/dev/null
+          ! ls /Library/LaunchDaemons | grep -i anetbbs
+          ! launchctl print system/anetbbs-web 2>/dev/null
+          [ ! -e /usr/local/anetbbs ] && [ ! -e /etc/sudoers.d/anetbbs ] && [ ! -e /usr/local/libexec/anetbbs ]
+          ! curl -fsS http://127.0.0.1:5000/healthz 2>/dev/null
+
+      - name: Logs
+        if: always()
+        run: |
+          sudo tail -n 40 /Library/Logs/anetbbs/*.log /var/log/anetbbs/*.log 2>/dev/null || true
+          tail -n 60 install.txt update.txt 2>/dev/null || true
