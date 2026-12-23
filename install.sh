@@ -2111,6 +2111,9 @@ _door_rw_raw="$(as_service cat -- "$INSTALL_DIR/.env" 2>/dev/null \
     | sed -n 's/^[[:space:]]*DOOR_WRITE_PATHS[[:space:]]*=[[:space:]]*//p' \
     | tail -n 1 | tr -d '\r"'"'" || true)"
 DOOR_RWPATHS="-$INSTALL_DIR/doors -$INSTALL_DIR/vendor/games -$INSTALL_DIR/anetbbs/games/sbbs_doors"
+# Only the .env folders: the web unit may already write the whole install,
+# but not a door kept outside it.
+DOOR_EXTRA_RWPATHS=""
 read -r -a _door_rw_list <<< "${_door_rw_raw//,/ }"
 for _p in "${_door_rw_list[@]}"; do
     _p_real="$(realpath -m -- "$_p" 2>/dev/null || printf '%s' "$_p")"
@@ -2129,6 +2132,7 @@ for _p in "${_door_rw_list[@]}"; do
             continue ;;
     esac
     DOOR_RWPATHS="$DOOR_RWPATHS -$_p_real"
+    DOOR_EXTRA_RWPATHS="${DOOR_EXTRA_RWPATHS:+$DOOR_EXTRA_RWPATHS }-$_p_real"
 done
 unset _door_rw_raw _door_rw_list _p _p_real
 # and all paths are absolute so services work regardless of cwd.
@@ -2224,7 +2228,7 @@ ProtectControlGroups=yes
 # would break it. full still locks down /usr, /boot, /etc. Found in a
 # follow-up audit, same round that added the other directives above.
 ProtectSystem=full
-ReadWritePaths=$RWPATHS
+ReadWritePaths=$RWPATHS $DOOR_EXTRA_RWPATHS
 ExecStart=$VENV_DIR/bin/python $INSTALL_DIR/deploy/serve.py
 Restart=always
 RestartSec=5

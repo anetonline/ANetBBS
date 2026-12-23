@@ -411,7 +411,10 @@ folders (`vendor/games/`, for ANetSIMS, ANetDRAW and BotWars, and
 `DOOR_WRITE_PATHS` in `.env` (absolute paths, space or comma
 separated). Everything else under `/home` is read-only to it. Keep your
 doors under `doors/`, or, for a door kept elsewhere, add its folder to
-`DOOR_WRITE_PATHS` and run `update.sh`, which rewrites the unit. System
+`DOOR_WRITE_PATHS` and run `update.sh`. It writes the list to
+`/etc/systemd/system/anetbbs.service.d/20-door-write-paths.conf` on
+every run (folders outside the install also go to the web unit's
+`anetbbs-web.service.d/`), so don't edit that file by hand. System
 folders, the venv and any folder that holds the whole install are
 refused.
 

@@ -337,6 +337,9 @@ _door_rw_raw="$(as_service cat -- "$INSTALL_DIR/.env" 2>/dev/null \
     | sed -n 's/^[[:space:]]*DOOR_WRITE_PATHS[[:space:]]*=[[:space:]]*//p' \
     | tail -n 1 | tr -d '\r"'"'" || true)"
 DOOR_RWPATHS="-$INSTALL_DIR/doors -$INSTALL_DIR/vendor/games -$INSTALL_DIR/anetbbs/games/sbbs_doors"
+# Only the .env folders: the web unit may already write the whole install,
+# but not a door kept outside it.
+DOOR_EXTRA_RWPATHS=""
 read -r -a _door_rw_list <<< "${_door_rw_raw//,/ }"
 for _p in "${_door_rw_list[@]}"; do
     _p_real="$(realpath -m -- "$_p" 2>/dev/null || printf '%s' "$_p")"
@@ -355,6 +358,7 @@ for _p in "${_door_rw_list[@]}"; do
             continue ;;
     esac
     DOOR_RWPATHS="$DOOR_RWPATHS -$_p_real"
+    DOOR_EXTRA_RWPATHS="${DOOR_EXTRA_RWPATHS:+$DOOR_EXTRA_RWPATHS }-$_p_real"
 done
 unset _door_rw_raw _door_rw_list _p _p_real
 
@@ -1927,7 +1931,40 @@ _retrofit_unit_directives() {
 _retrofit_unit_directives /etc/systemd/system anetbbs-mail 20-anetbbs-hardening-v2.conf \
     "CapabilityBoundingSet=CAP_NET_BIND_SERVICE" \
     "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX"
+
 # (end of systemd hardening retrofit)
+# Door folders the services may write, in a drop-in of their own that is
+# rewritten on every run. The main anetbbs.service is written only when it
+# is missing and the hardening drop-in above only for a unit without
+# ProtectHome=, so a change to the door folders in either never reached an
+# existing install: telnet/SSH doors kept failing with "Read-only file
+# system" after the fix shipped, one folder at a time. systemd adds a
+# drop-in's ReadWritePaths= to the unit's own list, so this works on top
+# of whatever the main unit and the other drop-ins say. An empty list
+# removes the file.
+_write_door_paths_dropin() {
+    local unit_dir="$1" svc="$2" paths="$3"
+    local unit_file="$unit_dir/${svc}.service"
+    local managed="${unit_file}.d/20-door-write-paths.conf"
+    [[ -f "$unit_file" ]] || return 0
+    if [[ -z "${paths// /}" ]]; then
+        rm -f -- "$managed"
+        return 0
+    fi
+    mkdir -p "${unit_file}.d"
+    {
+        echo "# Managed by ANetBBS update.sh, rewritten on every run: the door"
+        echo "# folders this service may write (doors/, the bundled doors' save"
+        echo "# folders and DOOR_WRITE_PATHS in .env). Change DOOR_WRITE_PATHS,"
+        echo "# not this file."
+        echo "[Service]"
+        echo "ReadWritePaths=$paths"
+    } > "$managed"
+    ok "${svc}.service: door write folders set via 20-door-write-paths.conf"
+}
+_write_door_paths_dropin /etc/systemd/system anetbbs "$DOOR_RWPATHS"
+_write_door_paths_dropin /etc/systemd/system anetbbs-web "$DOOR_EXTRA_RWPATHS"
+
 
 # A prior fix for the 2026-10-27 outage (shipped as v1.1.56/v1.1.57)
 # wrote a separate 20-nonewprivileges-override.conf drop-in here,

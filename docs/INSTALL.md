@@ -468,9 +468,9 @@ restart anetbbs`.
   `data/`, `logs/`, `doors/`, the bundled doors' save folders
   (`vendor/games/`, `anetbbs/games/sbbs_doors/`) and the folders in
   `DOOR_WRITE_PATHS`. Before v1.2.9 it couldn't write `doors/` or the
-  bundled doors' folders either; run `update.sh` to
-  rewrite the unit. For a door kept outside `doors/`, add its folder
-  to `DOOR_WRITE_PATHS` in `.env` (absolute paths, space or comma
+  bundled doors' folders either; run `update.sh`, which adds them in
+  `anetbbs.service.d/20-door-write-paths.conf`. For a door kept outside
+  `doors/`, add its folder to `DOOR_WRITE_PATHS` in `.env` (absolute paths, space or comma
   separated), run `update.sh`, then check `bbs.log`: a door whose
   folder is still read-only gets a warning at launch that names the
   folder.

@@ -221,3 +221,121 @@ class ReadOnlyFolderWarningTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+# ── Existing installs: the managed drop-in ──────────────────────────────
+# update.sh writes anetbbs.service only when it is missing, and its
+# hardening drop-in only for a unit without ProtectHome=, so a change to
+# the unit text above never reached an existing install (the live
+# server's unit still listed data/ and logs/ plus a few doors added one
+# at a time). update.sh now rewrites 20-door-write-paths.conf every run.
+
+def _dropin_fn():
+    text = _script('update.sh')
+    start = text.index('_write_door_paths_dropin() {')
+    end = text.index('\n}\n', start) + 3
+    return text[start:end]
+
+
+def _run_dropin(unit_dir, svc, paths):
+    probe = ('set -euo pipefail\nok(){ echo "OK: $*"; }\n'
+             f'{_dropin_fn()}\n'
+             f'_write_door_paths_dropin {str(unit_dir)!r} {svc} {paths!r}\n')
+    r = subprocess.run(['bash', '-c', probe], capture_output=True, text=True,
+                       timeout=10)
+    assert r.returncode == 0, r.stderr
+
+
+@unittest.skipIf(shutil.which('bash') is None, 'needs bash')
+class DoorPathsDropinTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.conf = self.dir / 'anetbbs.service.d' / '20-door-write-paths.conf'
+
+    def test_update_calls_it_for_both_units(self):
+        text = _script('update.sh')
+        self.assertIn('_write_door_paths_dropin /etc/systemd/system anetbbs '
+                      '"$DOOR_RWPATHS"', text)
+        self.assertIn('_write_door_paths_dropin /etc/systemd/system anetbbs-web '
+                      '"$DOOR_EXTRA_RWPATHS"', text)
+        # After the block that sets the variables.
+        self.assertLess(text.index(_BLOCK_START),
+                        text.index('_write_door_paths_dropin /etc'))
+
+    def test_written_rewritten_and_removed(self):
+        (self.dir / 'anetbbs.service').write_text('[Service]\n')
+        _run_dropin(self.dir, 'anetbbs', '-/i/doors -/i/vendor/games')
+        self.assertIn('ReadWritePaths=-/i/doors -/i/vendor/games\n',
+                      self.conf.read_text())
+        _run_dropin(self.dir, 'anetbbs', '-/i/doors')
+        self.assertIn('ReadWritePaths=-/i/doors\n', self.conf.read_text())
+        self.assertNotIn('vendor', self.conf.read_text())
+        _run_dropin(self.dir, 'anetbbs', '')
+        self.assertFalse(self.conf.exists())
+
+    def test_no_unit_no_dropin(self):
+        _run_dropin(self.dir, 'anetbbs', '-/i/doors')
+        self.assertFalse(self.conf.parent.exists())
+
+    def test_web_gets_only_the_env_folders(self):
+        inst = self.dir / 'inst'
+        inst.mkdir()
+        text = _script('update.sh')
+        probe = ('set -euo pipefail\nwarn(){ :; }\nas_service(){ "$@"; }\n'
+                 f'INSTALL_DIR={str(inst)!r}\n_INSTALL_DIR_REAL={str(inst)!r}\n'
+                 f'{_door_block(text)}\nprintf "%s\\n" "$DOOR_EXTRA_RWPATHS"\n')
+        for env, want in (('', ''), ('DOOR_WRITE_PATHS=/srv/a,/srv/b\n', '-/srv/a -/srv/b')):
+            (inst / '.env').write_text(env)
+            r = subprocess.run(['bash', '-c', probe], capture_output=True,
+                               text=True, timeout=10)
+            self.assertEqual(r.stdout.strip(), want, r.stderr)
+
+
+@unittest.skipUnless(_user_systemd_ok() and shutil.which('systemctl'),
+                     'needs a user systemd manager and a home under /home')
+class RealDropinTests(unittest.TestCase):
+    """A real (user) unit shaped like the live one: ProtectHome=read-only
+    and a main-unit ReadWritePaths of data/ and logs/ only. With the
+    drop-in update.sh writes, a door can save under doors/ and the
+    bundled doors' folders; without it, it can't."""
+
+    def setUp(self):
+        base = Path(os.path.expanduser('~'), '.cache')
+        base.mkdir(exist_ok=True)
+        self.inst = Path(tempfile.mkdtemp(prefix='anetbbs-dropin-', dir=base))
+        for d in ('data', 'logs', 'doors/golf', 'vendor/games/anetsims/data',
+                  'anetbbs'):
+            (self.inst / d).mkdir(parents=True)
+        self.unit_dir = Path(os.path.expanduser('~'), '.config', 'systemd', 'user')
+        self.unit_dir.mkdir(parents=True, exist_ok=True)
+        self.svc = f'anetbbs-dropin-test-{os.getpid()}'
+        self.addCleanup(self._cleanup)
+
+    def _cleanup(self):
+        shutil.rmtree(self.unit_dir / f'{self.svc}.service.d', True)
+        (self.unit_dir / f'{self.svc}.service').unlink(missing_ok=True)
+        subprocess.run(['systemctl', '--user', 'daemon-reload'], timeout=30)
+        shutil.rmtree(self.inst, True)
+
+    def _try(self, rel):
+        i = self.inst
+        (self.unit_dir / f'{self.svc}.service').write_text(
+            '[Service]\nType=oneshot\nPrivateUsers=yes\n'
+            'ProtectHome=read-only\n'
+            f'ReadWritePaths={i}/data {i}/logs\n'
+            f'ExecStart=/usr/bin/touch {i}/{rel}\n')
+        subprocess.run(['systemctl', '--user', 'daemon-reload'], check=True, timeout=30)
+        r = subprocess.run(['systemctl', '--user', 'start', self.svc],
+                           capture_output=True, text=True, timeout=60)
+        return r.returncode == 0
+
+    def test_dropin_adds_to_the_main_units_list(self):
+        self.assertFalse(self._try('doors/golf/before.dat'),
+                         'main unit alone should not allow doors/')
+        rw, _ = _run_block(_door_block(_script('update.sh')), self.inst, None)
+        _run_dropin(self.unit_dir, self.svc, rw)
+        self.assertTrue(self._try('doors/golf/scores.dat'))
+        self.assertTrue(self._try('vendor/games/anetsims/data/sysop_x.dat'))
+        self.assertTrue(self._try('data/x'))
+        self.assertFalse(self._try('anetbbs/injected.py'))
