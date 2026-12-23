@@ -15,9 +15,9 @@ from unittest import mock
 
 from anetbbs import launchd, runtime
 
-RUNNING = """system/online.a-net.anetbbs-web = {
+RUNNING = """system/anetbbs-web = {
 \tactive count = 1
-\tpath = /Library/LaunchDaemons/online.a-net.anetbbs-web.plist
+\tpath = /Library/LaunchDaemons/anetbbs-web.plist
 \ttype = LaunchDaemon
 \tstate = running
 
@@ -29,7 +29,7 @@ RUNNING = """system/online.a-net.anetbbs-web = {
 }
 """
 
-SPAWN_SCHEDULED = """system/online.a-net.anetbbs-web = {
+SPAWN_SCHEDULED = """system/anetbbs-web = {
 \tstate = spawn scheduled
 \tprogram = /usr/local/anetbbs/.venv/bin/python
 \tusername = _anetbbs
@@ -59,9 +59,9 @@ class RuntimeDetectTests(unittest.TestCase):
 
     def test_restart_hint_names_the_launchctl_command(self):
         self.assertEqual(runtime.restart_command('anetbbs-web', runtime='launchd'),
-                         'sudo launchctl kickstart -k system/online.a-net.anetbbs-web')
+                         'sudo launchctl kickstart -k system/anetbbs-web')
         self.assertEqual(runtime.restart_command('anetbbs.service', runtime='launchd'),
-                         'sudo launchctl kickstart -k system/online.a-net.anetbbs')
+                         'sudo launchctl kickstart -k system/anetbbs')
 
 
 class LaunchdModuleTests(unittest.TestCase):
@@ -70,13 +70,13 @@ class LaunchdModuleTests(unittest.TestCase):
                          {'anetbbs', 'anetbbs-web', 'anetbbs-mrc-bridge',
                           'anetbbs-finger', 'anetbbs-binkp', 'anetbbs-mail'})
         for unit, name in launchd.SERVICES.items():
-            self.assertEqual(name, 'online.a-net.' + unit)
+            self.assertEqual(name, unit)
             self.assertTrue(launchd.description(unit))
         self.assertIsNone(launchd.label('sshd'))
 
     def test_paths(self):
         self.assertEqual(launchd.plist_path('anetbbs-web'),
-                         '/Library/LaunchDaemons/online.a-net.anetbbs-web.plist')
+                         '/Library/LaunchDaemons/anetbbs-web.plist')
         self.assertEqual(launchd.log_path('anetbbs-web'), '/Library/Logs/anetbbs/anetbbs-web.log')
 
     def test_running_service(self):
@@ -109,11 +109,11 @@ class LaunchdModuleTests(unittest.TestCase):
     def test_status_reads_without_sudo(self):
         calls = []
         launchd.status('anetbbs-binkp', run=_runner(RUNNING, calls=calls))
-        self.assertEqual(calls, [['/bin/launchctl', 'print', 'system/online.a-net.anetbbs-binkp']])
+        self.assertEqual(calls, [['/bin/launchctl', 'print', 'system/anetbbs-binkp']])
 
     def test_change_commands(self):
-        t = 'system/online.a-net.anetbbs'
-        plist = '/Library/LaunchDaemons/online.a-net.anetbbs.plist'
+        t = 'system/anetbbs'
+        plist = '/Library/LaunchDaemons/anetbbs.plist'
         self.assertEqual(launchd.change_command('anetbbs', 'stop', True),
                          ['/bin/launchctl', 'bootout', t])
         self.assertEqual(launchd.change_command('anetbbs', 'restart', True),
@@ -179,7 +179,7 @@ class ControlCenterLaunchdTests(unittest.TestCase):
 
     def test_display_name_is_the_label(self):
         self.assertEqual(self.control.unit_display_name('anetbbs-binkp'),
-                         'online.a-net.anetbbs-binkp')
+                         'anetbbs-binkp')
 
     def test_restart_runs_sudo_launchctl(self):
         calls = []
@@ -194,7 +194,7 @@ class ControlCenterLaunchdTests(unittest.TestCase):
             ok, _out, _err = self.control._change_state('anetbbs-binkp', 'restart')
         self.assertTrue(ok)
         self.assertEqual(calls, [['sudo', '-n', '/bin/launchctl', 'kickstart', '-k',
-                                  'system/online.a-net.anetbbs-binkp']])
+                                  'system/anetbbs-binkp']])
 
     def test_web_restarting_itself_is_detached(self):
         with mock.patch.object(launchd, 'status',
@@ -208,7 +208,7 @@ class ControlCenterLaunchdTests(unittest.TestCase):
         run.assert_not_called()
         args = popen.call_args[0][0]
         self.assertEqual(args[-6:], ['sudo', '-n', '/bin/launchctl', 'kickstart', '-k',
-                                     'system/online.a-net.anetbbs-web'])
+                                     'system/anetbbs-web'])
         self.assertTrue(popen.call_args[1]['start_new_session'])
 
     def test_unknown_unit_is_refused(self):

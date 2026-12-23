@@ -4,7 +4,7 @@
 # PROBE <name>: <result>; nothing here is assumed, each is tried for real.
 # Not for a sysop's Mac: it creates a user and a system service.
 set -u
-LABEL=online.a-net.anetbbs-probe
+LABEL=anetbbs-probe
 PLIST=/Library/LaunchDaemons/$LABEL.plist
 USER_NAME=_anetbbsprobe
 LOGDIR=/Library/Logs/anetbbs-probe

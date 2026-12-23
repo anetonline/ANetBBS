@@ -25,9 +25,10 @@ import re
 import subprocess
 from collections import deque
 
-# unit (the name the rest of ANetBBS uses, as on Linux) -> launchd label.
-LABEL_PREFIX = 'online.a-net.'
-SERVICES = {unit: LABEL_PREFIX + unit for unit in (
+# unit (the name the rest of ANetBBS uses) -> launchd label. The labels are
+# the Linux/FreeBSD service names themselves, so commands and docs read the
+# same on every system (launchd only needs a label to be unique).
+SERVICES = {unit: unit for unit in (
     'anetbbs', 'anetbbs-web', 'anetbbs-mrc-bridge',
     'anetbbs-finger', 'anetbbs-binkp', 'anetbbs-mail')}
 
