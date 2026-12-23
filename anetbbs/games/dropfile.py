@@ -59,6 +59,23 @@ def _one_line(text, default=''):
 
 INT16_MAX = 32767
 
+# Access levels written to the classic formats. The environment
+# (BBS_SECURITY) and the %S token use 255 for a sysop instead; each
+# value is left as doors have been reading it.
+SYSOP_LEVEL = 200
+USER_LEVEL = 50
+
+
+def _save(output_path, content, encoding='cp437'):
+    """Write a drop file. The classic formats are CP437, what DOS-era
+    doors and door kits read (an accented BBS name in UTF-8 came out as
+    two wrong characters); a character CP437 lacks becomes "?".
+    BBSDEV.DRP is UTF-8, as its spec says."""
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    with open(output_path, 'w', encoding=encoding, errors='replace',
+              newline='') as f:
+        f.write(content)
+
 # Subscription expiration for formats that have one: ANetBBS accounts
 # don't expire. See generate_door_sys_gap().
 NO_EXPIRY_DATE = '12/31/37'
@@ -122,7 +139,7 @@ def generate_door_sys(user, node_number, minutes_remaining=60, bbs_name='ANetBBS
     first_name = parts[0]
     last_name = parts[1] if len(parts) > 1 else ''
 
-    security_level = 200 if _u(user, 'is_admin') else 50
+    security_level = SYSOP_LEVEL if _u(user, 'is_admin') else USER_LEVEL
     # Pascal BYTE holds 0-255; many DOS doors store times-called in a BYTE.
     # login_count above 255 causes a range-check error (Turbo Pascal error 201)
     # in games that read DOOR.SYS line 14 into a BYTE variable.
@@ -209,9 +226,7 @@ def generate_door_sys(user, node_number, minutes_remaining=60, bbs_name='ANetBBS
     content = '\r\n'.join(lines) + '\r\n'
 
     if output_path:
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        with open(output_path, 'w', encoding='utf-8', newline='') as f:
-            f.write(content)
+        _save(output_path, content)
 
     return content
 
@@ -287,7 +302,7 @@ def generate_door_sys_gap(user, node_number, minutes_remaining=60, bbs_name='ANe
     _cols, rows = _screen(window_size, default=(80, 25))
     # MM/DD/YY, as the GAP spec and Synchronet write it.
     last_call = _last_call(user)
-    security_level = 200 if _u(user, 'is_admin') else 50
+    security_level = SYSOP_LEVEL if _u(user, 'is_admin') else USER_LEVEL
     login_count = min(_u(user, 'login_count') or 1, 255)
 
     lines = [
@@ -329,9 +344,7 @@ def generate_door_sys_gap(user, node_number, minutes_remaining=60, bbs_name='ANe
     content = '\r\n'.join(lines) + '\r\n'
 
     if output_path:
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        with open(output_path, 'w', encoding='utf-8', newline='') as f:
-            f.write(content)
+        _save(output_path, content)
 
     return content
 
@@ -363,7 +376,7 @@ def generate_dorinfo(user, node_number, minutes_remaining=60, bbs_name='ANetBBS'
     sysop_parts = (_one_line(sysop_name) or 'Sysop User').split(None, 1)
     if len(sysop_parts) < 2:
         sysop_parts.append('')
-    security_level = 200 if _u(user, 'is_admin') else 50
+    security_level = SYSOP_LEVEL if _u(user, 'is_admin') else USER_LEVEL
 
     # COM1 + 38400 baud — same FOSSIL/non-local rationale as DOOR.SYS above.
     lines = [
@@ -385,9 +398,7 @@ def generate_dorinfo(user, node_number, minutes_remaining=60, bbs_name='ANetBBS'
     content = '\r\n'.join(lines) + '\r\n'
 
     if output_path:
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        with open(output_path, 'w', encoding='utf-8', newline='') as f:
-            f.write(content)
+        _save(output_path, content)
 
     return content
 
@@ -429,7 +440,7 @@ def generate_door32(user, node_number, minutes_remaining=60, bbs_name='ANetBBS',
     last_name = parts[1] if len(parts) > 1 else ''
     full_name = f'{first_name} {last_name}'.strip()
 
-    security_level = 200 if _u(user, 'is_admin') else 50
+    security_level = SYSOP_LEVEL if _u(user, 'is_admin') else USER_LEVEL
 
     # Comm type and handle selection:
     # DOS doors (door_dos) → type 1 / handle 0: FOSSIL on COM1 via TCP nullmodem.
@@ -464,9 +475,7 @@ def generate_door32(user, node_number, minutes_remaining=60, bbs_name='ANetBBS',
     content = '\r\n'.join(lines) + '\r\n'
 
     if output_path:
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        with open(output_path, 'w', encoding='utf-8', newline='') as f:
-            f.write(content)
+        _save(output_path, content)
 
     return content
 
@@ -516,7 +525,7 @@ def generate_chain_txt(user, node_number, minutes_remaining=60, bbs_name='ANetBB
     first_name = parts[0]
     last_name = parts[1] if len(parts) > 1 else ''
 
-    security_level = 200 if _u(user, 'is_admin') else 50
+    security_level = SYSOP_LEVEL if _u(user, 'is_admin') else USER_LEVEL
     # OpenDoors reads line 16 into a 16-bit value before dividing by 60,
     # so more than 32767 seconds wraps (547 minutes came out as -545, and
     # an unlimited caller as 347). Synchronet caps it the same way.
@@ -564,9 +573,7 @@ def generate_chain_txt(user, node_number, minutes_remaining=60, bbs_name='ANetBB
     content = '\r\n'.join(lines) + '\r\n'
 
     if output_path:
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        with open(output_path, 'w', encoding='utf-8', newline='') as f:
-            f.write(content)
+        _save(output_path, content)
 
     return content
 
@@ -600,7 +607,7 @@ def generate_sfdoors_dat(user, node_number, minutes_remaining=60, bbs_name='ANet
         String content of the drop file
     """
     del bbs_name  # not part of SFDOORS.DAT's own field set
-    security_level = 200 if _u(user, 'is_admin') else 50
+    security_level = SYSOP_LEVEL if _u(user, 'is_admin') else USER_LEVEL
 
     lines = [
         str(_u(user, 'id') or 0),      # 1: User number
@@ -645,9 +652,7 @@ def generate_sfdoors_dat(user, node_number, minutes_remaining=60, bbs_name='ANet
     content = '\r\n'.join(lines) + '\r\n'
 
     if output_path:
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        with open(output_path, 'w', encoding='utf-8', newline='') as f:
-            f.write(content)
+        _save(output_path, content)
 
     return content
 
@@ -726,7 +731,7 @@ def generate_bbsdev_drp(user, node_number, minutes_remaining=60, bbs_name='ANetB
     # Line 4 is cleaned for the spec; line 5, the stable key doors file
     # saved games under, is the plain user id and never changes.
     username = _bbsdev_text(_u(user, 'username'), 'User')
-    security_level = 100 if _u(user, 'is_admin') else 50
+    security_level = USER_LEVEL  # admins get the 'sysop' role on line 17
 
     # Line 11 (time of logoff) is a real deadline TIMESTAMP per spec
     # (RFC 3339 UTC), not a relative minute/second count like every
@@ -778,9 +783,7 @@ def generate_bbsdev_drp(user, node_number, minutes_remaining=60, bbs_name='ANetB
     content = '\r\n'.join(lines) + '\r\n'
 
     if output_path:
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        with open(output_path, 'w', encoding='utf-8', newline='') as f:
-            f.write(content)
+        _save(output_path, content, 'utf-8')  # the spec's encoding
 
     return content
 
