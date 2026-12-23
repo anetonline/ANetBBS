@@ -40,16 +40,22 @@ class TeeTests(unittest.TestCase):
         self.log = os.path.join(self.tmp, 'logs', 'door_x_node1.log')
 
     def _run(self, chunks, closed=False):
-        r, w = os.pipe()
+        # Feed the tee from a regular file, not a pipe. With a pipe, this
+        # thread would write while the tee reads, and once another test in
+        # the run has imported web_app (eventlet.monkey_patch), threads
+        # are green: a write that fills the pipe blocks the whole process
+        # and the tee never runs. A file reads to EOF without a writer.
+        src = os.path.join(self.tmp, 'stderr.%d' % len(os.listdir(self.tmp)))
+        with open(src, 'wb') as f:
+            for c in chunks:
+                f.write(c)
+        r = os.open(src, os.O_RDONLY)
         shown = []
         sess = SimpleNamespace(_closed=closed)
         t = threading.Thread(target=door_runner._stderr_tee,
                              args=(1, r, shown.append, self.log, b'=== hdr\n'),
                              kwargs={'door_session': sess, 'slug': 'x'})
         t.start()
-        for c in chunks:
-            os.write(w, c)
-        os.close(w)
         t.join(5)
         self.assertFalse(t.is_alive())
         return b''.join(shown)
