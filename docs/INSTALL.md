@@ -465,8 +465,10 @@ restart anetbbs`.
   files" over SSH/telnet/rlogin** → this isn't a file-permission
   problem, so `chmod` won't help. The SSH/telnet/rlogin unit
   (`anetbbs.service`) has a systemd sandbox and may write only
-  `data/`, `logs/`, `doors/` and the folders in `DOOR_WRITE_PATHS`.
-  Before v1.2.9 it couldn't write `doors/` either; run `update.sh` to
+  `data/`, `logs/`, `doors/`, the bundled doors' save folders
+  (`vendor/games/`, `anetbbs/games/sbbs_doors/`) and the folders in
+  `DOOR_WRITE_PATHS`. Before v1.2.9 it couldn't write `doors/` or the
+  bundled doors' folders either; run `update.sh` to
   rewrite the unit. For a door kept outside `doors/`, add its folder
   to `DOOR_WRITE_PATHS` in `.env` (absolute paths, space or comma
   separated), run `update.sh`, then check `bbs.log`: a door whose

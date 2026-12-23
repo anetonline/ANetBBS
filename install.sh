@@ -2101,14 +2101,16 @@ esac
 # ProtectHome=read-only (a /home install) everything else is read-only
 # to it, while the web unit may write the whole tree. A door that saves
 # in its own folder then worked from the web terminal but failed over
-# telnet/SSH with "Read-only file system". doors/ is always allowed;
-# DOOR_WRITE_PATHS in .env (absolute paths, space or comma separated)
+# telnet/SSH with "Read-only file system". doors/ is always allowed, and
+# so are the two bundled-door folders inside the code tree that hold
+# game saves (vendor/games: ANetSIMS, ANetDRAW, BotWars;
+# anetbbs/games/sbbs_doors: the Synchronet doors' data). DOOR_WRITE_PATHS in .env (absolute paths, space or comma separated)
 # adds door folders kept elsewhere. A leading "-" tells systemd to skip
 # a path that does not exist instead of failing the unit.
 _door_rw_raw="$(as_service cat -- "$INSTALL_DIR/.env" 2>/dev/null \
     | sed -n 's/^[[:space:]]*DOOR_WRITE_PATHS[[:space:]]*=[[:space:]]*//p' \
     | tail -n 1 | tr -d '\r"'"'" || true)"
-DOOR_RWPATHS="-$INSTALL_DIR/doors"
+DOOR_RWPATHS="-$INSTALL_DIR/doors -$INSTALL_DIR/vendor/games -$INSTALL_DIR/anetbbs/games/sbbs_doors"
 read -r -a _door_rw_list <<< "${_door_rw_raw//,/ }"
 for _p in "${_door_rw_list[@]}"; do
     _p_real="$(realpath -m -- "$_p" 2>/dev/null || printf '%s' "$_p")"

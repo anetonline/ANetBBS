@@ -405,7 +405,9 @@ new door's save files.
 A door may also save in its own folder. On a Linux install that uses
 the systemd services, the telnet/SSH/rlogin service (`anetbbs.service`)
 runs with a sandbox, so it can write only where its unit allows:
-`data/`, `logs/`, everything under `doors/`, and any folder listed in
+`data/`, `logs/`, everything under `doors/`, the bundled doors' save
+folders (`vendor/games/`, for ANetSIMS, ANetDRAW and BotWars, and
+`anetbbs/games/sbbs_doors/`), and any folder listed in
 `DOOR_WRITE_PATHS` in `.env` (absolute paths, space or comma
 separated). Everything else under `/home` is read-only to it. Keep your
 doors under `doors/`, or, for a door kept elsewhere, add its folder to
@@ -415,7 +417,8 @@ refused.
 
 Before v1.2.9 that unit could write only `data/` and `logs/`, while the
 web terminal's unit could write the whole install. A door that saved
-in its own folder under `doors/` then worked from the web terminal but
+in its own folder (under `doors/`, or a bundled one such as ANetSIMS)
+then worked from the web terminal but
 failed over telnet/SSH with `EROFS` ("Read-only file system", errno
 30), which many doors report only as a vague "check the game files".
 Running `update.sh` applies the wider rule. When a door's folder still

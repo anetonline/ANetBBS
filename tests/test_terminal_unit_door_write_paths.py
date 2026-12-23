@@ -83,20 +83,23 @@ class DoorWritePathsResolutionTests(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.inst = os.path.join(self.tmp, 'anetbbs')
         os.makedirs(self.inst)
+        # doors/ plus the bundled doors' save folders in the code tree.
+        self.base = (f'-{self.inst}/doors -{self.inst}/vendor/games '
+                     f'-{self.inst}/anetbbs/games/sbbs_doors')
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_doors_folder_always_allowed(self):
         rw, warns = _run_block(self.block, self.inst, None)
-        self.assertEqual(rw, f'-{self.inst}/doors')
+        self.assertEqual(rw, self.base)
         self.assertEqual(warns, [])
 
     def test_extra_folders_from_env(self):
         rw, warns = _run_block(
             self.block, self.inst,
             'FOO=1\nDOOR_WRITE_PATHS="/srv/doors, /opt/games/golf"\n')
-        self.assertEqual(rw, f'-{self.inst}/doors -/srv/doors -/opt/games/golf')
+        self.assertEqual(rw, self.base + ' -/srv/doors -/opt/games/golf')
         self.assertEqual(warns, [])
 
     def test_unsafe_entries_are_refused(self):
@@ -104,7 +107,7 @@ class DoorWritePathsResolutionTests(unittest.TestCase):
                self.tmp, f'{os.path.realpath(self.inst)}/venv/lib']
         rw, warns = _run_block(self.block, self.inst,
                                'DOOR_WRITE_PATHS=' + ' '.join(bad) + '\n')
-        self.assertEqual(rw, f'-{self.inst}/doors')
+        self.assertEqual(rw, self.base)
         self.assertEqual(len(warns), len(bad), warns)
 
 
@@ -134,7 +137,8 @@ class RealSystemdTests(unittest.TestCase):
         base = os.path.join(os.path.expanduser('~'), '.cache')
         os.makedirs(base, exist_ok=True)
         self.inst = tempfile.mkdtemp(prefix='anetbbs-rw-', dir=base)
-        for d in ('data', 'logs', 'doors/golf', 'anetbbs'):
+        for d in ('data', 'logs', 'doors/golf', 'anetbbs/games/sbbs_doors/data',
+                  'vendor/games/anetsims/data'):
             os.makedirs(os.path.join(self.inst, d))
 
     def tearDown(self):
@@ -168,6 +172,14 @@ class RealSystemdTests(unittest.TestCase):
             self.assertIn('Read-only file system', err)
             ok, _ = self._touch_in_unit(rw, 'data/x')
             self.assertTrue(ok, script)
+            # Bundled doors that save in the code tree (ANetSIMS, the
+            # Synchronet doors) can save too; the Python code stays read-only.
+            for rel in ('vendor/games/anetsims/data/sysop_x.dat',
+                        'anetbbs/games/sbbs_doors/data/x.json'):
+                ok, err = self._touch_in_unit(rw, rel)
+                self.assertTrue(ok, f'{script}: {rel}: {err}')
+            ok, err = self._touch_in_unit(rw, 'anetbbs/games/injected.py')
+            self.assertFalse(ok, f'{script}: code folder was writable')
 
 
 class ReadOnlyFolderWarningTests(unittest.TestCase):
