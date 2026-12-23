@@ -167,6 +167,7 @@ jobs:
         # The installer installs its own Homebrew formulae, as the runner
         # user that owns Homebrew. Retried once, for download timeouts.
         run: |
+          set -o pipefail   # so tee can't hide the installer's exit status
           sudo bash install-macos.sh --defaults 2>&1 | tee install.txt \
             || sudo bash install-macos.sh --defaults 2>&1 | tee install.txt
           grep -q '== Installation Complete ==' install.txt
@@ -182,7 +183,9 @@ jobs:
           curl -fsS -o /dev/null -w 'web via nginx: %{http_code}\n' http://localhost/
           (sleep 3) | nc 127.0.0.1 2233 | head -c 400 | strings | head -5
           ps -o user=,command= -ax | grep -E '[a]netbbs|[s]erve.py' | cut -c1-120
-          ! ps -o user=,command= -ax | grep -E '[s]erve.py|venv/bin/[a]netbbs' | grep -qv '^_anetbbs '
+          if ps -o user=,command= -ax | grep -E '[s]erve.py|venv/bin/[a]netbbs' | grep -qv '^_anetbbs '; then
+            echo "FAIL: a BBS process runs as another account"; exit 1
+          fi
           sudo ls -l /Library/Logs/anetbbs /var/log/anetbbs /Library/LaunchDaemons | grep -i anetbbs
 
       - name: Service buttons (sudo as the service account)
@@ -194,13 +197,23 @@ jobs:
           sleep 5
           new=$(launchctl print system/anetbbs-web | awk '$1=="pid"{print $3}')
           [ -n "$new" ] && [ "$new" != "$old" ]
-          # Anything else is refused.
-          ! sudo -u _anetbbs sudo -n /bin/launchctl bootout system/com.apple.sshd 2>/dev/null
-          ! sudo -u _anetbbs sudo -n /bin/sh -c true 2>/dev/null
+          # Anything else is refused. (-l only asks; it runs nothing.)
+          # Each check is an if: bash -e ignores a failing "! command".
+          if sudo -u _anetbbs sudo -n -l /bin/launchctl bootout system/com.apple.sshd >/dev/null 2>&1; then
+            echo "FAIL: sudo would let the service account stop sshd"; exit 1
+          fi
+          if sudo -u _anetbbs sudo -n -l /bin/sh -c true >/dev/null 2>&1; then
+            echo "FAIL: sudo would give the service account a root shell"; exit 1
+          fi
 
       - name: Update (sudo bash update-macos.sh)
+        # Run from the checkout, which the service account may not enter
+        # (/Users/runner is 750), just like a release unpacked in a home folder.
         run: |
+          set -o pipefail   # so tee can't hide the updater's exit status
           sudo bash update-macos.sh 2>&1 | tee update.txt
+          grep -q 'Code snapshot stored' update.txt
+          grep -q 'Update Complete!' update.txt
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:5000/healthz && break; sleep 2; done
           sudo ls -l /usr/local/anetbbs/data/backups/
 
@@ -242,11 +255,12 @@ jobs:
         run: |
           set -x
           printf '\n\n/usr/local/anetbbs\n' | sudo bash install-macos.sh --uninstall
-          ! id _anetbbs 2>/dev/null
-          ! ls /Library/LaunchDaemons | grep -i anetbbs
-          ! launchctl print system/anetbbs-web 2>/dev/null
+          # Each check is an if: bash -e ignores a failing "! command".
+          if id _anetbbs 2>/dev/null; then echo "FAIL: account left"; exit 1; fi
+          if ls /Library/LaunchDaemons | grep -i anetbbs; then echo "FAIL: LaunchDaemon left"; exit 1; fi
+          if launchctl print system/anetbbs-web >/dev/null 2>&1; then echo "FAIL: service still loaded"; exit 1; fi
           [ ! -e /usr/local/anetbbs ] && [ ! -e /etc/sudoers.d/anetbbs ] && [ ! -e /usr/local/libexec/anetbbs ]
-          ! curl -fsS http://127.0.0.1:5000/healthz 2>/dev/null
+          if curl -fsS http://127.0.0.1:5000/healthz 2>/dev/null; then echo "FAIL: web still answering"; exit 1; fi
 
       - name: Logs
         if: always()

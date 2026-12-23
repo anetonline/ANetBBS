@@ -57,11 +57,22 @@ REGISTRY_HOST_DEFAULT=bbs.a-net.fyi
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
 # Run a command as the service user (never as root), with its own HOME.
-as_service() { sudo -u "$SERVICE_USER" -H -- "$@"; }
+# sudo keeps the caller's working directory, and on macOS that is often
+# one the service account may not enter (home folders are 750, and so is
+# a release unpacked in one): Homebrew's rsync then fails outright with
+# "getcwd(): Permission denied". So the command runs from / unless the
+# caller deliberately moved into the install folder or /tmp itself.
+as_service() {
+    case "$PWD/" in
+        "${INSTALL_DIR:-/nonexistent}"/*|/tmp/|/private/tmp/)
+            sudo -u "$SERVICE_USER" -H -- "$@" ;;
+        *)  (cd / && sudo -u "$SERVICE_USER" -H -- "$@") ;;
+    esac
+}
 
 # Homebrew refuses to run as root: run it as the account that owns it.
 BREW_USER=$(stat -f %Su "$BREW_PREFIX" 2>/dev/null || true)
-as_brew() { sudo -u "$BREW_USER" -H -- "$BREW" "$@"; }
+as_brew() { (cd / && sudo -u "$BREW_USER" -H -- "$BREW" "$@"); }
 
 # Homebrew must already be installed; this never installs it.
 require_homebrew() {

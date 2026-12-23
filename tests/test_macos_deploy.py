@@ -109,7 +109,7 @@ class ScriptTests(unittest.TestCase):
 
     def test_brew_never_runs_as_root(self):
         common = SCRIPTS['common.sh'].read_text()
-        self.assertIn('as_brew() { sudo -u "$BREW_USER" -H -- "$BREW" "$@"; }', common)
+        self.assertIn('as_brew() { (cd / && sudo -u "$BREW_USER" -H -- "$BREW" "$@"); }', common)
         for name in ('install-macos.sh', 'update-macos.sh', 'common.sh'):
             code = _code(SCRIPTS[name].read_text())
             for line in code.splitlines():
@@ -131,6 +131,55 @@ class ScriptTests(unittest.TestCase):
         for name, p in SCRIPTS.items():
             self.assertNotIn('install.sh)"', p.read_text(), name)
             self.assertNotIn('Homebrew/install', p.read_text(), name)
+
+
+class AsServiceTests(unittest.TestCase):
+    """as_service never hands the service account a working directory it
+    may not enter (a real failure: Homebrew's rsync stopped the update's
+    code snapshot with "getcwd(): Permission denied" when update-macos.sh
+    ran from a release unpacked in a home folder)."""
+
+    def _cwd_seen(self, start, install_dir):
+        script = f'''
+            . "{MACOS}/common.sh"
+            sudo() {{ pwd; }}
+            SERVICE_USER=_anetbbs; INSTALL_DIR="{install_dir}"
+            cd "{start}" && as_service true
+        '''
+        r = subprocess.run(['bash', '-c', script], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_private_folder_becomes_root(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        home = os.path.join(tmp, 'home', 'sysop', 'ANetBBS-v1.2.9')
+        inst = os.path.join(tmp, 'anetbbs')
+        os.makedirs(home)
+        os.makedirs(os.path.join(inst, 'data'))
+        self.assertEqual(self._cwd_seen(home, inst), '/')
+        # A caller that moved into the install folder (git pull, schema
+        # checks) keeps it.
+        self.assertEqual(self._cwd_seen(inst, inst), inst)
+        self.assertEqual(self._cwd_seen(os.path.join(inst, 'data'), inst), os.path.join(inst, 'data'))
+        self.assertEqual(self._cwd_seen('/tmp', inst), '/tmp')
+        # A private folder somewhere under /tmp is not trusted.
+        self.assertEqual(self._cwd_seen(os.path.dirname(home), inst), '/')
+        # Not fooled by a folder whose name merely starts the same.
+        os.makedirs(inst + '-old')
+        self.assertEqual(self._cwd_seen(inst + '-old', inst), '/')
+
+    def test_status_and_stdin_pass_through(self):
+        script = f'''
+            . "{MACOS}/common.sh"
+            sudo() {{ shift 4; "$@"; }}
+            SERVICE_USER=_anetbbs; INSTALL_DIR=/nonexistent
+            cd "{ROOT}"
+            out=$(printf 'hi\\n' | as_service cat); [ "$out" = hi ] || exit 9
+            as_service sh -c 'exit 7'; echo "rc=$?"
+        '''
+        r = subprocess.run(['bash', '-c', script], capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), 'rc=7', r.stderr)
 
 
 class AgreementTests(unittest.TestCase):
