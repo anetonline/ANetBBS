@@ -294,6 +294,17 @@ locally, though, so it may skip time limits or offer sysop keys to the
 caller. `door32.sys.local` doesn't apply to Windows doors, which get a
 real socket handle with `door32.sys`.
 
+**OpenDoors doors on Windows:** prefer `bbsdev.drp` there too. With
+`door32.sys` a Windows door is handed a socket as comm type 2, which
+tells it the line is telnet, and OpenDoors then starts telnet option
+negotiation of its own (bytes such as `FF FD 05`). ANetBBS passes a
+Windows door's output to the caller unchanged, so those bytes can show
+up as stray characters (`ÿý♣`) at the top of the screen. BBSDEV.DRP's
+`socket` type means a plain connection, and OpenDoors sends no telnet
+bytes with it. ANetBBS doesn't filter them out itself, because a door
+can also send byte 255 as a CP437 blank in its art, which a filter
+would damage.
+
 When the drop file path is a folder (`%P`), ANetBBS names the file in
 capitals, `DOOR32.SYS`. OpenDoors on Linux searches its folder only for
 the lowercase name, so pass the path to the door (for example `-D %f`)
