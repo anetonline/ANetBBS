@@ -209,6 +209,21 @@ you give it access deliberately. A drop file path set outside `%P` is
 also deleted once the door has exited, unless the door rewrote the file
 while it ran.
 
+## Screen size
+
+Each launch picks one screen size and uses it for the door's terminal,
+the `COLUMNS` and `LINES` variables, and every drop file with a size
+field (CHAIN.TXT, BBSDEV.DRP, GAP DOOR.SYS):
+
+- A native door (`door_native`) played over telnet or SSH gets the
+  caller's real size, for example 132x37.
+- DOS doors, Synchronet JS and Mystic doors, and anything launched from
+  the web terminal get 80x25, the screen they are written for.
+
+If a native door draws for 80x25 only and looks wrong on a bigger
+screen, list its slug in `DOOR_FORCE_80X25` in `.env` (space or comma
+separated) to give it 80x25 too.
+
 ## When a caller hangs up
 
 When a caller disconnects, presses the abort key, hits the idle timeout

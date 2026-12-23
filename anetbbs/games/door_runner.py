@@ -1872,8 +1872,37 @@ def _build_mystic_python_command(game, cwd, temp_files_out=None):
     return [python, tmp.name], cwd
 
 
+DOS_SCREEN = (80, 25)
+
+
+def _launch_screen(game, window_size):
+    """The one (cols, rows) a launch uses for its terminal, COLUMNS and
+    LINES, and its drop file.
+
+    A native door over telnet/SSH gets the caller's real size. DOS doors,
+    Synchronet JS and Mystic doors, and web launches (no window_size)
+    get 80x25, the screen they are written for and the size the browser
+    terminal is pinned at; slugs listed in DOOR_FORCE_80X25 do too.
+    These used to disagree: the terminal and environment said 80x25
+    while CHAIN.TXT and BBSDEV.DRP said the caller's size or 80x24.
+    """
+    if window_size is None or game.game_type != 'door_native':
+        return DOS_SCREEN
+    forced = {x.lower() for x in os.environ.get(
+        'DOOR_FORCE_80X25', '').replace(',', ' ').split()}
+    if (game.slug or '').lower() in forced:
+        return DOS_SCREEN
+    try:
+        cols, rows = int(window_size[0]), int(window_size[1])
+    except (TypeError, ValueError, IndexError):
+        return DOS_SCREEN
+    if not (20 <= cols <= 1000 and 5 <= rows <= 500):
+        return DOS_SCREEN
+    return cols, rows
+
+
 def _apply_door_env(env, game, user, node, minutes_remaining, bbs_name,
-                    drop_path):
+                    drop_path, screen=DOS_SCREEN):
     """Set the BBS_* (and Synchronet SBBS*) variables a door reads.
 
     env is the mapping to change: os.environ in the forked child on
@@ -1921,8 +1950,8 @@ def _apply_door_env(env, game, user, node, minutes_remaining, bbs_name,
     if _sysop:
         env['BBS_SYSOP_NAME'] = _sysop
     env['TERM'] = env.get('TERM', 'ansi')
-    env['COLUMNS'] = '80'
-    env['LINES'] = '25'
+    env['COLUMNS'] = str(screen[0])
+    env['LINES'] = str(screen[1])
     # BBSDEV.DRP's own spec requires this: "the BBS MUST set
     # the environment variable BBSDEV_DRP... The door MUST
     # read it directly from its environment" -- unlike every
@@ -1982,9 +2011,9 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
             regardless of the session's actual size (confirmed live --
             a sysop connected at 132x37, with the built-in MRC client
             correctly detecting/using the wide terminal, still saw
-            uMRC's own chain.txt report 80x24). None (telnet/SSH
-            callers that don't pass a real session, and the web UI
-            path) falls back to (80, 24) in write_drop_file() itself.
+            uMRC's own chain.txt report 80x24). Only a door_native
+            launch uses it; everything else, and None (the web UI),
+            gets 80x25. See _launch_screen().
         minutes_remaining: Session time budget to report in the dropfile.
             None (the default, and what every real caller passes today)
             computes the user's REAL remaining time via
@@ -2000,6 +2029,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
     Returns:
         GameSession.id on success, or None on failure (e.g., all nodes full)
     """
+    screen = _launch_screen(game, window_size)
     node = allocate_node(game.id, game.max_nodes or 1, -1)
     if node is None:
         logger.warning('No free nodes for game %s', game.slug)
@@ -2090,7 +2120,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
     try:
         drop_path = write_drop_file(
             user, game, node, minutes_remaining, bbs_name,
-            token_ctx=token_ctx, sysop_name=sysop, window_size=window_size,
+            token_ctx=token_ctx, sysop_name=sysop, window_size=screen,
             comm_handle=win_pair[1].fileno() if win_pair else None)
         _stamp_drop_file(gs.id, drop_path, (token_ctx or {}).get('%P'))
     except Exception as exc:  # pylint: disable=broad-except
@@ -2188,21 +2218,22 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         return _launch_door_windows(
             game, user, gs, node, cmd, cwd, drop_path, minutes_remaining,
             bbs_name, win_pair, _door_temp_files, socketio_emit_fn,
-            dos_bridge=dos_bridge)
+            dos_bridge=dos_bridge, screen=screen)
 
     com1_rx_r = com1_rx_w = -1  # kept for code-path compatibility
 
     try:
         master_fd, slave_fd = pty.openpty()
-        # Set initial winsize to 80x25 — the DOS-terminal contract every
-        # BBS door is written for. Synchronet's dorkit + LORD assume 25
-        # rows; without an explicit TIOCSWINSZ the slave PTY defaults
-        # to (0, 0) on some kernels (e.g. Debian 12), making
-        # `console.screen_rows` come out 0 inside the door and breaking
-        # gotoxy positioning. The browser's xterm.js is also pinned at
-        # 80x25 so we match here.
+        # Set the initial winsize to the launch's screen (_launch_screen):
+        # 80x25, the DOS-terminal contract, for everything but a native
+        # door over telnet/SSH, which gets the caller's size. Synchronet's
+        # dorkit + LORD assume 25 rows; without an explicit TIOCSWINSZ the
+        # slave PTY defaults to (0, 0) on some kernels (e.g. Debian 12),
+        # making `console.screen_rows` come out 0 inside the door and
+        # breaking gotoxy positioning. The browser's xterm.js is pinned at
+        # 80x25. The drop file and COLUMNS/LINES say the same size.
         try:
-            winsize = struct.pack('HHHH', 25, 80, 0, 0)
+            winsize = struct.pack('HHHH', screen[1], screen[0], 0, 0)
             fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, winsize)
         except OSError as exc:
             logger.warning('PTY initial winsize set failed: %s', exc)
@@ -2272,7 +2303,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         # Pass user/session info to the child via env vars so doors can read them.
         try:
             _apply_door_env(os.environ, game, user, node, minutes_remaining,
-                            bbs_name, drop_path)
+                            bbs_name, drop_path, screen=screen)
         except Exception:
             pass
         # For DOS doors: suppress SDL audio probes (no speakers needed for BBS
@@ -2595,7 +2626,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
 
 def _launch_door_windows(game, user, gs, node, cmd, cwd, drop_path,
                          minutes_remaining, bbs_name, win_pair, temp_files,
-                         emit_fn, dos_bridge=None):
+                         emit_fn, dos_bridge=None, screen=DOS_SCREEN):
     """Start a door on Windows (see win_door.py).
 
     A native DOOR32 door gets win_pair's door socket. A DOS door runs in
@@ -2609,7 +2640,7 @@ def _launch_door_windows(game, user, gs, node, cmd, cwd, drop_path,
     env = dict(os.environ)
     try:
         _apply_door_env(env, game, user, node, minutes_remaining, bbs_name,
-                        drop_path)
+                        drop_path, screen=screen)
     except Exception:  # pylint: disable=broad-except
         logger.exception('Door environment setup failed for %s', game.slug)
     log_path = None
