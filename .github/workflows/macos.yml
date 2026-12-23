@@ -202,12 +202,14 @@ jobs:
         run: |
           sudo bash update-macos.sh 2>&1 | tee update.txt
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:5000/healthz && break; sleep 2; done
-          sudo ls /usr/local/anetbbs/data/backups/
+          sudo ls -l /usr/local/anetbbs/data/backups/
 
       - name: Database restore (the web admin's helper)
         run: |
           set -x
-          B=$(sudo ls -d /usr/local/anetbbs/data/backups/anetbbs-backup-* | tail -1)
+          # Expanded as root: the runner account can't list the BBS's data.
+          B=$(sudo sh -c 'ls -1d /usr/local/anetbbs/data/backups/anetbbs-backup-*' | tail -1)
+          [ -n "$B" ]
           sudo -u _anetbbs sudo -n /usr/local/libexec/anetbbs/run_restore.sh db "$B"
           for i in $(seq 1 60); do
             sudo grep -qE '^[^ ]+ (ok|fail) ' /usr/local/anetbbs/data/backups/.last-restore 2>/dev/null && break
@@ -249,5 +251,5 @@ jobs:
       - name: Logs
         if: always()
         run: |
-          sudo tail -n 40 /Library/Logs/anetbbs/*.log /var/log/anetbbs/*.log 2>/dev/null || true
+          sudo sh -c 'tail -n 40 /Library/Logs/anetbbs/*.log /var/log/anetbbs/*.log' 2>/dev/null || true
           tail -n 60 install.txt update.txt 2>/dev/null || true
