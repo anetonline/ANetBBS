@@ -433,15 +433,19 @@ def _probe_tcp(port, host='127.0.0.1', timeout=0.4):
 def _probe_udp_uncached(port, host='127.0.0.1', timeout=0.4):
     """UDP can't be probed by connect alone — the kernel happily accepts
     a connect() to a closed UDP socket. We fall back to checking whether
-    something is bound by looking at /proc/net/udp; if that's unreadable
-    we return None (unknown) rather than a misleading "down"."""
+    something is bound: /proc/net/udp on Linux, else lsof (macOS has it;
+    without root it lists only this account's sockets, which covers
+    SYSTAT, served by this same web process). If neither can tell, we
+    return None (unknown) rather than a misleading "down"."""
     try:
         # netstat-equivalent: scan /proc/net/udp for a listener on `port`
         # bound to 0.0.0.0 or 127.0.0.1.
         target = f'{int(port):04X}'
+        readable = False
         for fname in ('/proc/net/udp', '/proc/net/udp6'):
             try:
                 with open(fname) as f:
+                    readable = True
                     for line in f.readlines()[1:]:
                         cols = line.split()
                         if len(cols) < 2:
@@ -451,9 +455,28 @@ def _probe_udp_uncached(port, host='127.0.0.1', timeout=0.4):
                             return True
             except OSError:
                 continue
-        return False
+        if readable:
+            return False
+        return _probe_udp_lsof(int(port))
     except Exception:  # pylint: disable=broad-except
         return None
+
+
+def _probe_udp_lsof(port):
+    """True/False from lsof for a UDP socket on `port`, None without lsof."""
+    lsof = next((p for p in ('/usr/sbin/lsof', '/usr/bin/lsof', '/usr/local/bin/lsof')
+                 if os.path.isfile(p)), None)
+    if not lsof:
+        return None
+    try:
+        r = subprocess.run([lsof, '-nP', f'-iUDP:{port}', '-Fn'],  # nosec B603
+                           capture_output=True, text=True, timeout=3, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # rc 1 with no output is lsof's "nothing found".
+    if r.returncode not in (0, 1):
+        return None
+    return any(l.startswith('n') and l.endswith(f':{port}') for l in r.stdout.splitlines())
 
 
 def _probe_udp(port, host='127.0.0.1', timeout=0.4):
