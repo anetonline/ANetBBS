@@ -201,6 +201,26 @@ the door exits. A door's saved games belong in its own directory or in
 The `temp/node1` … `temp/nodeN` directories are still created at
 startup for older setups, but the BBS no longer writes drop files there.
 
+## When a caller hangs up
+
+When a caller disconnects, presses the abort key, hits the idle timeout
+or is disconnected by the sysop, the BBS hangs up the door's line the
+way a real line drop does, so the door can save:
+
+- A door on a terminal (native, Mystic, Synchronet) gets `SIGHUP`.
+  OpenDoors doors read that as lost carrier and run their own exit code.
+  A program that doesn't handle `SIGHUP` ends, as on a real hangup.
+- A DOSBox door loses its serial line (its carrier). DOSBox itself is
+  left to finish.
+- A dosemu2 door is ended at once, as before.
+- On Windows, the door's socket is closed.
+
+The door then has 10 seconds to exit. After that it gets `SIGTERM` and,
+2 seconds later, `SIGKILL` (on Windows its whole job is ended), so a
+stuck door can't be left running. The caller is back at the BBS at
+once, but the door's node stays in use until the door has really gone.
+Anything the door prints while it exits isn't shown to the caller.
+
 ## Drop files
 
 | Drop type     | What gets written           | Used by                                      |

@@ -15,6 +15,7 @@ import signal
 import struct
 import logging
 import threading
+import time
 from datetime import datetime
 
 from ..models import db, GameSession
@@ -66,6 +67,13 @@ _sessions_lock = threading.Lock()
 # (see _cleanup_session).
 _exit_pending = set()
 
+def _exit_grace_seconds():
+    """How long a hung-up door may take to save and exit (shared with
+    Windows doors)."""
+    from .win_door import DOOR_EXIT_GRACE_SECONDS
+    return DOOR_EXIT_GRACE_SECONDS
+
+
 class DoorSession:
     """Represents a running door game PTY session."""
 
@@ -90,6 +98,17 @@ class DoorSession:
         # process, and so can't self-delete at creation time -- cleaned up
         # in close(). Empty for game types that don't create any.
         self.temp_files = []
+        # Hang-up handling (see close()). launch_door_game sets these per
+        # door type; the defaults are a PTY door's.
+        self.hangup_signal = signal.SIGHUP
+        self.exit_grace = _exit_grace_seconds()
+        self.has_watcher = False     # True once the waitpid watcher runs
+        self.proc_gone = threading.Event()   # door's process reaped
+        self.exited = threading.Event()      # gone AND cleaned up
+        self.readers = []            # threads reading master_fd / com1
+        self._closed = False
+        self._lock = threading.Lock()
+        self._fd_lock = threading.Lock()
 
     def write(self, data):
         """Write raw bytes to the door (user → game)."""
@@ -118,8 +137,12 @@ class DoorSession:
         data = data.replace(b'\x03', b'')
         if not data:
             return
+        if self._closed:
+            return  # hung up: the caller's keys no longer reach the door
         # door_dosemu: keyboard goes to the COM1 RX pipe, not the PTY master.
         _out_fd = self.com1_w if self.com1_w is not None else self.master_fd
+        if _out_fd is None:
+            return
         try:
             os.write(_out_fd, data)
         except OSError as exc:
@@ -127,6 +150,8 @@ class DoorSession:
 
     def resize(self, rows, cols):
         """Resize the PTY window."""
+        if self._closed or self.master_fd is None:
+            return
         try:
             winsize = struct.pack('HHHH', rows, cols, 0, 0)
             fcntl.ioctl(self.master_fd, termios.TIOCSWINSZ, winsize)
@@ -134,42 +159,35 @@ class DoorSession:
             logger.warning('PTY resize error (session %d): %s', self.session_id, exc)
 
     def close(self):
-        """Terminate the game process and clean up the PTY fd + TCP bridge."""
-        # Real gap found in a security audit: this was the ONLY
-        # termination path for every door type except door_dos (which
-        # already got this exact fix -- see _on_bridge_close() below)
-        # -- a single SIGTERM with no confirmation and no SIGKILL
-        # fallback. A door process that ignores/blocks SIGTERM (a
-        # Node-based Synchronet-compat door parked in a synchronous
-        # call, a native binary that traps the signal, etc.) survived
-        # indefinitely as an orphaned, no-longer-tracked process after
-        # a user aborted (Ctrl+]q) or otherwise disconnected -- the
-        # same class of leak as the v1.0.21 incident, just via
-        # processes instead of a cached object. killpg (not kill)
-        # because the fork in launch_door_game() always calls
-        # os.setsid() in the child, same reasoning as
-        # _on_bridge_close() -- catches any child processes the door
-        # itself spawned too, not just the door's own top-level pid.
-        try:
-            os.killpg(self.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        except OSError as exc:
-            logger.warning('Kill error (session %d): %s', self.session_id, exc)
-        else:
-            def _force_kill(pid=self.pid, session_id=self.session_id):
-                import time as _t
-                _t.sleep(2)
-                try:
-                    os.killpg(pid, signal.SIGKILL)
-                except (ProcessLookupError, OSError):
-                    pass
-                else:
-                    logger.warning(
-                        'Door session %d still alive 2s after SIGTERM -- sent SIGKILL',
-                        session_id)
-            threading.Thread(target=_force_kill, daemon=True,
-                             name=f'force-kill-{self.session_id}').start()
+        """Hang up the door, then end it in the background.
+
+        Returns at once. The door is hung up the way a real line drop
+        does it, so it can run its own save-and-exit code (OpenDoors, for
+        one, has no SIGTERM handler: SIGTERM ended it on the spot and the
+        player's game was lost):
+
+          - a PTY door gets SIGHUP, which OpenDoors reads as lost carrier
+            (and which ends a program that doesn't handle it, as on a
+            real hangup);
+          - a DOSBox door loses its TCP serial line, its carrier; DOSBox
+            itself is not signalled, or it would end before the DOS
+            program could save;
+          - dosemu2 is ended at once, as before (its COM1 carrier can't
+            be dropped from here).
+
+        The door then gets DOOR_EXIT_GRACE_SECONDS to exit; after that
+        its process group gets SIGTERM and, 2 s later, SIGKILL (a door
+        that ignores every signal still can't be left running). Output
+        it writes meanwhile is drained but not shown. self.exited is set
+        once the process has gone and the fds, the pts link and the temp
+        files are cleaned up; until then the session stays active and
+        its node busy (door_runner._cleanup_session defers on .exited),
+        as Windows doors already did.
+        """
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
         if self.dos_bridge is not None:
             try:
                 self.dos_bridge.stop()
@@ -177,30 +195,105 @@ class DoorSession:
                 logger.warning('Bridge stop error (session %d): %s',
                                self.session_id, exc)
             self.dos_bridge = None
-        try:
-            os.close(self.master_fd)
-        except OSError:
-            pass
-        if self.com1_w is not None:
-            try:
-                os.close(self.com1_w)
-            except OSError:
-                pass
-            self.com1_w = None
-        # pts symlink is removed by dosemu2 on exit; clean up defensively.
-        if self.pts_path is not None:
-            try:
-                os.unlink(self.pts_path)
-            except OSError:
-                pass
-            self.pts_path = None
-        for _tf in self.temp_files:
-            try:
-                os.unlink(_tf)
-            except OSError:
-                pass
-        self.temp_files = []
+        if self.hangup_signal is not None:
+            self._signal_group(self.hangup_signal)
+        threading.Thread(target=self._finish_close, daemon=True,
+                         name=f'door-exit-{self.session_id}').start()
 
+    def _signal_group(self, sig):
+        """Signal the door's process group, only while its leader has not
+        been reaped (after that the id could belong to someone else)."""
+        if self.proc_gone.is_set():
+            return False
+        try:
+            os.killpg(self.pid, sig)
+        except ProcessLookupError:
+            return False
+        except OSError as exc:
+            logger.warning('Kill error (session %d): %s', self.session_id, exc)
+            return False
+        return True
+
+    def _gone(self):
+        """True once the door's own process has exited (and been reaped)."""
+        if self.proc_gone.is_set():
+            return True
+        if self.has_watcher:
+            return False  # the waitpid watcher reaps it and sets proc_gone
+        try:
+            pid, _status = os.waitpid(self.pid, os.WNOHANG)
+        except ChildProcessError:
+            # Not our child: alive while it answers signal 0.
+            try:
+                os.kill(self.pid, 0)
+            except ProcessLookupError:
+                self.proc_gone.set()
+                return True
+            except OSError:
+                return False
+            return False
+        except OSError:
+            return False
+        if pid:
+            self.proc_gone.set()
+            return True
+        return False
+
+    def _wait_gone(self, seconds):
+        deadline = time.monotonic() + seconds
+        while not self._gone():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            self.proc_gone.wait(min(0.1, left))
+        return True
+
+    def _finish_close(self):
+        try:
+            if not self._wait_gone(self.exit_grace):
+                if self.exit_grace:
+                    logger.warning('Door session %d still running %.0fs after hang-up; '
+                                   'sending SIGTERM', self.session_id, self.exit_grace)
+                self._signal_group(signal.SIGTERM)
+                if not self._wait_gone(2):
+                    if self._signal_group(signal.SIGKILL):
+                        logger.warning('Door session %d still alive 2s after SIGTERM -- '
+                                       'sent SIGKILL', self.session_id)
+                    if not self._wait_gone(5):
+                        logger.error('Door session %d did not end after SIGKILL',
+                                     self.session_id)
+            # The readers end on EOF once the door's side of the PTY has
+            # closed; only then are the fds closed, so a reader can never
+            # read (or a later close hit) a reused fd number. Something the
+            # door started may still hold the PTY open: don't wait forever.
+            for t in self.readers:
+                t.join(timeout=3)
+            with self._fd_lock:
+                for name in ('master_fd', 'com1_w'):
+                    fd = getattr(self, name)
+                    if fd is not None and fd >= 0:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
+                    setattr(self, name, None)
+            # pts symlink is removed by dosemu2 on exit; clean up defensively.
+            if self.pts_path is not None:
+                try:
+                    os.unlink(self.pts_path)
+                except OSError:
+                    pass
+                self.pts_path = None
+            for _tf in self.temp_files:
+                try:
+                    os.unlink(_tf)
+                except OSError:
+                    pass
+            self.temp_files = []
+        except Exception:  # pylint: disable=broad-except
+            logger.exception('Door exit handling failed (session %d)', self.session_id)
+        finally:
+            self.exited.set()
 
 
 def _install_root_for_logs():
@@ -2074,6 +2167,14 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
     door_session = DoorSession(gs.id, master_fd, pid)
     door_session.dos_bridge = dos_bridge   # None for non-door_dos sessions
     door_session.temp_files = _door_temp_files
+    if game.game_type == 'door_dos':
+        # Its line is the TCP bridge (dropped in close()); a signal to the
+        # group would end DOSBox before the DOS program saved.
+        door_session.hangup_signal = None
+    elif game.game_type == 'door_dosemu':
+        # COM1 is dosemu2's own pts: no carrier to drop. Ended at once.
+        door_session.hangup_signal = None
+        door_session.exit_grace = 0
 
     # door_dosemu pts COM1: poll for the symlink dosemu2 creates at startup,
     # then open the slave fd.  dosemu2 creates it before FreeDOS boots, so
@@ -2142,6 +2243,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
             os.waitpid(pid, 0)
         except (ChildProcessError, OSError):
             pass
+        door_session.proc_gone.set()
         # Also kill any leftover Xvfb / dbus-daemon that survived past
         # the door exit. They're in the door's process group (we set
         # setsid in the child), so killpg sweeps them up.
@@ -2161,6 +2263,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
     waitpid_thread = threading.Thread(
         target=_waitpid_watcher, daemon=True,
         name=f'waitpid-watcher-{gs.id}')
+    door_session.has_watcher = True
     waitpid_thread.start()
 
     if dos_bridge is not None:
@@ -2174,25 +2277,9 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         # reliable than waiting for PTY EOF, because xvfb-run keeps Xvfb
         # alive past the door exit and Xvfb holds slave_fd open.
         def _on_bridge_close():
-            # Kill the door's process group up-front. SIGTERM gives DOSBox
-            # / xvfb-run / dbus a moment to clean up; SIGKILL chases any
-            # holdout 2s later. Necessary because the idle-timeout case
-            # means the door is stuck — we can't just close the bridge
-            # and hope DOSBox notices.
-            try:
-                os.killpg(pid, signal.SIGTERM)
-            except (ProcessLookupError, OSError):
-                pass
-            def _force_kill():
-                import time as _t
-                _t.sleep(2)
-                try:
-                    os.killpg(pid, signal.SIGKILL)
-                except (ProcessLookupError, OSError):
-                    pass
-            threading.Thread(target=_force_kill, daemon=True,
-                              name=f'force-kill-{gs.id}').start()
-            # Run the standard cleanup path.
+            # The line is down (the door quit, or the idle timeout cut it).
+            # The standard cleanup path's close() gives DOSBox the usual
+            # grace to exit, then SIGTERM and SIGKILL for a stuck door.
             try:
                 _cleanup_session_safe(gs.id, reader_app)
             except Exception:  # pylint: disable=broad-except
@@ -2219,9 +2306,11 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         t = threading.Thread(
             target=_pty_reader,
             args=(gs.id, master_fd, lambda _data: None, reader_app),
+            kwargs={'door_session': door_session},
             daemon=True,
             name=f'pty-watcher-{gs.id}',
         )
+        door_session.readers.append(t)
         t.start()
     elif game.game_type == 'door_dosemu' and _com1_slave_fd is not None:
         # door_dosemu pts path: read game output from the COM1 pts slave fd.
@@ -2232,28 +2321,34 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
             target=_pty_reader,
             args=(gs.id, _com1_slave_fd, socketio_emit_fn, reader_app),
             kwargs={'ansi_probed_ref': _ansi_probed_flag,
-                    'com1_inject_fd': _com1_slave_fd},
+                    'com1_inject_fd': _com1_slave_fd,
+                    'door_session': door_session},
             daemon=True,
             name=f'com1-reader-{gs.id}',
         )
+        door_session.readers.append(t)
         t.start()
         # Watcher: monitors master_fd for EOF (dosemu2 exit) and triggers
         # cleanup.  No emit — game output comes from com1-reader above.
         tw = threading.Thread(
             target=_pty_reader,
             args=(gs.id, master_fd, lambda _data: None, reader_app),
+            kwargs={'door_session': door_session},
             daemon=True,
             name=f'pty-watcher-{gs.id}',
         )
+        door_session.readers.append(tw)
         tw.start()
     else:
         # Standard PTY path: door's stdio is the user's terminal.
         t = threading.Thread(
             target=_pty_reader,
             args=(gs.id, master_fd, socketio_emit_fn, reader_app),
+            kwargs={'door_session': door_session},
             daemon=True,
             name=f'pty-reader-{gs.id}',
         )
+        door_session.readers.append(t)
         t.start()
 
     # door_dosemu: clean up temp conf file after dosemu2 has had time to read
@@ -2382,7 +2477,7 @@ def _launch_door_windows(game, user, gs, node, cmd, cwd, drop_path,
 
 
 def _pty_reader(session_id, read_fd, emit_fn, app=None,
-                ansi_probed_ref=None, com1_inject_fd=None):
+                ansi_probed_ref=None, com1_inject_fd=None, door_session=None):
     """Background thread: read from read_fd and call emit_fn(bytes).
 
     For door_dosemu pts mode: read_fd is the COM1 pts slave fd (game output).
@@ -2395,6 +2490,11 @@ def _pty_reader(session_id, read_fd, emit_fn, app=None,
 
     For all other game types: read_fd is master_fd (PTY), com1_inject_fd
     is None.
+
+    Once door_session has been hung up (closed), the reader keeps
+    draining the door's output, so a door that writes while it saves
+    can't block on a full PTY, but no longer shows it: the caller is
+    gone, or back at a BBS menu. It ends at EOF, when the door has gone.
     """
     logger.warning('_pty_reader started (session=%d read_fd=%d com1_inject=%s)',
                    session_id, read_fd, com1_inject_fd)
@@ -2425,6 +2525,8 @@ def _pty_reader(session_id, read_fd, emit_fn, app=None,
                 if not data:
                     continue
 
+            if door_session is not None and door_session._closed:
+                continue
             emit_fn(data)
         except OSError:
             break
@@ -2564,6 +2666,61 @@ def resize_terminal(session_id, rows, cols):
         door_session.resize(rows, cols)
 
 
+def _same_door_process(pid, started_at):
+    """True while pid is still the door launched at started_at (a
+    GameSession's own start, naive UTC), not a later process that reused
+    the id. Without psutil, the start time can't be checked: trust it."""
+    try:
+        import psutil
+        created = psutil.Process(pid).create_time()
+    except ImportError:
+        return True
+    except Exception:  # pylint: disable=broad-except
+        return False  # gone (or unreadable): leave it alone
+    if started_at is None:
+        return True
+    from calendar import timegm
+    launched = timegm(started_at.timetuple()) + started_at.microsecond / 1e6
+    # The door is forked just after its GameSession row is written.
+    return launched - 5 <= created <= launched + 120
+
+
+def _escalate_foreign_door(session_id, pid, started_at, grace):
+    """Another process owns this door and has been asked to hang it up:
+    if it is still running after the grace period, SIGTERM its group,
+    then SIGKILL. Each signal only while pid is still that door."""
+    def _alive():
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except OSError:
+            return True
+        return _same_door_process(pid, started_at)
+
+    def _wait(seconds):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if not _alive():
+                return True
+            time.sleep(0.2)
+        return not _alive()
+
+    if _wait(grace):
+        return
+    for sig, then in ((signal.SIGTERM, 2), (signal.SIGKILL, 0)):
+        if not _alive():
+            return
+        try:
+            os.killpg(pid, sig)
+        except (ProcessLookupError, OSError):
+            return
+        logger.warning('terminate_session: door session %d (pid %d) still running; sent %s',
+                       session_id, pid, signal.Signals(sig).name)
+        if then and _wait(then):
+            return
+
+
 def terminate_session(session_id):
     """Forcibly terminate a door game session.
 
@@ -2639,12 +2796,25 @@ def terminate_session(session_id):
         if gs.pid and IS_WINDOWS:
             _terminate_windows_pid(session_id, gs.pid, gs.started_at)
         elif gs.pid:
+            # Hang up first, as the owning process's own close() would (the
+            # door can save), then escalate in the background. DOS
+            # emulators get SIGTERM, as before: a hang-up signal would end
+            # the emulator itself, and the line isn't ours to drop.
+            game_type = getattr(getattr(gs, 'game', None), 'game_type', '') or ''
+            first = (signal.SIGTERM if game_type in ('door_dos', 'door_dosemu')
+                     else signal.SIGHUP)
             try:
-                os.killpg(gs.pid, signal.SIGTERM)
+                os.killpg(gs.pid, first)
                 logger.info(
                     "terminate_session: session %d not owned by this process -- "
-                    "sent SIGTERM directly to pid %d (its owning process's own "
-                    "watcher will finish cleanup)", session_id, gs.pid)
+                    "sent %s directly to pid %d (its owning process's own "
+                    "watcher will finish cleanup)", session_id,
+                    signal.Signals(first).name, gs.pid)
+                threading.Thread(
+                    target=_escalate_foreign_door,
+                    args=(session_id, gs.pid, gs.started_at,
+                          0 if first == signal.SIGTERM else _exit_grace_seconds()),
+                    daemon=True, name=f'door-escalate-{session_id}').start()
             except ProcessLookupError:
                 # pid is already gone -- there is no "owning process" left
                 # to ever run the normal cleanup (its own _pty_reader/

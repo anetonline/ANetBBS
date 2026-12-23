@@ -211,9 +211,14 @@ class TwoGamesAtOnceTests(unittest.TestCase):
             self.assertNotEqual(drop_a, drop_b)
             self.assertEqual(os.path.dirname(drop_a) + os.sep, node_paths.launch_dir(sids[0]))
 
-            # The launch folder goes once the session has ended.
+            # The launch folder goes once the door has exited and the
+            # session has ended (the door is hung up and given time first).
             for sid in sids:
                 door_runner._cleanup_session(sid)
+            deadline = time.monotonic() + 20
+            for sid in sids:
+                while os.path.exists(node_paths.launch_dir(sid)) and time.monotonic() < deadline:
+                    time.sleep(0.1)
                 self.assertFalse(os.path.exists(node_paths.launch_dir(sid)))
 
 
