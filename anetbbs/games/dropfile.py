@@ -59,6 +59,22 @@ def _one_line(text, default=''):
 
 INT16_MAX = 32767
 
+# Subscription expiration for formats that have one: ANetBBS accounts
+# don't expire. See generate_door_sys_gap().
+NO_EXPIRY_DATE = '12/31/37'
+
+
+def _screen(window_size, default=(80, 24)):
+    """(cols, rows) from a window_size tuple, or the default if it is
+    missing or not two positive numbers."""
+    try:
+        cols, rows = int(window_size[0]), int(window_size[1])
+        if cols <= 0 or rows <= 0:
+            raise ValueError
+        return cols, rows
+    except (TypeError, ValueError, IndexError):
+        return default
+
 
 def generate_door_sys(user, node_number, minutes_remaining=60, bbs_name='ANetBBS',
                       output_path=None, tw2002_compat=False):
@@ -180,7 +196,7 @@ def generate_door_sys(user, node_number, minutes_remaining=60, bbs_name='ANetBBS
 
 
 def generate_door_sys_gap(user, node_number, minutes_remaining=60, bbs_name='ANetBBS',
-                          output_path=None):
+                          output_path=None, window_size=None):
     """
     Generate a DOOR.SYS drop file using the "GAP-style" field layout --
     a real, different, and incompatible DOOR.SYS dialect from the one
@@ -233,11 +249,21 @@ def generate_door_sys_gap(user, node_number, minutes_remaining=60, bbs_name='ANe
         bbs_name: Name of the BBS (unused by this format directly, kept
             for signature consistency with the other generators)
         output_path: Full path to write the file (optional)
+        window_size: (cols, rows) of the caller's screen; line 21 is the
+            rows. Falls back to 25, the DOS screen.
+
+    Line 25 is the caller's subscription expiration date. ANetBBS has no
+    expiring accounts, so it is a far-off 12/31/37: a door that reads
+    two-digit years with the usual cutoff sees 2037, and 2037 still
+    fits a door that turns the date into a 32-bit time. It used to be
+    the last-call date, which a door that checks it could take as
+    already expired.
 
     Returns:
         String content of the drop file
     """
     del bbs_name  # not part of GAP-style DOOR.SYS's own field set
+    _cols, rows = _screen(window_size, default=(80, 25))
     # MM/DD/YY, as the GAP spec and Synchronet write it.
     last_call = _last_call(user)
     security_level = 200 if _u(user, 'is_admin') else 50
@@ -264,11 +290,11 @@ def generate_door_sys_gap(user, node_number, minutes_remaining=60, bbs_name='ANe
         str(minutes_remaining * 60),    # 18: Time remaining, in SECONDS
         str(minutes_remaining),         # 19: Time remaining, in MINUTES
         'GR',                           # 20: Graphics type (GR -> ANSI on, RIP off)
-        '24',                           # 21: Screen length
+        str(rows),                      # 21: Screen length
         'N',                            # 22: Expert mode
         '',                             # 23: Registered conferences
         '0',                            # 24: Conference came from (no comma)
-        last_call,                      # 25: Expiration date (MM/DD/YY)
+        NO_EXPIRY_DATE,                 # 25: Expiration date (MM/DD/YY), see above
         str(_u(user, 'id') or 0),       # 26: User record number
         'Z',                            # 27: Default protocol (Zmodem)
         '0',                            # 28: Total uploads
@@ -816,7 +842,8 @@ def write_drop_file(user, game, node_number, minutes_remaining=60,
     if drop_type == 'door.sys':
         generate_door_sys(user, node_number, minutes_remaining, bbs_name, output_path)
     elif drop_type == 'door.sys.gap':
-        generate_door_sys_gap(user, node_number, minutes_remaining, bbs_name, output_path)
+        generate_door_sys_gap(user, node_number, minutes_remaining, bbs_name, output_path,
+                              window_size=window_size)
     elif drop_type == 'dorinfo':
         generate_dorinfo(user, node_number, minutes_remaining, bbs_name, output_path)
     elif drop_type == 'door32.sys':
