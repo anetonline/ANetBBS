@@ -345,22 +345,29 @@ Every door launch (any `door_native`, `door_dos`, `door_dosemu`,
 name is configured) `BBS_SYSOP_NAME` in its environment — useful for a
 door that wants this info without parsing a drop file.
 
-**`BBS_DOOR_DATA_DIR`** is the important one for anything that writes
-to disk: it resolves to `data/games/doors/<slug>/` and is guaranteed
-writable no matter how the door was launched. A native door's default
-working directory, if you don't set `Game.working_directory`, is its
-own install folder under `doors/<name>/` — fine for reading config,
-but **not writable over SSH/telnet/rlogin** (the systemd unit for
-those only whitelists `data/` and `logs/`; the web UI's unit gets the
-whole install tree, so a door that writes relative to its own
-directory can look fine in testing over the web and then fail with
-`EROFS` the first time someone plays it over SSH). If your door
-persists player data, scores, or lock files, point its data-directory
-config at `$BBS_DOOR_DATA_DIR` rather than a path relative to its own
-install dir. Confirmed live with ANetSlots (2026-11-01): a hardcoded
-`data_dir=data` (relative to the executable) failed with `STORAGE
-step=lock_failed ... errno=30` over SSH; fixed by pointing it at an
-absolute path under `data/` instead.
+**`BBS_DOOR_DATA_DIR`** resolves to `data/games/doors/<slug>/` and is
+always writable, however the door was launched. It's a good home for a
+new door's save files.
+
+A door may also save in its own folder. On a Linux install that uses
+the systemd services, the telnet/SSH/rlogin service (`anetbbs.service`)
+runs with a sandbox, so it can write only where its unit allows:
+`data/`, `logs/`, everything under `doors/`, and any folder listed in
+`DOOR_WRITE_PATHS` in `.env` (absolute paths, space or comma
+separated). Everything else under `/home` is read-only to it. Keep your
+doors under `doors/`, or, for a door kept elsewhere, add its folder to
+`DOOR_WRITE_PATHS` and run `update.sh`, which rewrites the unit. System
+folders, the venv and any folder that holds the whole install are
+refused.
+
+Before v1.2.9 that unit could write only `data/` and `logs/`, while the
+web terminal's unit could write the whole install. A door that saved
+in its own folder under `doors/` then worked from the web terminal but
+failed over telnet/SSH with `EROFS` ("Read-only file system", errno
+30), which many doors report only as a vague "check the game files".
+Running `update.sh` applies the wider rule. When a door's folder still
+can't be written, `bbs.log` says so at launch, naming the door and the
+folder.
 
 ## DOS emulator drive layout
 

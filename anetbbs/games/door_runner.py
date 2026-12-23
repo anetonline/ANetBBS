@@ -1105,6 +1105,50 @@ def _expand_args(template, token_ctx, node_number, dos=False):
     return out
 
 
+_READONLY_WARNED = set()
+
+
+def _warn_if_door_folder_readonly(game, cwd):
+    """Log, once per folder, when a door's working folder can't be written.
+
+    A door that saves players or scores in its own folder then fails,
+    often with a vague "check the game files" message for the caller.
+    The usual cause on a Linux install under /home is the telnet/SSH
+    service's systemd sandbox, which can make the folder read-only even
+    though the web terminal (a different service) may write it, so the
+    door works from the web and fails over telnet/SSH. Only warns: many
+    doors never write to their folder, and the launch goes ahead.
+    """
+    if IS_WINDOWS or game.game_type not in (
+            'door_native', 'door_mystic', 'door_synchronet'):
+        return
+    try:
+        if not cwd or not os.path.isdir(cwd) or os.access(cwd, os.W_OK):
+            return
+        key = os.path.realpath(cwd)
+        if key in _READONLY_WARNED:
+            return
+        _READONLY_WARNED.add(key)
+        try:
+            ro_fs = bool(os.statvfs(cwd).f_flag & os.ST_RDONLY)
+        except (OSError, AttributeError):
+            ro_fs = False
+        if ro_fs:
+            logger.warning(
+                'Door %s: its folder %s is on a read-only file system for '
+                'this service. A door that saves there will fail. On a '
+                'systemd install keep the door under doors/, or add the '
+                'folder to DOOR_WRITE_PATHS in .env and run update.sh.',
+                game.slug, cwd)
+        else:
+            logger.warning(
+                'Door %s: this service\'s user cannot write its folder %s '
+                '(file permissions). A door that saves there will fail; '
+                'give the BBS user write access to it.', game.slug, cwd)
+    except Exception:  # pylint: disable=broad-except
+        logger.debug('read-only folder check failed', exc_info=True)
+
+
 def _scratch_host_dir(token_ctx, node_number):
     """The host folder mounted as the DOS door's scratch drive (DOSBox E:,
     dosemu I:), without a trailing separator: the same folder as %P, so
@@ -1982,6 +2026,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         logger.info('Launching game %s (type=%s, node=%d): %s',
                     game.slug, game.game_type, node,
                     ' '.join(str(c) for c in cmd))
+        _warn_if_door_folder_readonly(game, cwd)
     except Exception as exc:  # pylint: disable=broad-except
         logger.error('Failed to build command for game %s: %s', game.slug, exc)
         if win_pair:

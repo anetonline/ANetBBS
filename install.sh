@@ -2096,6 +2096,39 @@ case "$_INSTALL_DIR_REAL" in
         PROTECTHOME_MODE="yes"
         ;;
 esac
+# Door folders the telnet/SSH/rlogin service (anetbbs.service) may write.
+# That unit may otherwise write only data/ and logs/; under
+# ProtectHome=read-only (a /home install) everything else is read-only
+# to it, while the web unit may write the whole tree. A door that saves
+# in its own folder then worked from the web terminal but failed over
+# telnet/SSH with "Read-only file system". doors/ is always allowed;
+# DOOR_WRITE_PATHS in .env (absolute paths, space or comma separated)
+# adds door folders kept elsewhere. A leading "-" tells systemd to skip
+# a path that does not exist instead of failing the unit.
+_door_rw_raw="$(as_service cat -- "$INSTALL_DIR/.env" 2>/dev/null \
+    | sed -n 's/^[[:space:]]*DOOR_WRITE_PATHS[[:space:]]*=[[:space:]]*//p' \
+    | tail -n 1 | tr -d '\r"'"'" || true)"
+DOOR_RWPATHS="-$INSTALL_DIR/doors"
+read -r -a _door_rw_list <<< "${_door_rw_raw//,/ }"
+for _p in "${_door_rw_list[@]}"; do
+    _p_real="$(realpath -m -- "$_p" 2>/dev/null || printf '%s' "$_p")"
+    if [[ "$_p" != /* || ! "$_p" =~ ^[A-Za-z0-9._/@+-]+$ ]]; then
+        warn "DOOR_WRITE_PATHS: skipping '$_p' (needs an absolute path of letters, digits and ._/@+-)"
+        continue
+    fi
+    case "$_p_real" in
+        /|/bin|/bin/*|/boot|/boot/*|/dev|/dev/*|/etc|/etc/*|/lib|/lib/*|/lib64|/lib64/*|/proc|/proc/*|/root|/sbin|/sbin/*|/sys|/sys/*|/usr|/usr/*|/var|/home|/run|/run/user|"$_INSTALL_DIR_REAL"/venv|"$_INSTALL_DIR_REAL"/venv/*)
+            warn "DOOR_WRITE_PATHS: skipping '$_p' (system or program folder)"
+            continue ;;
+    esac
+    case "$_INSTALL_DIR_REAL/" in
+        "$_p_real"/*)
+            warn "DOOR_WRITE_PATHS: skipping '$_p' (it holds the whole install, .env included)"
+            continue ;;
+    esac
+    DOOR_RWPATHS="$DOOR_RWPATHS -$_p_real"
+done
+unset _door_rw_raw _door_rw_list _p _p_real
 # and all paths are absolute so services work regardless of cwd.
 # The web service runs deploy/serve.py directly (reads WEB_BIND/WEB_PORT
 # from .env). The telnet/SSH/rlogin service runs the anetbbs console
@@ -2268,14 +2301,12 @@ ProtectClock=yes
 ProtectHostname=yes
 # This unit has no ProtectSystem= at all (see above). ProtectHome=
 # above (read-only for a /home-rooted install, yes otherwise) already
-# keeps the whole tree readable+executable without masking it -- this
-# unit never writes to its own code (door-game paths live elsewhere,
-# per the comment above) so it only needs its own unchanged data/logs
-# write access below, same regardless of install location -- see the
-# PROTECTHOME_MODE/RWPATHS computation earlier in this script, and its
-# own comment for why this unit specifically does NOT get the broader
-# $RWPATHS a self-upgrading unit would.
-ReadWritePaths=$INSTALL_DIR/data $INSTALL_DIR/logs
+# keeps the whole tree readable+executable without masking it. It
+# writes data/ and logs/, and the door folders in $DOOR_RWPATHS
+# (doors/ plus DOOR_WRITE_PATHS from .env): doors save players and
+# scores in their own folders. It does NOT get the broader $RWPATHS a
+# self-upgrading unit would, so the program and .env stay read-only.
+ReadWritePaths=$INSTALL_DIR/data $INSTALL_DIR/logs $DOOR_RWPATHS
 ExecStart=$VENV_DIR/bin/anetbbs
 Restart=always
 RestartSec=5
