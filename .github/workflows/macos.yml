@@ -420,3 +420,114 @@ jobs:
         run: |
           sudo sh -c 'tail -n 40 /Library/Logs/anetbbs/*.log /var/log/anetbbs/*.log' 2>/dev/null || true
           tail -n 40 "$RUNNER_TEMP"/doc/doc_bg_*.log 2>/dev/null || true
+
+  web-upgrade:
+    # The web admin's Upgrade button, pressed for real: the web service
+    # (run by launchd) sudo-runs the root helper, which must leave
+    # launchd's process group before update-macos.sh stops that service.
+    # The release is this checkout as "v9.9.9", served on loopback and
+    # signed with a throwaway key that only this runner's install trusts.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      WEB_PORT: '8080'
+      NEW: v9.9.9
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install (test mode)
+        run: |
+          set -o pipefail
+          answers() { echo test; for i in $(seq 1 60); do echo; done; }
+          answers | sudo bash install-macos.sh 2>&1 | tee install.txt \
+            || answers | sudo bash install-macos.sh 2>&1 | tee install.txt
+          grep -q '== Installation Complete ==' install.txt
+
+      - name: A signed v9.9.9 on loopback, trusted only here
+        run: |
+          . tools/macos/ci_lib.sh; set -x
+          R=$RUNNER_TEMP/rel; mkdir -p "$R/srv/api/releases" "$R/tree"
+          ssh-keygen -q -t ed25519 -N '' -C ci-throwaway -f "$R/key"
+          echo "anetbbs-release $(cut -d' ' -f1,2 "$R/key.pub")" \
+            | sudo tee /usr/local/etc/anetbbs/release-signers >/dev/null
+          sudo chown root:wheel /usr/local/etc/anetbbs/release-signers
+          sudo chmod 644 /usr/local/etc/anetbbs/release-signers
+          git archive --prefix="ANetBBS-$NEW/" HEAD | tar -x -C "$R/tree"
+          echo "$NEW" > "$R/tree/ANetBBS-$NEW/VERSION"
+          tar -czf "$R/srv/ANetBBS-$NEW.tar.gz" -C "$R/tree" "ANetBBS-$NEW"
+          ssh-keygen -Y sign -f "$R/key" -n anetbbs-release "$R/srv/ANetBBS-$NEW.tar.gz"
+          SHA=$(shasum -a 256 "$R/srv/ANetBBS-$NEW.tar.gz" | cut -d' ' -f1)
+          SIZE=$(stat -f %z "$R/srv/ANetBBS-$NEW.tar.gz")
+          U=http://127.0.0.1:8765
+          printf '{"version":"%s","name":"ANetBBS-%s.tar.gz","url":"%s/ANetBBS-%s.tar.gz","sig_url":"%s/ANetBBS-%s.tar.gz.sig","sha256":"%s","size":%s,"published_at":"2026-12-23T00:00:00Z"}\n' \
+            "$NEW" "$NEW" "$U" "$NEW" "$U" "$NEW" "$SHA" "$SIZE" > "$R/srv/api/releases/latest"
+          cat "$R/srv/api/releases/latest"
+          (cd "$R/srv" && nohup python3 -m http.server 8765 --bind 127.0.0.1 > "$R/http.log" 2>&1 &)
+          for i in $(seq 1 20); do curl -fsS "$U/api/releases/latest" >/dev/null && break; sleep 1; done
+          curl -fsS "$U/api/releases/latest" >/dev/null || die "release server not up"
+          echo "SHA=$SHA" >> "$GITHUB_ENV"
+          # The BBS asks this server for new releases.
+          cd /
+          if sudo -u _anetbbs grep -q '^REGISTRY_URL=' /usr/local/anetbbs/.env; then
+            sudo -u _anetbbs sed -i '' "s|^REGISTRY_URL=.*|REGISTRY_URL=$U|" /usr/local/anetbbs/.env
+          else
+            echo "REGISTRY_URL=$U" | sudo -u _anetbbs tee -a /usr/local/anetbbs/.env >/dev/null
+          fi
+          sudo launchctl kickstart -k system/anetbbs-web
+          wait_web
+
+      - name: Refusals (the helper, called as the web service would)
+        run: |
+          . tools/macos/ci_lib.sh; set -x; cd /
+          U=http://127.0.0.1:8765
+          H=/usr/local/libexec/anetbbs/run_upgrade.sh
+          # Each refusal is checked before anything detaches.
+          if sudo -u _anetbbs sudo -n $H "$NEW" "$U/ANetBBS-$NEW.tar.gz" "$SHA"; then
+            die "an unsigned upgrade was accepted while signatures are required"
+          fi
+          if sudo -u _anetbbs sudo -n $H v0.0.1 "$U/ANetBBS-v0.0.1.tar.gz" "$SHA" "$U/ANetBBS-v0.0.1.tar.gz.sig"; then
+            die "a downgrade was accepted"
+          fi
+          if sudo -u _anetbbs sudo -n $H "$NEW" "http://example.com/ANetBBS-$NEW.tar.gz" "$SHA" "$U/ANetBBS-$NEW.tar.gz.sig"; then
+            die "plain http to another machine was accepted"
+          fi
+
+      - name: Press Upgrade in the web admin
+        run: |
+          . tools/macos/ci_lib.sh; set -x; cd /
+          PW=$(openssl rand -hex 16)
+          printf '%s\n' "$PW" | sudo -u _anetbbs -H /usr/local/anetbbs/venv/bin/anetbbs-admin \
+            user create ciadmin ci@example.com --admin --password-stdin
+          printf '%s\n' "$PW" | python3 "$GITHUB_WORKSPACE/tools/macos/ci_web_upgrade.py" \
+            "http://127.0.0.1:$WEB_PORT" ciadmin "$NEW"
+
+      - name: The upgrade finished, and the BBS is on v9.9.9
+        run: |
+          . tools/macos/ci_lib.sh; set -x
+          for i in $(seq 1 120); do
+            sudo grep -qx "INSTALLED_VERSION=$NEW" /var/db/anetbbs/release-state 2>/dev/null && break
+            sleep 5
+          done
+          sudo cat /var/log/anetbbs/upgrade.log | tail -40
+          sudo grep -qx "INSTALLED_VERSION=$NEW" /var/db/anetbbs/release-state || die "release-state not $NEW"
+          sudo grep -q 'release signature verified' /var/log/anetbbs/upgrade.log || die "signature not verified"
+          [ "$(sudo cat /usr/local/anetbbs/VERSION)" = "$NEW" ] || die "VERSION is not $NEW"
+          wait_web
+          running anetbbs-web; running anetbbs
+          # A second press for the same version is refused (not newer).
+          if sudo -u _anetbbs sudo -n /usr/local/libexec/anetbbs/run_upgrade.sh "$NEW" \
+              "http://127.0.0.1:8765/ANetBBS-$NEW.tar.gz" "$SHA" "http://127.0.0.1:8765/ANetBBS-$NEW.tar.gz.sig"; then
+            die "a reinstall of the same version was accepted"
+          fi
+
+      - name: Logs
+        if: always()
+        run: |
+          sudo sh -c 'tail -n 60 /var/log/anetbbs/upgrade.log; tail -n 40 /Library/Logs/anetbbs/anetbbs-web.log' 2>/dev/null || true
+          tail -n 20 "$RUNNER_TEMP/rel/http.log" 2>/dev/null || true
