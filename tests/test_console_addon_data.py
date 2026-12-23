@@ -203,6 +203,48 @@ def test_service_journal_rejects_odd_unit_names():
     assert data.service_journal('anetbbs; rm -rf /') == ['Invalid unit name.']
 
 
+def test_launchd_services_from_launchctl(monkeypatch):
+    # macOS: rows come from the LaunchDaemons that are installed, with
+    # launchd's own view of each (running, held back, stopped).
+    from anetbbs import launchd
+    monkeypatch.setattr(data, 'runtime', lambda: 'launchd')
+    monkeypatch.setattr(data.os, 'name', 'posix')
+    installed = {'anetbbs', 'anetbbs-web', 'anetbbs-binkp'}
+    monkeypatch.setattr(launchd, 'installed', lambda u: u in installed)
+    states = {'anetbbs-web': {'loaded': True, 'state': 'running', 'pid': os.getpid(), 'last_exit': ''},
+              'anetbbs': {'loaded': True, 'state': 'waiting', 'pid': None, 'last_exit': '1'},
+              'anetbbs-binkp': {'loaded': False, 'state': '', 'pid': None, 'last_exit': ''}}
+    monkeypatch.setattr(launchd, 'status', lambda u, run=None: states[u])
+    rows, message = data.list_services()
+    assert message is None
+    by = {r['unit']: r for r in rows}
+    assert set(by) == installed
+    assert (by['anetbbs-web']['active'], by['anetbbs-web']['sub']) == ('active', 'running')
+    assert by['anetbbs-web']['pid'] == str(os.getpid()) and by['anetbbs-web']['since']
+    assert (by['anetbbs']['active'], by['anetbbs']['sub']) == ('activating', 'auto-restart')
+    assert (by['anetbbs-binkp']['active'], by['anetbbs-binkp']['pid']) == ('inactive', '')
+    assert by['anetbbs-web']['description'] == launchd.description('anetbbs-web')
+
+
+def test_launchd_none_installed_says_so(monkeypatch):
+    from anetbbs import launchd
+    monkeypatch.setattr(data, 'runtime', lambda: 'launchd')
+    monkeypatch.setattr(data.os, 'name', 'posix')
+    monkeypatch.setattr(launchd, 'installed', lambda u: False)
+    assert data.list_services() == ([], 'No anetbbs LaunchDaemons are installed.')
+
+
+def test_launchd_log_reads_the_service_log(monkeypatch, tmp_path):
+    from anetbbs import launchd
+    monkeypatch.setattr(data, 'runtime', lambda: 'launchd')
+    monkeypatch.setattr(data.os, 'name', 'posix')
+    monkeypatch.setattr(launchd, 'LOG_DIR', str(tmp_path))
+    (tmp_path / 'anetbbs-web.log').write_text('one\ntwo\nthree\n')
+    assert data.service_journal('anetbbs-web', lines=2) == ['two', 'three']
+    assert data.service_journal('anetbbs-finger')[0].startswith('No log yet at ')
+    assert data.service_journal('sshd') == ['Invalid service name.']
+
+
 # ── config editors ───────────────────────────────────────────────────
 
 def _spec(key):
