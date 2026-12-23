@@ -233,9 +233,8 @@ class ForeignDoorTests(unittest.TestCase):
                                 start_new_session=True)
         self.addCleanup(lambda: proc.poll() is None and os.killpg(proc.pid, signal.SIGKILL))
         long_ago = datetime.utcnow() - timedelta(days=2)
-        try:
-            import psutil  # noqa: F401
-        except ImportError:
+        import importlib.util
+        if importlib.util.find_spec('psutil') is None:
             self.skipTest('needs psutil')
         self.assertFalse(_same_door_process(proc.pid, long_ago))
         with patch('anetbbs.games.door_runner.os.killpg') as kp:
