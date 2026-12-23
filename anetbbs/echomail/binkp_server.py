@@ -37,7 +37,7 @@ from .zip_safety import iter_safe_members, ZipBombError
 from .binkp import (
     CMD_NUL, CMD_ADR, CMD_PWD, CMD_FILE, CMD_OK, CMD_EOB,
     CMD_GOT, CMD_ERR, CMD_SKIP, CMD_NAMES,
-    _build_cmd, _build_data,
+    _build_cmd, _build_data, _command_log_text,
     _build_ftn_packet, _parse_ftn_packet,
     _sanitize_inbound_filename, _build_outbound_bundle,
     resolve_outbound_dir, list_outbound_dir_files, archive_sent_outbound_file,
@@ -371,7 +371,7 @@ async def _recv_frame(reader: asyncio.StreamReader, transcript=None):
         if is_command:
             cmd = payload[0] if payload else None
             name = CMD_NAMES.get(cmd, str(cmd)) if cmd is not None else '?'
-            text = payload[1:].decode('latin-1', errors='replace') if payload else ''
+            text = _command_log_text(cmd, payload[1:].decode('latin-1', errors='replace'))
             _log_transcript(transcript, f'<< CMD {name}' + (f': {text}' if text else ''))
         else:
             _log_transcript(transcript, f'<< DATA: {len(payload)} bytes')
@@ -393,7 +393,8 @@ async def _drain(writer):
 
 async def _send_cmd(writer, cmd, text='', transcript=None):
     name = CMD_NAMES.get(cmd, str(cmd))
-    _log_transcript(transcript, f'>> CMD {name}' + (f': {text}' if text else ''))
+    logged = _command_log_text(cmd, text)
+    _log_transcript(transcript, f'>> CMD {name}' + (f': {logged}' if logged else ''))
     writer.write(_build_cmd(cmd, text))
     await _drain(writer)
 
@@ -698,7 +699,7 @@ async def _handle_connection(reader, writer, our_address: str, system_name: str)
         elif cmd == CMD_PWD:
             remote_pwd = body.strip()
         elif cmd == CMD_NUL:
-            logger.debug('BinkP %s NUL: %s', peer, body)
+            logger.debug('BinkP %s NUL: %s', peer, _command_log_text(cmd, body))
 
     # 3. Look up the caller — may be an upstream hub (EchomailNetwork) or a
     #    downstream node that registered with us as hub (BinkPNode).
@@ -1985,7 +1986,7 @@ async def _send_pkt_file(reader, writer, filename, payload, peer, state, files,
             logger.warning('Remote rejected %s: cmd=%d body=%s', filename, cmd, body)
             return False
         # Some other frame — log and keep waiting
-        logger.debug('Waiting for M_GOT, got cmd=%d body=%s', cmd, body)
+        logger.debug('Waiting for M_GOT, got cmd=%d body=%s', cmd, _command_log_text(cmd, body))
 
 
 async def _send_hatch_items(reader, writer, hatch_items, our_address, peer,

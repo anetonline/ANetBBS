@@ -1726,6 +1726,18 @@ def _lightweight_migrate(app):
         db.session.rollback()
         app.logger.warning('Could not assign private message parties: %s', exc)
 
+    # BinkP poll transcripts stored by older versions can hold the session
+    # password or CRAM-MD5 exchange; new ones are masked when recorded.
+    try:
+        from .echomail.transcript_redaction import redact_stored_poll_transcripts
+        _n = redact_stored_poll_transcripts()
+        if _n:
+            app.logger.info('BinkP poll history: masked authentication data '
+                            'in %d older transcript(s)', _n)
+    except Exception as exc:
+        db.session.rollback()
+        app.logger.warning('Could not mask older BinkP transcripts: %s', exc)
+
 
 def _seed_default_hub_identity(app, engine, _sa):
     """Idempotent one-time seed for multi-hub-identity support.
