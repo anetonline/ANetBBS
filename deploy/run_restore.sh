@@ -53,6 +53,19 @@ as_service() {
     fi
 }
 log "install dir: $INSTALL_DIR  service user: $SERVICE_USER"
+# The install dir with any links resolved. The kernel names open files
+# (/proc/<pid>/fd) and the web admin names backups (os.path.realpath) by
+# their resolved path, so on an install reached through a link
+# (/opt/anetbbs -> a bigger disk) a plain comparison with INSTALL_DIR
+# never matched: every restore was refused, and the open-database check
+# found nothing open. Resolving it is safe: the service user can't
+# replace the install dir itself (its parent isn't theirs).
+REAL_INSTALL_DIR="$(realpath "$INSTALL_DIR" 2>/dev/null)" || REAL_INSTALL_DIR="$INSTALL_DIR"
+_in_data_dir() {   # _in_data_dir PATH: PATH is directly in data/ (either spelling)
+    local d
+    d=$(dirname -- "$1")
+    [ "$d" = "$INSTALL_DIR/data" ] || [ "$d" = "$REAL_INSTALL_DIR/data" ]
+}
 
 # Value of KEY in INSTALL_DIR/.env, read as the service user. Last
 # assignment wins, as with systemd EnvironmentFile= and python-dotenv.
@@ -136,7 +149,7 @@ _open_dbs() {
         while read -r pid; do
             for f in /proc/"$pid"/fd/*; do
                 f=$(readlink -- "$f" 2>/dev/null) || continue
-                [ "$(dirname -- "$f")" = "$INSTALL_DIR/data" ] || continue   # data/ itself, not subdirectories
+                _in_data_dir "$f" || continue   # data/ itself, not subdirectories
                 case "$f" in *.db) basename -- "$f" ;; esac
             done
         done < "$CGROOT/$u/cgroup.procs"
@@ -158,8 +171,11 @@ _restored_mode() {   # _restored_mode PREVIOUS_FILE GROUPMASK(octal)
 # file, not caller input, so anchoring the allowlist to it doesn't
 # weaken this check -- a malicious BACKUP argument still can't point
 # outside INSTALL_DIR/data/backups/ no matter what INSTALL_DIR resolves to.
+# The web admin passes the backup's resolved path, so it may start with
+# REAL_INSTALL_DIR; the resolved containment check below still decides.
 case "$BACKUP" in
     "$INSTALL_DIR"/data/backups/anetbbs-backup-*) ;;
+    "$REAL_INSTALL_DIR"/data/backups/anetbbs-backup-*) ;;
     *) fail "backup path must be $INSTALL_DIR/data/backups/anetbbs-backup-… (got $BACKUP)" ;;
 esac
 case "$BACKUP" in
