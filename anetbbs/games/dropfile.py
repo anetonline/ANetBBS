@@ -36,6 +36,30 @@ def _u(user, field, default=None):
     return val
 
 
+def _last_call(user, default='01/01/00'):
+    """The caller's last call as MM/DD/YY, the date form every classic
+    drop file uses. last_login may be a datetime or an ISO string (a
+    terminal session keeps the user as a dict)."""
+    val = _u(user, 'last_login')
+    if isinstance(val, str):
+        try:
+            val = datetime.fromisoformat(val.replace('Z', '+00:00'))
+        except ValueError:
+            return default
+    if not isinstance(val, datetime):
+        return default
+    return val.strftime('%m/%d/%y')
+
+
+def _one_line(text, default=''):
+    """A setting's text (BBS name, sysop name) as a single line."""
+    text = str(text or '').replace('\r', ' ').replace('\n', ' ').strip()
+    return text or default
+
+
+INT16_MAX = 32767
+
+
 def generate_door_sys(user, node_number, minutes_remaining=60, bbs_name='ANetBBS',
                       output_path=None, tw2002_compat=False):
     """
@@ -214,9 +238,8 @@ def generate_door_sys_gap(user, node_number, minutes_remaining=60, bbs_name='ANe
         String content of the drop file
     """
     del bbs_name  # not part of GAP-style DOOR.SYS's own field set
-    last_login = _u(user, 'last_login')
     # MM/DD/YY, as the GAP spec and Synchronet write it.
-    last_call = last_login.strftime('%m/%d/%y') if last_login else '01/01/00'
+    last_call = _last_call(user)
     security_level = 200 if _u(user, 'is_admin') else 50
     login_count = min(_u(user, 'login_count') or 1, 255)
 
@@ -414,8 +437,7 @@ def generate_chain_txt(user, node_number, minutes_remaining=60, bbs_name='ANetBB
         user: User model instance
         node_number: Integer node number
         minutes_remaining: Session time remaining in minutes
-        bbs_name: Name of the BBS (unused by this format directly,
-            kept for signature consistency with the other generators)
+        bbs_name: Name of the BBS, for line 22
         output_path: Full path to write the file (optional)
         window_size: (cols, rows) tuple for the real terminal size.
             Real live bug: lines 9/10 (screen width/length) used to be
@@ -430,7 +452,6 @@ def generate_chain_txt(user, node_number, minutes_remaining=60, bbs_name='ANetBB
     Returns:
         String content of the drop file
     """
-    del bbs_name  # not part of CHAIN.TXT's own field set
     try:
         cols, rows = int(window_size[0]), int(window_size[1])
         if cols <= 0 or rows <= 0:
@@ -442,17 +463,23 @@ def generate_chain_txt(user, node_number, minutes_remaining=60, bbs_name='ANetBB
     last_name = parts[1] if len(parts) > 1 else ''
 
     security_level = 200 if _u(user, 'is_admin') else 50
-    seconds_remaining = minutes_remaining * 60
+    # OpenDoors reads line 16 into a 16-bit value before dividing by 60,
+    # so more than 32767 seconds wraps (547 minutes came out as -545, and
+    # an unlimited caller as 347). Synchronet caps it the same way.
+    seconds_remaining = min(max(int(minutes_remaining * 60), 0), INT16_MAX)
 
+    # Lines checked against Synchronet's CHAIN.TXT writer (xtrn_sec.cpp,
+    # XTRN_WWIV) and OpenDoors' reader. Numeric fields are 0, not blank,
+    # for a strict WWIV door.
     lines = [
         str(_u(user, 'id') or 0),      # 1: User number
         _u(user, 'username') or '',    # 2: User handle
         f'{first_name} {last_name}'.strip(),  # 3: User name
         '',                            # 4: Callsign (ham radio field, N/A)
-        '',                            # 5: unused
+        '0',                           # 5: Age (not kept)
         'U',                           # 6: Sex (unknown)
-        '',                            # 7: unused
-        '01/01/00',                    # 8: Last date on
+        '0',                           # 7: Gold / credits
+        _last_call(user),              # 8: Last date on (MM/DD/YY)
         str(cols),                     # 9: Screen width
         str(rows),                     # 10: Screen length
         str(security_level),           # 11: Security level
@@ -465,16 +492,19 @@ def generate_chain_txt(user, node_number, minutes_remaining=60, bbs_name='ANetBB
         '',                            # 18: unused
         '',                            # 19: unused
         '38400',                       # 20: Baud rate
-        str(node_number),              # 21: Port number
-        '',                            # 22: unused
-        '',                            # 23: Password (left blank -- never echo a real one here)
-        '',                            # 24: unused
-        '',                            # 25: unused
-        '',                            # 26: unused
-        '',                            # 27: unused
-        '',                            # 28: unused
-        '',                            # 29: unused
-        '',                            # 30: unused
+        '1',                           # 21: COM port (OpenDoors: port = this - 1)
+        _one_line(bbs_name, 'ANetBBS'),  # 22: System name
+        # 23: Synchronet writes the sysop name; OpenDoors keeps it as the
+        # caller's password. Blank: never a real password, nor a name a
+        # door might take for one.
+        '',
+        '0',                           # 24: Logon time (seconds after midnight)
+        '0',                           # 25: Time on this call (seconds)
+        '0',                           # 26: Uploaded KB
+        '0',                           # 27: Uploaded files
+        '0',                           # 28: Downloaded KB
+        '0',                           # 29: Downloaded files
+        '8N1',                         # 30: Data, parity, stop bits (8-bit for OpenDoors)
     ]
 
     content = '\r\n'.join(lines) + '\r\n'
