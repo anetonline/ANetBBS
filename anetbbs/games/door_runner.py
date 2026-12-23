@@ -353,8 +353,14 @@ def _open_door_error_log(path, header):
             pass
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND
                      | getattr(os, 'O_NOFOLLOW', 0), 0o640)
-        f = os.fdopen(fd, 'ab', buffering=0)
-        f.write(header)
+        # Builtin open, not os.fdopen: eventlet replaces os.fdopen with a
+        # green pipe that can't open an ordinary file on Windows.
+        f = open(fd, 'ab', buffering=0)
+        try:
+            f.write(header)
+        except OSError:
+            f.close()
+            raise
         return f
     except OSError as exc:
         logger.warning('Could not open door error log %s: %s', path, exc)
