@@ -265,6 +265,17 @@ at door-launch time. Both Synchronet (lowercase) and Mystic (uppercase)
 conventions are accepted — pick whichever matches the door you're
 configuring.
 
+In `command_line_args`, the line is split on spaces *before* tokens are
+expanded, so each token's value is exactly one argument, even when it
+contains spaces: `--user %u` gives a native door `--user` and the whole
+username, and `-D %f` works for a drop file path with spaces in it. Put
+a space between a flag and its token (`-D %f`, not `-D%f`): OpenDoors
+doesn't recognise `-D/path` as one word. A DOS door's command line is
+a single line of text, so there a value with spaces still reaches the
+door as several words; names, location, email and the BBS and sysop
+names also lose `& | < > ^ % "` there, which DOS would treat as
+commands.
+
 ### Synchronet `%`-codes
 
 Reference: `wiki.synchro.net/ref:xtrn` and `xtrn.cnf` REPLACEMENT KEYWORDS.

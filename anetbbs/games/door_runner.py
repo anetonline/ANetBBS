@@ -711,12 +711,7 @@ def _build_command(game, node_number, bbs_name='ANetBBS', user=None,
             )
         if not os.access(exe, os.X_OK):
             raise PermissionError(f'Native door not executable (chmod +x?): {exe}')
-        cmd = [exe]
-        extra = _xp(game.command_line_args or '')
-        if extra:
-            # `{node}` legacy placeholder kept for back-compat with games
-            # configured before the %-token vocabulary landed.
-            cmd += [a.replace('{node}', str(node_number)) for a in extra.split()]
+        cmd = [exe] + _expand_args(game.command_line_args, token_ctx, node_number)
         return cmd, cwd if wd_raw else os.path.dirname(exe)
 
     if game.game_type == 'door_mystic':
@@ -1073,6 +1068,43 @@ def _windows_dosbox_x():
     return None
 
 
+# Tokens whose values are free text (from the caller's profile, or the
+# BBS's own name settings) rather than numbers or paths.
+_TEXT_TOKENS = ('%u', '%U', '%H', '%r', '%R', '%E', '%L', '%p', '%o', '%s')
+# What COMMAND.COM treats specially on a batch or autoexec line.
+_DOS_SPECIAL = re.compile(r'[&|<>^%"]')
+
+
+def _expand_args(template, token_ctx, node_number, dos=False):
+    """A door's command_line_args as a list of arguments.
+
+    The sysop's template is split on whitespace FIRST and each piece is
+    expanded on its own, so whatever a token holds stays one argument: a
+    username like "Bob --sysop-level 255" (spaces and dashes are allowed
+    at signup) used to be expanded first and then split, adding its own
+    options to a native door's command line. Names and %f paths with
+    spaces now arrive whole, too. `{node}` is the legacy placeholder.
+
+    dos=True is for a DOS command line, which ends up as one line of an
+    autoexec or batch file: free-text values also lose the characters
+    COMMAND.COM would read as a pipe, redirection or variable.
+    """
+    ctx = token_ctx
+    if dos and ctx:
+        ctx = dict(ctx)
+        for k in _TEXT_TOKENS:
+            if isinstance(ctx.get(k), str):
+                ctx[k] = _DOS_SPECIAL.sub('', ctx[k])
+    out = []
+    for piece in (template or '').split():
+        if ctx is not None:
+            piece = expand_tokens(piece, ctx)
+        piece = piece.replace('{node}', str(node_number))
+        if piece:
+            out.append(piece)
+    return out
+
+
 def _scratch_host_dir(token_ctx, node_number):
     """The host folder mounted as the DOS door's scratch drive (DOSBox E:,
     dosemu I:), without a trailing separator: the same folder as %P, so
@@ -1223,7 +1255,7 @@ def _build_dos_command(game, node_number, cwd, token_ctx=None,
         )
     exe_path = _resolve_path(exe_path_raw)
 
-    extra = _xp(game.command_line_args or '').replace('{node}', str(node_number)).strip()
+    extra = ' '.join(_expand_args(game.command_line_args, token_ctx, node_number, dos=True))
     wd_raw = _xp(game.working_directory or '')
     wd = _resolve_path(wd_raw) if wd_raw else None
 
@@ -1440,9 +1472,7 @@ def _build_dosemu_command(game, node_number, dosemu_path, token_ctx=None):
     if not exe_path:
         raise ValueError(f'Game {game.slug!r}: executable_path is empty.')
 
-    extra = _xp(game.command_line_args or '').strip()
-    # `{node}` legacy placeholder kept for back-compat.
-    extra = extra.replace('{node}', str(node_number))
+    extra = ' '.join(_expand_args(game.command_line_args, token_ctx, node_number, dos=True))
 
     if os.path.isdir(exe_path):
         game_dir = exe_path
