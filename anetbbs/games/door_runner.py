@@ -1930,6 +1930,18 @@ def _apply_door_env(env, game, user, node, minutes_remaining, bbs_name,
     # directory isn't the primary/required discovery path.
     if (getattr(game, 'drop_file_type', '') or '').lower() == 'bbsdev.drp' and drop_path:
         env['BBSDEV_DRP'] = drop_path
+    else:
+        # OpenDoors reads BBSDEV_DRP before any drop file and stops the
+        # door if it names a bad file, so one inherited from the BBS's
+        # own environment must not reach a door that uses another format.
+        env.pop('BBSDEV_DRP', None)
+    # Likewise Synchronet's DOORDROP.INI variable, which ANetBBS doesn't write.
+    env.pop('DOORDROP_INI', None)
+    # OpenDoors takes the node number from TASK, then SBBSNNUM, not from
+    # SBBS_NODE_NUM; without it, CHAIN.TXT and DORINFO1.DEF doors (which
+    # have no node field) reported node 1 on every node. Set outright, so
+    # a value inherited from elsewhere can't carry over.
+    env['SBBSNNUM'] = str(node)
 
     # Synchronet-specific env vars — needed by both jsexec (real
     # runtime) and stock JS doors that read them. Inferred from
