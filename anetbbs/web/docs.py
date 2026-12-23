@@ -128,7 +128,8 @@ DOC_CATEGORIES = [
     ('Getting Started', 'bi-rocket-takeoff', [
         '00-overview', '01-installing', 'INSTALL', '01b-no-root-install',
         'INSTALL-PI', 'INSTALL-WINDOWS', 'INSTALL-FREEBSD',
-        'INSTALL-FREEBSD-MANUAL', '22-containers',
+        'INSTALL-FREEBSD-MANUAL', 'INSTALL-MACOS', 'INSTALL-MACOS-MANUAL',
+        '22-containers',
     ]),
     ('Daily Operations', 'bi-gear', [
         '02-sysop-daily-ops', '03-menus',
