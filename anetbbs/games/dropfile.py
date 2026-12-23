@@ -793,6 +793,11 @@ def generate_bbsdev_drp(user, node_number, minutes_remaining=60, bbs_name='ANetB
     return content
 
 
+KNOWN_DROP_TYPES = ('door.sys', 'door.sys.gap', 'dorinfo', 'door32.sys',
+                    'door32.sys.local', 'chain.txt', 'sfdoors.dat',
+                    'bbsdev.drp')
+
+
 def write_drop_file(user, game, node_number, minutes_remaining=60,
                     bbs_name='ANetBBS', token_ctx=None, sysop_name=None,
                     window_size=None, comm_handle=None):

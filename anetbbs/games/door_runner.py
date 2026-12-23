@@ -1886,11 +1886,11 @@ def _launch_screen(game, window_size):
     These used to disagree: the terminal and environment said 80x25
     while CHAIN.TXT and BBSDEV.DRP said the caller's size or 80x24.
     """
-    if window_size is None or game.game_type != 'door_native':
+    if window_size is None or getattr(game, 'game_type', None) != 'door_native':
         return DOS_SCREEN
     forced = {x.lower() for x in os.environ.get(
         'DOOR_FORCE_80X25', '').replace(',', ' ').split()}
-    if (game.slug or '').lower() in forced:
+    if (getattr(game, 'slug', None) or '').lower() in forced:
         return DOS_SCREEN
     try:
         cols, rows = int(window_size[0]), int(window_size[1])

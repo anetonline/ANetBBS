@@ -168,8 +168,11 @@ class LaunchDoorGamePassesWindowSizeTests(unittest.TestCase):
     def test_launch_door_game_forwards_window_size_to_write_drop_file(self):
         from anetbbs.games import door_runner
 
+        # A native door over telnet/SSH gets the caller's size (door
+        # audit C3); other door types get 80x25.
         fake_game = type('FakeGame', (), {
             'id': 1, 'slug': 'faketestgame', 'max_nodes': 1,
+            'game_type': 'door_native',
         })()
         user = {'id': 42, 'is_admin': False}
 
