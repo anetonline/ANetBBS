@@ -2664,8 +2664,13 @@ def _create_default_data():
             'working_directory':
                 os.path.join(vendor_dir, 'anetsims'),
             'drop_file_type': 'door32.sys',
-            'drop_file_path':
-                os.path.join(vendor_dir, 'anetsims', 'door32.sys'),
+            # The launch's own private folder, named on the command line
+            # (ANetSIMS takes the drop file path as its argument). It used
+            # to be one fixed vendor/games/anetsims/door32.sys for every
+            # caller and node, which two players could overwrite and the
+            # telnet/SSH service couldn't write on a /home install.
+            'drop_file_path': '%P',
+            'command_line_args': '%f',
             'sort_order': 60,
             'must_exist': os.path.join(vendor_dir, 'anetsims', 'anetsims'),
         },
@@ -3878,6 +3883,21 @@ def _create_default_data():
     # also stop getting reverted on every boot, which this block doesn't
     # try to distinguish from -- acceptable while this is a short-lived,
     # single-entry retirement rather than a general mechanism).
+    # ANetSIMS rows seeded before v1.2.9 have the old fixed drop file
+    # path and no argument. Move a row that still has exactly those
+    # defaults to the per-launch folder; one a sysop changed is theirs.
+    _sims = Game.query.filter_by(slug='anetsims').first()
+    if _sims is not None and not (_sims.command_line_args or '').strip():
+        _old = os.path.normpath(_sims.drop_file_path or '')
+        if (os.path.basename(_old) == 'door32.sys'
+                and os.path.basename(os.path.dirname(_old)) == 'anetsims'
+                and os.path.basename(os.path.dirname(os.path.dirname(_old))) == 'games'
+                and os.path.basename(os.path.dirname(os.path.dirname(
+                    os.path.dirname(_old)))) == 'vendor'):
+            _sims.drop_file_path = '%P'
+            _sims.command_line_args = '%f'
+            db.session.commit()
+
     _df_term = Game.query.filter_by(slug='darkforces-term').first()
     if _df_term is not None and _df_term.is_active:
         _df_term.is_active = False
