@@ -316,7 +316,7 @@ def generate_dorinfo(user, node_number, minutes_remaining=60, bbs_name='ANetBBS'
 
 
 def generate_door32(user, node_number, minutes_remaining=60, bbs_name='ANetBBS',
-                    output_path=None, comm_handle=None):
+                    output_path=None, comm_handle=None, local=False):
     """
     Generate a DOOR32.SYS drop file (modern 32-bit format).
 
@@ -334,6 +334,15 @@ def generate_door32(user, node_number, minutes_remaining=60, bbs_name='ANetBBS',
                    (PTY-safe) instead of fpSend/fpRecv, which fail with
                    ENOTSOCK on a PTY and produce an instant carrier-drop exit.
             >= 0 → type 2 / handle N (real inherited socket fd).
+        local: write comm type 0 / handle -1, as Synchronet does for a
+            door on stdio (the 'door32.sys.local' choice). OpenDoors 6.4
+            and later reject handle -1 with type 2 or 1: their line 2
+            parser (ODParseOpenHandle) accepts digits only and the door
+            exits at start. With type 0 they skip the handle and run on
+            the terminal (od_force_local), which on a PTY is the caller.
+            Such a door believes it is local, so it may ignore time
+            limits or offer sysop keys; BBSDEV.DRP has no such catch.
+            comm_handle is ignored when this is set.
 
     Returns:
         String content of the drop file
@@ -350,7 +359,10 @@ def generate_door32(user, node_number, minutes_remaining=60, bbs_name='ANetBBS',
     # Native Linux PTY doors (door_native) → type 2 / handle -1: Mystic STDIO
     # convention. fpSend/fpRecv fail with ENOTSOCK on a PTY fd, so we signal
     # the door kit to use stdin/stdout directly instead.
-    if comm_handle is None:
+    if local:
+        comm_type = 0
+        comm_handle = -1
+    elif comm_handle is None:
         comm_type = 1
         comm_handle = 0
     elif comm_handle == -1:
@@ -756,6 +768,7 @@ def write_drop_file(user, game, node_number, minutes_remaining=60,
             'door.sys.gap': 'DOOR.SYS',
             'dorinfo': 'DORINFO1.DEF',
             'door32.sys': 'DOOR32.SYS',
+            'door32.sys.local': 'DOOR32.SYS',
             'chain.txt': 'CHAIN.TXT',
             'sfdoors.dat': 'SFDOORS.DAT',
             'bbsdev.drp': 'BBSDEV.DRP',
@@ -795,6 +808,11 @@ def write_drop_file(user, game, node_number, minutes_remaining=60,
             ch = comm_handle
         generate_door32(user, node_number, minutes_remaining, bbs_name, output_path,
                         comm_handle=ch)
+    elif drop_type == 'door32.sys.local':
+        # Comm type 0 / handle -1 for a door on the terminal, for OpenDoors
+        # 6.4+ (see generate_door32's local argument).
+        generate_door32(user, node_number, minutes_remaining, bbs_name, output_path,
+                        local=True)
     elif drop_type == 'chain.txt':
         generate_chain_txt(user, node_number, minutes_remaining, bbs_name, output_path,
                            window_size=window_size)

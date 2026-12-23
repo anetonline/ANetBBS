@@ -223,15 +223,23 @@ Anything the door prints while it exits isn't shown to the caller.
 
 ## Drop files
 
-| Drop type     | What gets written           | Used by                                      |
-|---------------|-----------------------------|----------------------------------------------|
-| `door.sys`    | 52-line `DOOR.SYS`          | LORD, TradeWars, classic DOS doors           |
-| `dorinfo`     | `DORINFO1.DEF`              | Some 90s DOS doors                           |
-| `door32.sys`  | `DOOR32.SYS`                | Modern doors that want comm/sock handles     |
-| `chain.txt`   | 30-line `CHAIN.TXT`         | WWIV-style doors                             |
-| `sfdoors.dat` | `SFDOORS.DAT`               | Spitfire-style doors                         |
-| `bbsdev.drp`  | 19-line `BBSDEV.DRP`        | Newer OpenDoors-based doors (RDQ3, ANetCHESS) — see below |
-| `none`        | (skipped)                   | Self-contained doors that read no drop file  |
+| Drop type          | What gets written           | Used by                                      |
+|--------------------|-----------------------------|----------------------------------------------|
+| `door.sys`         | 52-line `DOOR.SYS`          | LORD and TradeWars 2002 (their own layout)   |
+| `door.sys.gap`     | 52-line `DOOR.SYS`          | Most other DOOR.SYS doors (the common GAP layout); try it if a door says "no time left" |
+| `dorinfo`          | `DORINFO1.DEF`              | Some 90s DOS doors                           |
+| `door32.sys`       | `DOOR32.SYS`                | Modern doors that want comm/sock handles     |
+| `door32.sys.local` | `DOOR32.SYS`, comm type 0   | Newest OpenDoors doors on Linux/macOS/FreeBSD — see below |
+| `chain.txt`        | 30-line `CHAIN.TXT`         | WWIV-style doors                             |
+| `sfdoors.dat`      | `SFDOORS.DAT`               | Spitfire-style doors                         |
+| `bbsdev.drp`       | 19-line `BBSDEV.DRP`        | OpenDoors-based doors (RDQ3, ANetCHESS); the first choice for any OpenDoors door — see below |
+| `none`             | (skipped)                   | Self-contained doors that read no drop file  |
+
+`door.sys` and `door.sys.gap` are two different DOOR.SYS layouts.
+`door.sys` is the one checked against LORD and TradeWars 2002; a door
+that expects the common GAP layout reads its time-left line as 0 from
+it. Leave LORD and TradeWars on `door.sys` and use `door.sys.gap` for
+the rest.
 
 Set `Game.drop_file_path` to where the door expects to read it. The
 path is %-token expanded (see below) — so the canonical pattern is
@@ -245,17 +253,28 @@ named file in its working directory — ANetBBS sets that variable
 automatically for the launched door, so no extra configuration is
 needed beyond picking `bbsdev.drp` as the drop file type.
 
-**`door32.sys` and real OpenDoors-based doors** — confirmed live with
-[Cepheus Trader](https://bbsdev.net/): DOOR32.SYS has no genuine
-"stdio" communications type of its own (only local/serial/telnet), so
-for a `door_native` game this BBS falls back to a Comm Type 2 / Handle
--1 sentinel a few FreePascal door kits recognize as "use stdio" —
-OpenDoors itself does not, and treats -1 as a real (invalid) socket
-handle, which silently never connects (a black screen, not a crash or
-error). If a `door_native` game using `door32.sys` won't come up,
-switch its drop file type to `chain.txt` or `bbsdev.drp` instead —
-both give the door a real, unambiguous way to know it's talking over
-stdio.
+**`door32.sys`, `door32.sys.local` and OpenDoors doors.** DOOR32.SYS
+has no "stdio" communications type, only local (0), serial (1) and
+telnet (2). For a door on the terminal (`door_native`, Mystic and
+Synchronet doors on Linux, macOS and FreeBSD) `door32.sys` writes type
+2 with handle -1, a convention some Free Pascal door kits (RMDoor,
+DDPlus) read as "use stdio". Keep it for those doors.
+
+OpenDoors 6.4 and later check the handle and refuse -1, so a door built
+with them shows an error and exits as soon as it starts (older
+OpenDoors versions showed a black screen instead). For those doors use
+`bbsdev.drp`, which has a real stdio type. If the door can't read
+BBSDEV.DRP, use `door32.sys.local`: it writes type 0 with handle -1,
+as Synchronet does for stdio doors, and OpenDoors then talks to the
+terminal, which is the caller. The door believes it is running
+locally, though, so it may skip time limits or offer sysop keys to the
+caller. `door32.sys.local` doesn't apply to Windows doors, which get a
+real socket handle with `door32.sys`.
+
+When the drop file path is a folder (`%P`), ANetBBS names the file in
+capitals, `DOOR32.SYS`. OpenDoors on Linux searches its folder only for
+the lowercase name, so pass the path to the door (for example `-D %f`)
+or set the drop file path to `%Pdoor32.sys`.
 
 ## Token vocabulary
 

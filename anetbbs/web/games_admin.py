@@ -147,6 +147,7 @@ class GameForm(FlaskForm):
         ('door.sys.gap', 'DOOR.SYS (GAP convention -- try this if a door says "no time left")'),
         ('dorinfo', 'DORINFO1.DEF'),
         ('door32.sys', 'DOOR32.SYS'),
+        ('door32.sys.local', 'DOOR32.SYS, local type 0 (newest OpenDoors on Linux/macOS/FreeBSD)'),
         ('chain.txt', 'CHAIN.TXT'),
         ('sfdoors.dat', 'SFDOORS.DAT'),
         ('bbsdev.drp', 'BBSDEV.DRP'),
