@@ -316,7 +316,7 @@ def generate_door_sys_gap(user, node_number, minutes_remaining=60, bbs_name='ANe
 
 
 def generate_dorinfo(user, node_number, minutes_remaining=60, bbs_name='ANetBBS',
-                     output_path=None):
+                     output_path=None, sysop_name=None):
     """
     Generate a DORINFO1.DEF drop file.
 
@@ -326,6 +326,11 @@ def generate_dorinfo(user, node_number, minutes_remaining=60, bbs_name='ANetBBS'
         minutes_remaining: Session time remaining in minutes
         bbs_name: Name of the BBS
         output_path: Full path to write the file (optional)
+        sysop_name: The configured sysop name, for lines 2 and 3;
+            "Sysop User" when none is set.
+
+    Line 6 is the network type, 0, as Synchronet writes it (it used to
+    be the node number).
 
     Returns:
         String content of the drop file
@@ -334,17 +339,19 @@ def generate_dorinfo(user, node_number, minutes_remaining=60, bbs_name='ANetBBS'
     first_name = parts[0]
     last_name = parts[1] if len(parts) > 1 else ''
 
-    sysop_parts = 'Sysop User'.split()
+    sysop_parts = (_one_line(sysop_name) or 'Sysop User').split(None, 1)
+    if len(sysop_parts) < 2:
+        sysop_parts.append('')
     security_level = 200 if _u(user, 'is_admin') else 50
 
     # COM1 + 38400 baud — same FOSSIL/non-local rationale as DOOR.SYS above.
     lines = [
-        bbs_name,           # BBS name
+        _one_line(bbs_name, 'ANetBBS'),  # BBS name
         sysop_parts[0],     # Sysop first name
         sysop_parts[1],     # Sysop last name
         'COM1',             # COM port (COM0 = local; doors fall back to BIOS)
         '38400 BAUD,8,N,1', # Baud/data bits
-        str(node_number),   # Node number
+        '0',                # Network type (0, as Synchronet writes it)
         first_name,         # User first name
         last_name,          # User last name
         'Unknown',          # Location
@@ -768,8 +775,8 @@ def write_drop_file(user, game, node_number, minutes_remaining=60,
         token_ctx: Optional Synchronet/Mystic %-token context. When supplied,
                    `Game.drop_file_path` is %-expanded — so a sysop can write
                    `%Pdoor32.sys` instead of `data/temp/node{node}/door32.sys`.
-        sysop_name: Sysop alias, used only by the bbsdev.drp generator
-                   (the only format here with a dedicated field for it).
+        sysop_name: Sysop name, for the formats with a field for it
+                   (dorinfo, bbsdev.drp).
         window_size: (cols, rows) tuple for the real terminal size,
                    used only by the two formats with a dedicated
                    screen-width/height field (chain.txt, bbsdev.drp --
@@ -845,7 +852,8 @@ def write_drop_file(user, game, node_number, minutes_remaining=60,
         generate_door_sys_gap(user, node_number, minutes_remaining, bbs_name, output_path,
                               window_size=window_size)
     elif drop_type == 'dorinfo':
-        generate_dorinfo(user, node_number, minutes_remaining, bbs_name, output_path)
+        generate_dorinfo(user, node_number, minutes_remaining, bbs_name, output_path,
+                         sysop_name=sysop_name)
     elif drop_type == 'door32.sys':
         # Native Linux PTY doors need comm_handle=-1 (Mystic STDIO convention)
         # so the door kit uses stdin/stdout instead of fpSend/fpRecv on a PTY fd.
