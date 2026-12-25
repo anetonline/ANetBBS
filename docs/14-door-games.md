@@ -170,34 +170,104 @@ dedicated admin view for achievements — only the per-user profile
 listing and an aggregate count on the stats page
 (`anetbbs/web/stats.py`).
 
-## Per-node scratch directories
+## Scratch directories (`%P`)
 
-Every active terminal node gets its own scratch directory under
-`<install>/data/temp/nodeN/` (where N is 1..`BBS_NODES`). They're
-auto-created on app boot. This is where the BBS writes the drop file
-for each door launch, so two callers running the same door on
-different nodes don't fight over `DOOR.SYS` or `DOOR32.SYS`.
+Every door launch gets its own scratch directory,
+`<install>/data/temp/s<id>/`, where `<id>` is that launch's session
+number in base 36 (for example `temp/s2bi/`). The BBS writes the drop
+file there and deletes the directory once the door has exited. So two
+callers never share a drop file: not two callers in the same game, and
+not two callers in *different* games who were both given node 1 (node
+numbers are counted per game).
 
-You don't have to think about this — the per-node dir just exists. You
-reference it via the `%P` token (Mystic style) or the runner's working
-directory (Synchronet style) in the door's command line.
+You reference it with the `%P` token (Mystic style) in the drop file
+path, working directory or command line, for example `%PDOOR32.SYS`
+plus `-D %f` on the command line. DOS doors see the same directory as
+their scratch drive (`E:` in DOSBox, `I:` in dosemu2).
+
+**If you're upgrading:** before this change `%P` was
+`<install>/data/temp/nodeN/`. Doors set up with `%P`, `%f` or the
+`E:`/`I:` drive need no change. A door whose *own* config file names a
+fixed path such as `data/temp/node1/DOOR32.SYS` must be changed to take
+the path from its command line (`-D %f` for OpenDoors doors) or to read
+the scratch drive. A drop file path typed as a fixed directory, or with
+the old `{node}` placeholder, still works, but two games can collide
+there: use `%P`.
+
+Don't keep anything in `%P` you want to keep: the directory goes when
+the door exits. A door's saved games belong in its own directory or in
+`<install>/data/games/doors/<slug>/`.
+
+The `temp/node1` … `temp/nodeN` directories are still created at
+startup for older setups, but the BBS no longer writes drop files there.
+
+Drop files hold the caller's name, access level and (in `DOOR.SYS`)
+email address, so the scratch directory is readable by the BBS account
+only (mode 0700) and each drop file is 0600. A door that runs as a
+different account, through `sudo` for example, can't read them unless
+you give it access deliberately. A drop file path set outside `%P` is
+also deleted once the door has exited, unless the door rewrote the file
+while it ran.
+
+## Screen size
+
+Each launch picks one screen size and uses it for the door's terminal,
+the `COLUMNS` and `LINES` variables, and every drop file with a size
+field (CHAIN.TXT, BBSDEV.DRP, GAP DOOR.SYS):
+
+- A native door (`door_native`) played over telnet or SSH gets the
+  caller's real size, for example 132x37.
+- DOS doors, Synchronet JS and Mystic doors, and anything launched from
+  the web terminal get 80x25, the screen they are written for.
+
+If a native door draws for 80x25 only and looks wrong on a bigger
+screen, list its slug in `DOOR_FORCE_80X25` in `.env` (space or comma
+separated) to give it 80x25 too.
+
+## When a caller hangs up
+
+When a caller disconnects, presses the abort key, hits the idle timeout
+or is disconnected by the sysop, the BBS hangs up the door's line the
+way a real line drop does, so the door can save:
+
+- A door on a terminal (native, Mystic, Synchronet) gets `SIGHUP`.
+  OpenDoors doors read that as lost carrier and run their own exit code.
+  A program that doesn't handle `SIGHUP` ends, as on a real hangup.
+- A DOSBox door loses its serial line (its carrier). DOSBox itself is
+  left to finish.
+- A dosemu2 door is ended at once, as before.
+- On Windows, the door's socket is closed.
+
+The door then has 10 seconds to exit. After that it gets `SIGTERM` and,
+2 seconds later, `SIGKILL` (on Windows its whole job is ended), so a
+stuck door can't be left running. The caller is back at the BBS at
+once, but the door's node stays in use until the door has really gone.
+Anything the door prints while it exits isn't shown to the caller.
 
 ## Drop files
 
-| Drop type     | What gets written           | Used by                                      |
-|---------------|-----------------------------|----------------------------------------------|
-| `door.sys`    | 52-line `DOOR.SYS`          | LORD, TradeWars, classic DOS doors           |
-| `dorinfo`     | `DORINFO1.DEF`              | Some 90s DOS doors                           |
-| `door32.sys`  | `DOOR32.SYS`                | Modern doors that want comm/sock handles     |
-| `chain.txt`   | 30-line `CHAIN.TXT`         | WWIV-style doors                             |
-| `sfdoors.dat` | `SFDOORS.DAT`               | Spitfire-style doors                         |
-| `bbsdev.drp`  | 19-line `BBSDEV.DRP`        | Newer OpenDoors-based doors (RDQ3, ANetCHESS) — see below |
-| `none`        | (skipped)                   | Self-contained doors that read no drop file  |
+| Drop type          | What gets written           | Used by                                      |
+|--------------------|-----------------------------|----------------------------------------------|
+| `door.sys`         | 52-line `DOOR.SYS`          | LORD and TradeWars 2002 (their own layout)   |
+| `door.sys.gap`     | 52-line `DOOR.SYS`          | Most other DOOR.SYS doors (the common GAP layout); try it if a door says "no time left" |
+| `dorinfo`          | `DORINFO1.DEF`              | Some 90s DOS doors                           |
+| `door32.sys`       | `DOOR32.SYS`                | Modern doors that want comm/sock handles     |
+| `door32.sys.local` | `DOOR32.SYS`, comm type 0   | Newest OpenDoors doors on Linux/macOS/FreeBSD — see below |
+| `chain.txt`        | 30-line `CHAIN.TXT`         | WWIV-style doors                             |
+| `sfdoors.dat`      | `SFDOORS.DAT`               | Spitfire-style doors                         |
+| `bbsdev.drp`       | 19-line `BBSDEV.DRP`        | OpenDoors-based doors (RDQ3, ANetCHESS); the first choice for any OpenDoors door — see below |
+| `none`             | (skipped)                   | Self-contained doors that read no drop file  |
+
+`door.sys` and `door.sys.gap` are two different DOOR.SYS layouts.
+`door.sys` is the one checked against LORD and TradeWars 2002; a door
+that expects the common GAP layout reads its time-left line as 0 from
+it. Leave LORD and TradeWars on `door.sys` and use `door.sys.gap` for
+the rest.
 
 Set `Game.drop_file_path` to where the door expects to read it. The
 path is %-token expanded (see below) — so the canonical pattern is
-`%Pdoor32.sys` for "the door32.sys file in this caller's per-node
-scratch dir".
+`%Pdoor32.sys` for "the door32.sys file in this launch's scratch
+dir".
 
 `bbsdev.drp` is different from every other type here in one way: per
 its own spec, the door is required to discover the file via a
@@ -206,17 +276,39 @@ named file in its working directory — ANetBBS sets that variable
 automatically for the launched door, so no extra configuration is
 needed beyond picking `bbsdev.drp` as the drop file type.
 
-**`door32.sys` and real OpenDoors-based doors** — confirmed live with
-[Cepheus Trader](https://bbsdev.net/): DOOR32.SYS has no genuine
-"stdio" communications type of its own (only local/serial/telnet), so
-for a `door_native` game this BBS falls back to a Comm Type 2 / Handle
--1 sentinel a few FreePascal door kits recognize as "use stdio" —
-OpenDoors itself does not, and treats -1 as a real (invalid) socket
-handle, which silently never connects (a black screen, not a crash or
-error). If a `door_native` game using `door32.sys` won't come up,
-switch its drop file type to `chain.txt` or `bbsdev.drp` instead —
-both give the door a real, unambiguous way to know it's talking over
-stdio.
+**`door32.sys`, `door32.sys.local` and OpenDoors doors.** DOOR32.SYS
+has no "stdio" communications type, only local (0), serial (1) and
+telnet (2). For a door on the terminal (`door_native`, Mystic and
+Synchronet doors on Linux, macOS and FreeBSD) `door32.sys` writes type
+2 with handle -1, a convention some Free Pascal door kits (RMDoor,
+DDPlus) read as "use stdio". Keep it for those doors.
+
+OpenDoors 6.4 and later check the handle and refuse -1, so a door built
+with them shows an error and exits as soon as it starts (older
+OpenDoors versions showed a black screen instead). For those doors use
+`bbsdev.drp`, which has a real stdio type. If the door can't read
+BBSDEV.DRP, use `door32.sys.local`: it writes type 0 with handle -1,
+as Synchronet does for stdio doors, and OpenDoors then talks to the
+terminal, which is the caller. The door believes it is running
+locally, though, so it may skip time limits or offer sysop keys to the
+caller. `door32.sys.local` doesn't apply to Windows doors, which get a
+real socket handle with `door32.sys`.
+
+**OpenDoors doors on Windows:** prefer `bbsdev.drp` there too. With
+`door32.sys` a Windows door is handed a socket as comm type 2, which
+tells it the line is telnet, and OpenDoors then starts telnet option
+negotiation of its own (bytes such as `FF FD 05`). ANetBBS passes a
+Windows door's output to the caller unchanged, so those bytes can show
+up as stray characters (`ÿý♣`) at the top of the screen. BBSDEV.DRP's
+`socket` type means a plain connection, and OpenDoors sends no telnet
+bytes with it. ANetBBS doesn't filter them out itself, because a door
+can also send byte 255 as a CP437 blank in its art, which a filter
+would damage.
+
+When the drop file path is a folder (`%P`), ANetBBS names the file in
+capitals, `DOOR32.SYS`. OpenDoors on Linux searches its folder only for
+the lowercase name, so pass the path to the door (for example `-D %f`)
+or set the drop file path to `%Pdoor32.sys`.
 
 ## Token vocabulary
 
@@ -225,6 +317,17 @@ You can use these in `Game.executable_path`, `Game.working_directory`,
 at door-launch time. Both Synchronet (lowercase) and Mystic (uppercase)
 conventions are accepted — pick whichever matches the door you're
 configuring.
+
+In `command_line_args`, the line is split on spaces *before* tokens are
+expanded, so each token's value is exactly one argument, even when it
+contains spaces: `--user %u` gives a native door `--user` and the whole
+username, and `-D %f` works for a drop file path with spaces in it. Put
+a space between a flag and its token (`-D %f`, not `-D%f`): OpenDoors
+doesn't recognise `-D/path` as one word. A DOS door's command line is
+a single line of text, so there a value with spaces still reaches the
+door as several words; names, location, email and the BBS and sysop
+names also lose `& | < > ^ % "` there, which DOS would treat as
+commands.
 
 ### Synchronet `%`-codes
 
@@ -271,7 +374,7 @@ Reference: Mystic's `MENU.MAC` and `MUTIL.PDF`.
 
 | Token | Resolves to                                                        |
 |-------|--------------------------------------------------------------------|
-| `%P`  | Path to this node's temp dir, **with trailing `/`** (so `%Pfoo` = `<temp>/nodeN/foo`) |
+| `%P`  | Path to this launch's scratch dir, **with trailing `/`** (so `%Pfoo` = `<temp>/s<id>/foo`) |
 | `%N`  | Node number                                                        |
 | `%M`  | Minutes left                                                       |
 | `%U`  | Username                                                           |
@@ -295,22 +398,35 @@ Every door launch (any `door_native`, `door_dos`, `door_dosemu`,
 name is configured) `BBS_SYSOP_NAME` in its environment — useful for a
 door that wants this info without parsing a drop file.
 
-**`BBS_DOOR_DATA_DIR`** is the important one for anything that writes
-to disk: it resolves to `data/games/doors/<slug>/` and is guaranteed
-writable no matter how the door was launched. A native door's default
-working directory, if you don't set `Game.working_directory`, is its
-own install folder under `doors/<name>/` — fine for reading config,
-but **not writable over SSH/telnet/rlogin** (the systemd unit for
-those only whitelists `data/` and `logs/`; the web UI's unit gets the
-whole install tree, so a door that writes relative to its own
-directory can look fine in testing over the web and then fail with
-`EROFS` the first time someone plays it over SSH). If your door
-persists player data, scores, or lock files, point its data-directory
-config at `$BBS_DOOR_DATA_DIR` rather than a path relative to its own
-install dir. Confirmed live with ANetSlots (2026-11-01): a hardcoded
-`data_dir=data` (relative to the executable) failed with `STORAGE
-step=lock_failed ... errno=30` over SSH; fixed by pointing it at an
-absolute path under `data/` instead.
+**`BBS_DOOR_DATA_DIR`** resolves to `data/games/doors/<slug>/` and is
+always writable, however the door was launched. It's a good home for a
+new door's save files.
+
+A door may also save in its own folder. On a Linux install that uses
+the systemd services, the telnet/SSH/rlogin service (`anetbbs.service`)
+runs with a sandbox, so it can write only where its unit allows:
+`data/`, `logs/`, everything under `doors/`, the bundled doors' save
+folders (`vendor/games/`, for ANetSIMS, ANetDRAW and BotWars, and
+`anetbbs/games/sbbs_doors/`), and any folder listed in
+`DOOR_WRITE_PATHS` in `.env` (absolute paths, space or comma
+separated). Everything else under `/home` is read-only to it. Keep your
+doors under `doors/`, or, for a door kept elsewhere, add its folder to
+`DOOR_WRITE_PATHS` and run `update.sh`. It writes the list to
+`/etc/systemd/system/anetbbs.service.d/20-door-write-paths.conf` on
+every run (folders outside the install also go to the web unit's
+`anetbbs-web.service.d/`), so don't edit that file by hand. System
+folders, the venv and any folder that holds the whole install are
+refused.
+
+Before v1.2.9 that unit could write only `data/` and `logs/`, while the
+web terminal's unit could write the whole install. A door that saved
+in its own folder (under `doors/`, or a bundled one such as ANetSIMS)
+then worked from the web terminal but
+failed over telnet/SSH with `EROFS` ("Read-only file system", errno
+30), which many doors report only as a vague "check the game files".
+Running `update.sh` applies the wider rule. When a door's folder still
+can't be written, `bbs.log` says so at launch, naming the door and the
+folder.
 
 ## DOS emulator drive layout
 
@@ -325,13 +441,13 @@ tell it to.
 |------|----------------------|---------------------------|-----------|
 | Game working dir  | `C:` | `H:` | `Game.working_directory` (or dir of `executable_path` if blank) |
 | FOSSIL bundle      | `D:` | `G:` | `anetbbs/games/dos_runtime/` (read-only) |
-| Per-node scratch   | `E:` | `I:` | `<install>/data/temp/nodeN/` — drop file goes here, isolated per node |
+| Scratch (`%P`)     | `E:` | `I:` | `<install>/data/temp/s<id>/` — drop file goes here, one per launch |
 
 **Drop file path differs by emulator.** In **LORDCFG**, **TWCFG**,
 etc., point the dropfile path at `E:\` for a DOSBox (`door_dos`) game,
 or `I:\` for a dosemu2 (`door_dosemu`) game. The BBS writes the drop
 file to the right host path automatically
-(`<install>/data/temp/nodeN/DOOR.SYS`); each emulator's generated
+(`%PDOOR.SYS`, so `<install>/data/temp/s<id>/DOOR.SYS`); each emulator's generated
 autoexec/batch step copies it from the scratch drive into the game
 drive before launch, so the door finds it in its own working
 directory either way. Multi-node Just Works.
@@ -409,16 +525,17 @@ sysop-configured directory.
    - Executable: `/opt/anetbbs/doors/lord/LORD.EXE`
    - Working directory: `/opt/anetbbs/doors/lord` (so C: = the LORD dir)
    - Drop file type: `door.sys`
-   - Drop file path: `%PDOOR.SYS` (writes to `<install>/data/temp/nodeN/DOOR.SYS`,
+   - Drop file path: `%PDOOR.SYS` (writes to `<install>/data/temp/s<id>/DOOR.SYS`,
      visible inside DOSBox as `E:\DOOR.SYS`)
    - Max nodes: 4 (or however many simultaneous LORD games you want)
 
 4. When a caller launches LORD, the BBS:
 
    - Allocates them a node (say node 3).
-   - Writes `DOOR.SYS` to `<install>/data/temp/node3/DOOR.SYS`.
+   - Makes this launch's scratch dir, say `<install>/data/temp/s2bi/`,
+     and writes `DOOR.SYS` there.
    - Boots DOSBox with C: = the LORD dir, D: = our FOSSIL dir,
-     E: = `<install>/data/temp/node3/`.
+     E: = `<install>/data/temp/s2bi/`.
    - autoexec loads BNU on COM1 and runs `LORD.EXE`.
    - LORD reads `E:\DOOR.SYS` (per its LORDCFG setting), takes the
      caller's name, plays.
@@ -849,6 +966,25 @@ python3 tools/prepare_dos_games.py \
 
 ## Troubleshooting
 
+**Start with the door's error log.** A native door (`door_native`) on
+Linux, macOS or FreeBSD prints its errors to stderr. ANetBBS still
+shows them to the caller and also keeps a copy in
+`logs/door_<slug>_node<N>.log`, with a line per launch giving the time,
+node, session and caller. The file appears only once a door has
+written an error, and `bbs.log` names it when that happens. When a
+caller reports a vague "ask your Sysop" or "check the game files",
+this log usually says what really failed, for example a permission
+error or "Read-only file system" (see
+[the door write paths](#environment-variables-passed-to-every-door)).
+One launch writes at most 256 KB; past that size the file moves to
+`.1` at the next launch. DOSBox and dosemu2 doors have their own logs,
+`logs/dosbox_<slug>_node<N>.log` and `logs/dosemu_<slug>_node<N>.log`.
+
+Copying stderr means the door's stderr is a pipe rather than the
+terminal. If a door draws its screen on stderr, or behaves differently
+when stderr isn't a terminal, list its slug in `DOOR_ERROR_LOG_SKIP` in
+`.env`, or set `DOOR_ERROR_LOG=off` for every door.
+
 - **`snap-confine is packaged without necessary permissions / cap_dac_override not found`** —
   your `dosbox` / `dosbox-staging` is a snap symlink. Snap-packaged
   binaries can't run from systemd services that grant only
@@ -870,9 +1006,8 @@ python3 tools/prepare_dos_games.py \
 
 - **Door 404 / "executable not found"** — `executable_path` doesn't
   point at a real file. Check the path with `ls`. Tokens are expanded
-  before the file check, so `%P` resolves to a real per-node dir only
-  if `BBS_NODES >= node_number` (it always is at runtime, but try the
-  command manually with `node1`).
+  before the file check. To try the command by hand, put any existing
+  directory in place of `%P`.
 
 - **Drop file written but door reads garbage** — wrong drop file type.
   LORD wants `door32.sys`. Older doors want `dorinfo` or `door.sys`.
@@ -884,8 +1019,8 @@ python3 tools/prepare_dos_games.py \
   launches) or `bbs.log` (terminal launches).
 
 - **DOSBox doors freeze on launch** — likely the TCP nullmodem bridge
-  isn't binding. Check the per-node DOSBox config the runner generates
-  in `<install>/data/temp/nodeN/dosbox.conf` — `serial1=nullmodem
+  isn't binding. Check the DOSBox config the runner writes to the
+  system temp directory (`*_dosbox.conf`) — `serial1=nullmodem
   port:NNNN` should match what the bridge is listening on.
 
 - **`door_dosemu` game crashes with `ERROR: MFS: failed to get xattrs

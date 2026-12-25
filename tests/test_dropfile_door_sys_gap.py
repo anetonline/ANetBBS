@@ -90,10 +90,27 @@ class DoorSysGapTests(unittest.TestCase):
         self.assertEqual(lines[19], 'GR')
 
     def test_screen_length_on_line_21(self):
+        # The screen's rows; with no size given, 25 (the DOS screen,
+        # door audit B4/C3; it used to be a fixed 24).
         from anetbbs.games.dropfile import generate_door_sys_gap
         content = generate_door_sys_gap(self._user(), node_number=1)
         lines = content.split('\r\n')
-        self.assertEqual(lines[20], '24')
+        self.assertEqual(lines[20], '25')
+        content = generate_door_sys_gap(self._user(), node_number=1,
+                                        window_size=(132, 37))
+        self.assertEqual(content.split('\r\n')[20], '37')
+
+    def test_expiration_on_line_25_is_far_off_not_the_last_call(self):
+        # Door audit B4: line 25 used to repeat the last-call date, so a
+        # door that checks it could see the caller as already expired.
+        from datetime import datetime
+        from anetbbs.games.dropfile import generate_door_sys_gap
+        content = generate_door_sys_gap(
+            {'id': 1, 'username': 'x', 'last_login': datetime(2026, 12, 20)},
+            node_number=1)
+        lines = content.split('\r\n')
+        self.assertEqual(lines[16], '12/20/26')   # 17: last call, unchanged
+        self.assertEqual(lines[24], '12/31/37')
 
     def test_user_record_number_on_line_26(self):
         from anetbbs.games.dropfile import generate_door_sys_gap

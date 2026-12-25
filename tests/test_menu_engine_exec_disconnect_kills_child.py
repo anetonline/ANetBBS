@@ -122,8 +122,11 @@ class MenuEngineExecDisconnectKillsChildTests(unittest.TestCase):
             await asyncio.wait_for(menu_engine._act_exec(ui, 'irrelevant'),
                                    timeout=5)
 
+        # The child now gets end of input and the door hangup grace
+        # before it is killed (door audit C6); keep that short here.
         with patch('asyncio.create_subprocess_shell',
-                  _fake_create_subprocess_shell):
+                  _fake_create_subprocess_shell), \
+                patch('anetbbs.games.win_door.DOOR_EXIT_GRACE_SECONDS', 0.2):
             try:
                 asyncio.run(_run())
             except asyncio.TimeoutError:
