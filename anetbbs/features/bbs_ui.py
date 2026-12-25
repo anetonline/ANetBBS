@@ -18,6 +18,7 @@ import asyncio
 import os
 import logging
 import re
+import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from ..core.tz import fmt_eastern
@@ -101,6 +102,32 @@ def _msp_sender_real_name(user_dict):
     username = user_dict.get('username', '')
     display_name = (user_dict.get('display_name') or '').strip()
     return display_name if display_name and display_name != username else ''
+
+
+_EBOOK_WORKERS = 4
+_ebook_pool = None
+_ebook_pool_guard = threading.Lock()
+
+
+async def _run_ebook_work(fn, *args):
+    """Run a blocking ebook fetch in the reader's own small thread pool.
+
+    Never on the event loop every session in this process shares (one
+    slow Gutendex request used to freeze every caller), and not in
+    asyncio's default pool either, which other work such as uploads
+    shares: many readers at once wait for one of these few workers
+    instead. A caller who hangs up stops waiting; a fetch already
+    running finishes within its own time limits and is cached, and one
+    still queued is dropped.
+    """
+    global _ebook_pool
+    with _ebook_pool_guard:
+        if _ebook_pool is None:
+            from concurrent.futures import ThreadPoolExecutor
+            _ebook_pool = ThreadPoolExecutor(max_workers=_EBOOK_WORKERS,
+                                             thread_name_prefix='ebook')
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_ebook_pool, lambda: fn(*args))
 
 
 _cached_app = None
@@ -4671,7 +4698,7 @@ class BBSMenuUI:
         from anetbbs.web.ebooks import get_classics_list
         await self.session.write('\x1b[2J\x1b[H\r\n  Loading classics...\r\n')
         try:
-            rows = await asyncio.to_thread(get_classics_list)
+            rows = get_classics_list()      # built-in list, no network
         except Exception:
             rows = []
         picked = await self._ebook_pick_from_list(
@@ -4691,7 +4718,7 @@ class BBSMenuUI:
         try:
             # Off the event loop: a slow Gutendex must not freeze every
             # other caller on this process while one caller searches.
-            rows = await asyncio.to_thread(search_books, query)
+            rows = await _run_ebook_work(search_books, query)
         except Exception:
             rows = []
         picked = await self._ebook_pick_from_list(
@@ -4877,7 +4904,7 @@ class BBSMenuUI:
                         book.chapters_json)
 
         try:
-            loaded = await asyncio.to_thread(_load)
+            loaded = await _run_ebook_work(_load)
             if loaded is None:
                 await self.session.write(
                     f"  {FG['red']}No readable text format for this book.{RESET}\r\n")

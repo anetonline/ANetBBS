@@ -164,7 +164,7 @@ class CurlFetchTextGuardTests(unittest.TestCase):
                   return_value=(2, ('93.184.216.34', 443), None)), \
              patch('subprocess.run') as mock_run:
             mock_run.return_value.returncode = 0
-            mock_run.return_value.stdout = b'chapter text'
+            mock_run.return_value.stdout = b'chapter text\n200 '
             result = _curl_fetch_text(url)
         self.assertEqual(result, 'chapter text')
         args = mock_run.call_args[0][0]
@@ -187,7 +187,7 @@ class CurlFetchTextGuardTests(unittest.TestCase):
                   return_value=(2, ('93.184.216.34', 443), None)), \
              patch('subprocess.run') as mock_run:
             mock_run.return_value.returncode = 0
-            mock_run.return_value.stdout = b'chapter text'
+            mock_run.return_value.stdout = b'chapter text\n200 '
             _curl_fetch_text(url)
         args = mock_run.call_args[0][0]
         self.assertIn('--resolve', args)
