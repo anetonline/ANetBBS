@@ -615,9 +615,13 @@ Upgrade and Restore also need the root-owned helpers and trusted keys.
 
 ### Step 10: check it
 
+The web service sets up its database the first time it starts, so give
+it up to a minute before it answers:
+
 ```sh
 launchctl print system/anetbbs-web | grep -E 'state|pid'
 launchctl print system/anetbbs | grep -E 'state|pid'
+for i in $(seq 30); do curl -fsS http://127.0.0.1:5000/healthz && break; sleep 2; done
 curl -fsS http://127.0.0.1:5000/healthz
 sudo -u _anetbbs -H /usr/local/anetbbs/venv/bin/anetbbs-admin preflight || true
 sudo tail /Library/Logs/anetbbs/anetbbs-web.log
