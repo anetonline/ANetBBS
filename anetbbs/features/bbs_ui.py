@@ -2063,7 +2063,9 @@ class BBSMenuUI:
         # writing to our own local database (the original bug).
         import requests
         try:
-            resp = requests.post(
+            # Worker thread: a slow hub must not freeze other callers.
+            resp = await asyncio.to_thread(
+                requests.post,
                 f'{registry_url}/qwkhub/apply',
                 json={
                     'bbs_name': bbs_name, 'packet_id': packet_id,
@@ -2154,7 +2156,9 @@ class BBSMenuUI:
             if not is_hub and registry_url and req.request_token:
                 import requests
                 try:
-                    resp = requests.get(
+                    # Worker thread: a slow hub must not freeze other callers.
+                    resp = await asyncio.to_thread(
+                        requests.get,
                         f'{registry_url}/qwkhub/status/{req.request_token}',
                         timeout=10)
                     body = (resp.json()
@@ -3938,41 +3942,52 @@ class BBSMenuUI:
         if not img_host:
             return False
         img_port = parsed_img_url.port or (443 if parsed_img_url.scheme == 'https' else 80)
-        _fam, _sockaddr, _ssrf_err = _resolve_safe_dest(img_host, img_port)
-        if _ssrf_err:
-            return False
-        tmp = None
+        def _make_sixel():
+            # Worker thread, never the event loop every session shares:
+            # the DNS lookup, the download (up to 6 s) and img2sixel (up
+            # to 10 s) used to freeze every other caller per image.
+            _fam, _sockaddr, _ssrf_err = _resolve_safe_dest(img_host, img_port)
+            if _ssrf_err:
+                return None
+            tmp = None
+            try:
+                ext = image_url.split('?')[0].rsplit('.', 1)[-1].lower()
+                if ext not in ('jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'):
+                    ext = 'jpg'
+                fd, tmp = tempfile.mkstemp(suffix=f'.{ext}')
+                os.close(fd)
+                # Audit M-3: pinned, redirect-checked fetch (urlopen followed
+                # redirects and re-resolved DNS on its own).
+                from ..core.net_safety import safe_http_fetch
+                img_bytes, _fetch_err = safe_http_fetch(
+                    image_url, timeout=6, max_bytes=1024 * 512)
+                if _fetch_err or not img_bytes:
+                    return None
+                with open(tmp, 'wb') as f:
+                    f.write(img_bytes)
+                result = subprocess.run(
+                    ['img2sixel', '-w', str(width_px), tmp],
+                    capture_output=True, timeout=10)
+                if result.returncode == 0:
+                    return result.stdout
+            except Exception:
+                pass
+            finally:
+                if tmp:
+                    try:
+                        os.unlink(tmp)
+                    except Exception:
+                        pass
+            return None
+
         try:
-            ext = image_url.split('?')[0].rsplit('.', 1)[-1].lower()
-            if ext not in ('jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'):
-                ext = 'jpg'
-            fd, tmp = tempfile.mkstemp(suffix=f'.{ext}')
-            os.close(fd)
-            # Audit M-3: pinned, redirect-checked fetch (urlopen followed
-            # redirects and re-resolved DNS on its own).
-            from ..core.net_safety import safe_http_fetch
-            img_bytes, _fetch_err = safe_http_fetch(
-                image_url, timeout=6, max_bytes=1024 * 512)
-            if _fetch_err or not img_bytes:
-                return False
-            with open(tmp, 'wb') as f:
-                f.write(img_bytes)
-            result = subprocess.run(
-                ['img2sixel', '-w', str(width_px), tmp],
-                capture_output=True, timeout=10)
-            if result.returncode == 0:
-                await self.session.write(
-                    result.stdout.decode('latin-1', errors='replace'))
-                return True
+            sixel = await asyncio.to_thread(_make_sixel)
         except Exception:
-            pass
-        finally:
-            if tmp:
-                try:
-                    os.unlink(tmp)
-                except Exception:
-                    pass
-        return False
+            sixel = None
+        if not sixel:
+            return False
+        await self.session.write(sixel.decode('latin-1', errors='replace'))
+        return True
 
     # ── HTML → plain text for terminal ──────────────────────────────
     @staticmethod
