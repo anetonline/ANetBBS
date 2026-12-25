@@ -4671,8 +4671,7 @@ class BBSMenuUI:
         from anetbbs.web.ebooks import get_classics_list
         await self.session.write('\x1b[2J\x1b[H\r\n  Loading classics...\r\n')
         try:
-            with _app().app_context():
-                rows = get_classics_list()
+            rows = await asyncio.to_thread(get_classics_list)
         except Exception:
             rows = []
         picked = await self._ebook_pick_from_list(
@@ -4690,8 +4689,9 @@ class BBSMenuUI:
             return
         await self.session.write('\r\n  Searching...\r\n')
         try:
-            with _app().app_context():
-                rows = search_books(query)
+            # Off the event loop: a slow Gutendex must not freeze every
+            # other caller on this process while one caller searches.
+            rows = await asyncio.to_thread(search_books, query)
         except Exception:
             rows = []
         picked = await self._ebook_pick_from_list(
@@ -4862,32 +4862,46 @@ class BBSMenuUI:
         await self.session.write(
             f"\r\n  Fetching \"{title or source_id}\"... "
             f"(larger books can take a few seconds on first read)\r\n")
-        try:
-            with _app().app_context():
-                book = _fetch_and_cache_book(str(source_id))
+        app = _app()
+
+        def _load():
+            # Runs in a worker thread, never on the event loop every
+            # other session on this process shares: the fetch can wait
+            # on Gutendex and Gutenberg for tens of seconds. Returns
+            # plain values, so nothing ORM-bound leaves the thread.
+            with app.app_context():
+                book = _fetch_and_cache_book(str(source_id), title, author)
                 if book is None:
-                    await self.session.write(
-                        f"  {FG['red']}No readable text format for this book.{RESET}\r\n")
-                    await self.session.read_line("  Press Enter...")
-                    return
-                # Gutenberg text is full Unicode (smart quotes, em-dashes,
-                # etc.) -- sanitize for CP437 terminals the same way the
-                # RSS reader does for feed content, or these show up as
-                # mangled '?' characters on a real terminal. Title/author
-                # are small and safe to sanitize outright; the full book
-                # `content` is NOT sanitized here -- chapters[i]
-                # ['start_offset'] was computed against the original
-                # unsanitized text, and several substitutions change
-                # length (e.g. '…' -> '...'), which would silently shift
-                # every offset after the first such character and throw
-                # off chapter boundaries. Sanitize per-paragraph instead,
-                # at display time, after slicing by the real offsets.
-                book_title = BBSMenuUI._sanitize_cp437(book.title or '')
-                book_author = BBSMenuUI._sanitize_cp437(book.author or '')
-                content = book.content or ''
-                chapters = _json.loads(book.chapters_json or '[]')
-                for _ch in chapters:
-                    _ch['title'] = BBSMenuUI._sanitize_cp437(_ch.get('title') or '')
+                    return None
+                return (book.title, book.author, book.content,
+                        book.chapters_json)
+
+        try:
+            loaded = await asyncio.to_thread(_load)
+            if loaded is None:
+                await self.session.write(
+                    f"  {FG['red']}No readable text format for this book.{RESET}\r\n")
+                await self.session.read_line("  Press Enter...")
+                return
+            raw_title, raw_author, raw_content, raw_chapters = loaded
+            # Gutenberg text is full Unicode (smart quotes, em-dashes,
+            # etc.) -- sanitize for CP437 terminals the same way the
+            # RSS reader does for feed content, or these show up as
+            # mangled '?' characters on a real terminal. Title/author
+            # are small and safe to sanitize outright; the full book
+            # `content` is NOT sanitized here -- chapters[i]
+            # ['start_offset'] was computed against the original
+            # unsanitized text, and several substitutions change
+            # length (e.g. '…' -> '...'), which would silently shift
+            # every offset after the first such character and throw
+            # off chapter boundaries. Sanitize per-paragraph instead,
+            # at display time, after slicing by the real offsets.
+            book_title = BBSMenuUI._sanitize_cp437(raw_title or '')
+            book_author = BBSMenuUI._sanitize_cp437(raw_author or '')
+            content = raw_content or ''
+            chapters = _json.loads(raw_chapters or '[]')
+            for _ch in chapters:
+                _ch['title'] = BBSMenuUI._sanitize_cp437(_ch.get('title') or '')
         except Exception as exc:
             await self.session.write(f"  {FG['red']}Could not fetch book: {exc}{RESET}\r\n")
             await self.session.read_line("  Press Enter...")

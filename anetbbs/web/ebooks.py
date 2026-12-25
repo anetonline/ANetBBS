@@ -59,13 +59,19 @@ ebooks_bp = Blueprint('ebooks', __name__, url_prefix='/games/ebooks')
 
 GUTENDEX_API = 'https://gutendex.com/books'
 _HTTP_TIMEOUT = 20
+# Book metadata lookups (one book's title/author/formats). Short, because
+# opening a book falls back to Gutenberg's own address when Gutendex is
+# slow (it has been seen hanging for 25 s+ while gutenberg.org answered
+# in under a second).
+_METADATA_TIMEOUT = 8
+GUTENBERG_TEXT_URL = 'https://www.gutenberg.org/ebooks/{id}.txt.utf-8'
 _USER_AGENT = 'ANetBBS-EbookReader/1.0 (+https://github.com/anetonline/ANetBBS)'
 
 # A small curated shelf of well-known, unambiguous public-domain
-# classics for "instant" browsing without having to search first.
-# Metadata is fetched live from Gutendex (falls back to this hardcoded
-# title/author if Gutendex is unreachable) so we're not trusting our
-# own copy of facts that could drift.
+# classics for instant browsing without having to search first. The
+# shelf is shown straight from this list: it used to look each book up
+# on Gutendex first, nine requests in a row, which left "Loading
+# classics..." hanging for minutes whenever Gutendex was slow.
 CLASSIC_GUTENBERG_IDS = [
     ('1342', 'Pride and Prejudice', 'Jane Austen'),
     ('84', 'Frankenstein; or, The Modern Prometheus', 'Mary Wollstonecraft Shelley'),
@@ -157,9 +163,9 @@ def _get_text_format_url(formats):
     return None
 
 
-def _gutendex_get(path_or_url, params=None):
+def _gutendex_get(path_or_url, params=None, timeout=_HTTP_TIMEOUT):
     url = path_or_url if path_or_url.startswith('http') else f'{GUTENDEX_API}{path_or_url}'
-    resp = requests.get(url, params=params, timeout=_HTTP_TIMEOUT,
+    resp = requests.get(url, params=params, timeout=timeout,
                         headers={'User-Agent': _USER_AGENT})
     resp.raise_for_status()
     return resp.json()
@@ -224,25 +230,12 @@ def _curl_fetch_text(url, timeout=_HTTP_TIMEOUT):
 
 def get_classics_list():
     """Curated classics shelf as plain dicts — shared by the web route
-    and the terminal reader (anetbbs/features/bbs_ui.py) so there's one
-    implementation of "fetch metadata for the fixed classics list".
+    and the terminal reader (anetbbs/features/bbs_ui.py). No network:
+    see CLASSIC_GUTENBERG_IDS.
     """
-    results = []
-    for gid, fallback_title, fallback_author in CLASSIC_GUTENBERG_IDS:
-        title, author = fallback_title, fallback_author
-        try:
-            info = _gutendex_get(f'/{gid}')
-            title = info.get('title') or title
-            authors = info.get('authors') or []
-            if authors:
-                author = ', '.join(a.get('name', '') for a in authors if a.get('name'))
-        except Exception as exc:
-            logger.info('Gutendex lookup failed for classic %s, using fallback: %s', gid, exc)
-        results.append({
-            'source': 'gutenberg', 'source_id': gid,
-            'title': title, 'author': author,
-        })
-    return results
+    return [{'source': 'gutenberg', 'source_id': gid,
+             'title': title, 'author': author}
+            for gid, title, author in CLASSIC_GUTENBERG_IDS]
 
 
 def search_books(query):
@@ -288,15 +281,36 @@ def search():
     return jsonify({'books': books})
 
 
-def _fetch_and_cache_book(source_id):
+def _fetch_and_cache_book(source_id, title=None, author=None):
+    """Return the cached book, fetching and caching it first if needed.
+
+    Gutendex supplies the metadata and text address. If it doesn't
+    answer, the text comes from Gutenberg's own standard address
+    instead, with title/author from the caller or the classics shelf.
+    """
+    source_id = str(source_id)
+    if not re.fullmatch(r'[0-9]{1,8}', source_id):
+        return None
     cached = EbookCache.query.filter_by(source='gutenberg', source_id=source_id).first()
     if cached:
         return cached
 
-    info = _gutendex_get(f'/{source_id}')
-    text_url = _get_text_format_url(info.get('formats'))
-    if not text_url:
-        return None
+    try:
+        # Trailing slash: without it Gutendex answers with a redirect
+        # first, a second round trip.
+        info = _gutendex_get(f'/{source_id}/', timeout=_METADATA_TIMEOUT)
+        text_url = _get_text_format_url(info.get('formats'))
+        if not text_url:
+            return None
+    except requests.RequestException as exc:
+        logger.info('Gutendex lookup failed for book %s, fetching from '
+                    'Gutenberg directly: %s', source_id, exc)
+        shelf = {gid: (t, a) for gid, t, a in CLASSIC_GUTENBERG_IDS}
+        shelf_title, shelf_author = shelf.get(source_id, (None, None))
+        info = {'title': title or shelf_title,
+                'authors': [{'name': author or shelf_author}]
+                if (author or shelf_author) else []}
+        text_url = GUTENBERG_TEXT_URL.format(id=source_id)
 
     raw = _curl_fetch_text(text_url)
     cleaned = _clean_gutenberg_text(raw)
