@@ -16,6 +16,9 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+from bs4 import BeautifulSoup
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -25,12 +28,12 @@ import anetbbs.config as cfg_mod
 class ToolsNavHubTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls._orig_db_uri = cfg_mod.TestingConfig.SQLALCHEMY_DATABASE_URI
-        cls._tmp_db = str(Path(__file__).resolve().parent / '.tools_nav_hub_test.db')
-        if os.path.exists(cls._tmp_db):
-            os.remove(cls._tmp_db)
-        cfg_mod.TestingConfig.SQLALCHEMY_DATABASE_URI = f'sqlite:///{cls._tmp_db}'
-        os.environ['FLASK_ENV'] = 'testing'
+        db_uri = patch.object(cfg_mod.TestingConfig, 'SQLALCHEMY_DATABASE_URI', 'sqlite:///:memory:')
+        env = patch.dict(os.environ, FLASK_ENV='testing')
+        db_uri.start()
+        cls.addClassCleanup(db_uri.stop)
+        env.start()
+        cls.addClassCleanup(env.stop)
 
         from anetbbs.web_app import create_app
         from anetbbs.models import db, User
@@ -47,11 +50,11 @@ class ToolsNavHubTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cfg_mod.TestingConfig.SQLALCHEMY_DATABASE_URI = cls._orig_db_uri
-        for suffix in ('', '-wal', '-shm'):
-            path = cls._tmp_db + suffix
-            if os.path.exists(path):
-                os.remove(path)
+        from anetbbs.models import db
+
+        with cls.app.app_context():
+            db.session.remove()
+            db.engine.dispose()
 
     def _client_as(self, user_id=None):
         client = self.app.test_client()
@@ -117,6 +120,99 @@ class ToolsNavHubTests(unittest.TestCase):
         resp = client.get('/tools/content')
         self.assertEqual(resp.status_code, 200)
         self.assertIn('/page/history', resp.get_data(as_text=True))
+
+    def test_section_titles_cards_and_destinations_in_both_languages(self):
+        sections = (
+            ('community', '/who/',
+             ('Community', "Who's Online", 'See who is connected right now'),
+             ('Comunidad', 'Quién está en línea', 'Consulta quién está conectado ahora')),
+            ('directory', '/bbses/',
+             ('Network Directory', 'BBS Directory', 'Browse federated/peer BBSes'),
+             ('Directorio de la red', 'Directorio de BBS', 'Explora las BBS federadas y asociadas')),
+            ('content', '/page/history',
+             ('Content', 'BBS History', 'The story of this BBS'),
+             ('Contenido', 'Historia de la BBS', 'Conoce la historia de esta BBS')),
+            ('personal', '/terminal/',
+             ('My Stuff', 'Web Terminal', 'Classic ANSI menus in your browser'),
+             ('Mis cosas', 'Terminal web', 'Menús clásicos ANSI en el navegador')),
+            ('info', '/tour',
+             ('Info & Help', 'Tour', 'A brief walkthrough of the BBS'),
+             ('Información y ayuda', 'Visita guiada', 'Recorre las funciones principales de la BBS')),
+        )
+        client = self._client_as(self.user_id)
+        destinations = {}
+        with patch.dict(self.app.config, WEB_TERMINAL_MODE='local'):
+            for language in ('en', 'es'):
+                self.assertEqual(client.post('/language', data={'language': language}).status_code, 302)
+                destinations[language] = {}
+                for section, href, english, spanish in sections:
+                    title, card_title, description = english if language == 'en' else spanish
+                    with self.subTest(section=section, language=language):
+                        response = client.get(f'/tools/{section}')
+                        self.assertEqual(response.status_code, 200)
+                        page = BeautifulSoup(response.get_data(as_text=True), 'html.parser')
+                        self.assertEqual(page.select_one('.bbs-header h1').get_text(' ', strip=True), title)
+                        self.assertTrue(page.title.get_text(strip=True).startswith(f'{title} - '))
+                        card = page.select_one(f'a[href="{href}"] .card')
+                        self.assertIsNotNone(card)
+                        self.assertEqual(card.select_one('.card-title').get_text(' ', strip=True), card_title)
+                        self.assertEqual(card.select_one('.card-text').get_text(' ', strip=True), description)
+                        destinations[language][section] = [
+                            h.find_parent('a')['href'] for h in page.select('.card-title')
+                        ]
+        self.assertEqual(destinations['en'], destinations['es'])
+
+    def test_all_tool_cards_have_spanish_text(self):
+        from anetbbs.features.i18n import DEFAULT_TRANSLATIONS
+        from anetbbs.web.main import TOOLS_HUB_SECTIONS
+
+        for section in TOOLS_HUB_SECTIONS.values():
+            for endpoint, *_ in section['tools']:
+                for field in ('title', 'description'):
+                    self.assertTrue(DEFAULT_TRANSLATIONS['es'][f'tools.entry.{endpoint}.{field}'])
+
+    def test_spanish_keeps_login_and_feature_gates(self):
+        guest = self._client_as()
+        self.assertEqual(guest.post('/language', data={'language': 'es'}).status_code, 302)
+        body = guest.get('/tools/community').get_data(as_text=True)
+        self.assertIn('Inicia sesión para ver estas herramientas.', body)
+        self.assertNotIn('card-title', body)
+
+        client = self._client_as(self.user_id)
+        self.assertEqual(client.post('/language', data={'language': 'es'}).status_code, 302)
+        with patch.dict(self.app.config, WEB_TERMINAL_MODE='off'):
+            personal = BeautifulSoup(client.get('/tools/personal').get_data(as_text=True), 'html.parser')
+            cards = [h.get_text(' ', strip=True) for h in personal.select('.card-title')]
+            self.assertNotIn('Terminal web', cards)
+            self.assertIn('Postales', cards)
+
+    def test_seeding_restores_missing_headings_but_keeps_custom_text(self):
+        from anetbbs.features.i18n import seed_default_translations
+        from anetbbs.models import MenuTranslation, db
+
+        def heading(section):
+            return MenuTranslation.query.filter_by(lang='es', key=f'tools.section.{section}').one()
+
+        with self.app.app_context():
+            original_directory = heading('directory').text
+            original_personal = heading('personal').text
+            db.session.delete(heading('directory'))
+            heading('personal').text = 'Herramientas de nuestra BBS'
+            db.session.commit()
+        try:
+            with self.app.app_context():
+                seed_default_translations()
+                self.assertEqual(heading('directory').text, 'Directorio de la red')
+                self.assertEqual(heading('personal').text, 'Herramientas de nuestra BBS')
+            client = self._client_as(self.user_id)
+            self.assertEqual(client.post('/language', data={'language': 'es'}).status_code, 302)
+            page = BeautifulSoup(client.get('/tools/personal').get_data(as_text=True), 'html.parser')
+            self.assertEqual(page.select_one('h1').get_text(' ', strip=True), 'Herramientas de nuestra BBS')
+        finally:
+            with self.app.app_context():
+                heading('directory').text = original_directory
+                heading('personal').text = original_personal
+                db.session.commit()
 
     def test_navbar_renders_five_category_links_not_the_old_flat_list(self):
         client = self._client_as(self.user_id)
