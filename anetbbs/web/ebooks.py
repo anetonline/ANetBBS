@@ -43,12 +43,15 @@ import json
 import logging
 import re
 import subprocess
+import threading
+import time
 from datetime import datetime
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
 from flask import Blueprint, jsonify, request, Response, abort
 from flask_login import login_required, current_user
+from sqlalchemy.exc import IntegrityError
 
 from ..core.net_safety import resolve_safe_destination
 from ..models import db, EbookCache, EbookBookmark, EbookReadingHistory
@@ -59,13 +62,19 @@ ebooks_bp = Blueprint('ebooks', __name__, url_prefix='/games/ebooks')
 
 GUTENDEX_API = 'https://gutendex.com/books'
 _HTTP_TIMEOUT = 20
+# Book metadata lookups (one book's title/author/formats). Short, because
+# opening a book falls back to Gutenberg's own address when Gutendex is
+# slow (it has been seen hanging for 25 s+ while gutenberg.org answered
+# in under a second).
+_METADATA_TIMEOUT = 8
+GUTENBERG_TEXT_URL = 'https://www.gutenberg.org/ebooks/{id}.txt.utf-8'
 _USER_AGENT = 'ANetBBS-EbookReader/1.0 (+https://github.com/anetonline/ANetBBS)'
 
 # A small curated shelf of well-known, unambiguous public-domain
-# classics for "instant" browsing without having to search first.
-# Metadata is fetched live from Gutendex (falls back to this hardcoded
-# title/author if Gutendex is unreachable) so we're not trusting our
-# own copy of facts that could drift.
+# classics for instant browsing without having to search first. The
+# shelf is shown straight from this list: it used to look each book up
+# on Gutendex first, nine requests in a row, which left "Loading
+# classics..." hanging for minutes whenever Gutendex was slow.
 CLASSIC_GUTENBERG_IDS = [
     ('1342', 'Pride and Prejudice', 'Jane Austen'),
     ('84', 'Frankenstein; or, The Modern Prometheus', 'Mary Wollstonecraft Shelley'),
@@ -157,12 +166,15 @@ def _get_text_format_url(formats):
     return None
 
 
-def _gutendex_get(path_or_url, params=None):
+def _gutendex_get(path_or_url, params=None, timeout=_HTTP_TIMEOUT):
     url = path_or_url if path_or_url.startswith('http') else f'{GUTENDEX_API}{path_or_url}'
-    resp = requests.get(url, params=params, timeout=_HTTP_TIMEOUT,
+    resp = requests.get(url, params=params, timeout=timeout,
                         headers={'User-Agent': _USER_AGENT})
     resp.raise_for_status()
     return resp.json()
+
+
+_MAX_REDIRECTS = 5
 
 
 def _curl_fetch_text(url, timeout=_HTTP_TIMEOUT):
@@ -170,79 +182,68 @@ def _curl_fetch_text(url, timeout=_HTTP_TIMEOUT):
     docstring for why this is used instead of requests for book text.
 
     `url` comes from Gutendex's `formats` field, a community API this
-    process doesn't control — validated the same way any other
-    attacker-influenceable fetch target is (see core/net_safety.py):
-    http(s) scheme only, and the resolved address can't be internal/
-    loopback. `--` before the URL keeps curl from ever treating a
-    value starting with `-` as an option.
+    process doesn't control, or is Gutenberg's own standard address. It
+    is validated the same way any other attacker-influenceable fetch
+    target is (see core/net_safety.py): http(s) scheme only, and the
+    resolved address can't be internal/loopback. `--` before the URL
+    keeps curl from ever treating a value starting with `-` as an
+    option. `--resolve host:port:ip` pins curl's own DNS lookup to the
+    address just validated (curl would otherwise resolve the name again
+    at connect time, reopening the DNS-rebinding window), while curl
+    still sends the right Host header and checks TLS against the real
+    hostname.
 
-    Real gap found in a security/performance audit: resolve_safe_
-    destination() resolves once and validates that address, but the
-    original code then handed curl the plain `url` string -- curl
-    re-resolves the hostname ENTIRELY INDEPENDENTLY at connect time,
-    reopening the exact DNS-rebinding TOCTOU window resolve_safe_
-    destination()'s own docstring says resolving once is supposed to
-    close ("a hostname that resolves safely at check-time could
-    resolve to an internal address by connect-time"). Every OTHER
-    caller of this helper (web_terminal.py, finger.py, irc_web.py)
-    connects a raw socket directly to the resolved sockaddr, pinning
-    it -- shelling out to curl needs the equivalent: `--resolve
-    host:port:ip` pins curl's own DNS lookup for exactly this host:port
-    pair to the already-validated address, while curl still sends the
-    correct Host header and TLS SNI/cert validation against the real
-    hostname (unlike rewriting the URL to a bare IP, which would break
-    both of those). Residual, lower-priority gap: `-L` (follow
-    redirects) means a redirect to a DIFFERENT host isn't covered by
-    this single --resolve pin and would be freshly resolved at that
-    hop -- not closed here, since Gutendex is a fixed, non-attacker-
-    controlled catalog API rather than an arbitrary user-submitted URL.
+    Redirects are followed here, one hop at a time, not by curl's -L:
+    Gutenberg's standard text address answers with a redirect to its
+    cache file, and -L would connect to each new hop without the
+    validation and pinning above. Every hop gets both. `timeout` is the
+    budget for the whole fetch, all hops together.
     """
-    parsed = urlparse(url or '')
-    if parsed.scheme not in ('http', 'https') or not parsed.hostname:
-        raise requests.RequestException(f'refused: not a plain http(s) URL: {url!r}')
-    port = parsed.port or (443 if parsed.scheme == 'https' else 80)
-    _family, sockaddr, ssrf_err = resolve_safe_destination(parsed.hostname, port)
-    if ssrf_err:
-        raise requests.RequestException(f'refused: {ssrf_err}')
-    resolved_ip = sockaddr[0]
-    try:
-        result = subprocess.run(
-            ['curl', '-sL', '--fail', '--max-time', str(timeout),
-             '-A', _USER_AGENT,
-             '--resolve', f'{parsed.hostname}:{port}:{resolved_ip}',
-             '--', url],
-            capture_output=True, timeout=timeout + 5,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise requests.RequestException(f'curl timed out fetching {url}') from exc
-    if result.returncode != 0:
-        raise requests.RequestException(
-            f'curl exited {result.returncode} fetching {url}: '
-            f'{result.stderr.decode(errors="replace")[:200]}')
-    return result.stdout.decode('utf-8', errors='replace')
+    deadline = time.monotonic() + timeout
+    for _hop in range(_MAX_REDIRECTS + 1):
+        parsed = urlparse(url or '')
+        if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+            raise requests.RequestException(f'refused: not a plain http(s) URL: {url!r}')
+        port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+        _family, sockaddr, ssrf_err = resolve_safe_destination(parsed.hostname, port)
+        if ssrf_err:
+            raise requests.RequestException(f'refused: {ssrf_err}')
+        resolved_ip = sockaddr[0]
+        left = int(deadline - time.monotonic())
+        if left < 1:
+            raise requests.RequestException(f'timed out fetching {url}')
+        try:
+            result = subprocess.run(
+                ['curl', '-s', '--fail', '--max-time', str(left),
+                 '-A', _USER_AGENT,
+                 '--resolve', f'{parsed.hostname}:{port}:{resolved_ip}',
+                 '-w', '\\n%{http_code} %{redirect_url}',
+                 '--', url],
+                capture_output=True, timeout=left + 5,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise requests.RequestException(f'curl timed out fetching {url}') from exc
+        if result.returncode != 0:
+            raise requests.RequestException(
+                f'curl exited {result.returncode} fetching {url}: '
+                f'{result.stderr.decode(errors="replace")[:200]}')
+        body, _sep, status_line = result.stdout.rpartition(b'\n')
+        code, _sp, location = status_line.decode('latin-1').strip().partition(' ')
+        if code.startswith('3') and location.strip():
+            url = urljoin(url, location.strip())
+            continue
+        return body.decode('utf-8', errors='replace')
+    raise requests.RequestException(f'too many redirects fetching {url}')
 
 
 def get_classics_list():
     """Curated classics shelf as plain dicts — shared by the web route
-    and the terminal reader (anetbbs/features/bbs_ui.py) so there's one
-    implementation of "fetch metadata for the fixed classics list".
+    and the terminal reader (anetbbs/features/bbs_ui.py). No network:
+    see CLASSIC_GUTENBERG_IDS.
     """
-    results = []
-    for gid, fallback_title, fallback_author in CLASSIC_GUTENBERG_IDS:
-        title, author = fallback_title, fallback_author
-        try:
-            info = _gutendex_get(f'/{gid}')
-            title = info.get('title') or title
-            authors = info.get('authors') or []
-            if authors:
-                author = ', '.join(a.get('name', '') for a in authors if a.get('name'))
-        except Exception as exc:
-            logger.info('Gutendex lookup failed for classic %s, using fallback: %s', gid, exc)
-        results.append({
-            'source': 'gutenberg', 'source_id': gid,
-            'title': title, 'author': author,
-        })
-    return results
+    return [{'source': 'gutenberg', 'source_id': gid,
+             'title': title, 'author': author}
+            for gid, title, author in CLASSIC_GUTENBERG_IDS]
 
 
 def search_books(query):
@@ -288,15 +289,72 @@ def search():
     return jsonify({'books': books})
 
 
-def _fetch_and_cache_book(source_id):
+def _fetch_and_cache_book(source_id, title=None, author=None):
+    """Return the cached book, fetching and caching it first if needed.
+
+    Gutendex supplies the metadata and text address. If it doesn't
+    answer, the text comes from Gutenberg's own standard address
+    instead, with title/author from the caller or the classics shelf.
+    """
+    source_id = str(source_id)
+    if not re.fullmatch(r'[0-9]{1,8}', source_id):
+        return None
     cached = EbookCache.query.filter_by(source='gutenberg', source_id=source_id).first()
     if cached:
         return cached
+    # One download per book at a time in this process: a second caller
+    # opening the same new book waits, then finds it cached.
+    with _book_lock(source_id):
+        cached = EbookCache.query.filter_by(source='gutenberg', source_id=source_id).first()
+        if cached:
+            return cached
+        return _download_and_cache_book(source_id, title, author)
 
-    info = _gutendex_get(f'/{source_id}')
-    text_url = _get_text_format_url(info.get('formats'))
-    if not text_url:
-        return None
+
+_book_locks = {}
+_book_locks_guard = threading.Lock()
+
+
+class _book_lock:
+    """Per-book lock, dropped from the table once nobody holds it."""
+
+    def __init__(self, source_id):
+        self.source_id = source_id
+
+    def __enter__(self):
+        with _book_locks_guard:
+            entry = _book_locks.setdefault(self.source_id, [threading.Lock(), 0])
+            entry[1] += 1
+        entry[0].acquire()
+
+    def __exit__(self, *exc):
+        with _book_locks_guard:
+            entry = _book_locks[self.source_id]
+            entry[0].release()
+            entry[1] -= 1
+            if entry[1] == 0:
+                del _book_locks[self.source_id]
+        return False
+
+
+def _download_and_cache_book(source_id, title, author):
+
+    try:
+        # Trailing slash: without it Gutendex answers with a redirect
+        # first, a second round trip.
+        info = _gutendex_get(f'/{source_id}/', timeout=_METADATA_TIMEOUT)
+        text_url = _get_text_format_url(info.get('formats'))
+        if not text_url:
+            return None
+    except requests.RequestException as exc:
+        logger.info('Gutendex lookup failed for book %s, fetching from '
+                    'Gutenberg directly: %s', source_id, exc)
+        shelf = {gid: (t, a) for gid, t, a in CLASSIC_GUTENBERG_IDS}
+        shelf_title, shelf_author = shelf.get(source_id, (None, None))
+        info = {'title': title or shelf_title,
+                'authors': [{'name': author or shelf_author}]
+                if (author or shelf_author) else []}
+        text_url = GUTENBERG_TEXT_URL.format(id=source_id)
 
     raw = _curl_fetch_text(text_url)
     cleaned = _clean_gutenberg_text(raw)
@@ -317,7 +375,14 @@ def _fetch_and_cache_book(source_id):
         fetched_at=datetime.utcnow(),
     )
     db.session.add(cached)
-    db.session.commit()
+    try:
+        db.session.commit()
+    except IntegrityError:
+        # Another process (the web service or the terminal one) cached
+        # the same book first: use its copy.
+        db.session.rollback()
+        return EbookCache.query.filter_by(source='gutenberg',
+                                          source_id=source_id).first()
     return cached
 
 

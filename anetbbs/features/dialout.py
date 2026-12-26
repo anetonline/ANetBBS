@@ -211,7 +211,10 @@ class DialoutMenu:
         # again here would reopen the DNS-rebinding TOCTOU gap the guard
         # exists to close.
         from ..core.net_safety import resolve_safe_destination
-        _family, sockaddr, ssrf_err = resolve_safe_destination(host, port)
+        # DNS lookup in a worker thread: a slow resolver must not freeze
+        # every other session on this process.
+        _family, sockaddr, ssrf_err = await asyncio.to_thread(
+            resolve_safe_destination, host, port)
         if ssrf_err:
             await self.session.write(
                 f"\r\n{FG['red']}Connect failed: {ssrf_err}{RESET}\r\n")
