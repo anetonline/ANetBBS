@@ -92,8 +92,10 @@ class QwkNodeHomeDirTests(unittest.TestCase):
             registered_home = authorizer.get_home_dir('PI3ANET')
 
             written_dir = os.path.dirname(written_path)
+            # Resolved: macOS's temp folder is under /var, a link to
+            # /private/var, and the two sides may spell it either way.
             self.assertEqual(
-                os.path.normpath(registered_home), os.path.normpath(written_dir),
+                os.path.realpath(registered_home), os.path.realpath(written_dir),
                 f'FTP session home dir ({registered_home!r}) does not match '
                 f'where the packet was actually written ({written_dir!r}) -- '
                 f'this is the exact bug that made RETR always 550 regardless '

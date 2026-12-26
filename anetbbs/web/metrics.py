@@ -104,6 +104,9 @@ def _get_main_pid(unit: str) -> Optional[int]:
     if control._RUNTIME == 'rcd':
         from .. import rcd
         return rcd.find(unit)[1]
+    if control._RUNTIME == 'launchd':
+        from .. import launchd
+        return launchd.find(unit)[1]
     return _get_main_pid_systemd(unit)
 
 

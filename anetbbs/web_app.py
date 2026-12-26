@@ -1865,6 +1865,12 @@ def _anetdraw_binary_name():
         if machine in ('amd64', 'x86_64'):
             return 'anetdraw-freebsd-x64'
         return 'anetdraw-freebsd-' + machine
+    if sys.platform == 'darwin':
+        # The Linux builds don't run on macOS. A native Apple Silicon
+        # build is a separate ANetDRAW release; until it is in
+        # vendor/games/anetdraw/ the name matches no file and the door is
+        # not seeded.
+        return 'anetdraw-macos-' + ('arm64' if machine in ('aarch64', 'arm64') else machine)
     if machine in ('aarch64', 'arm64'):
         return 'anetdraw-arm64'
     return 'anetdraw-x64'
@@ -1884,6 +1890,14 @@ def _is_non_freebsd_elf(path):
             and head[7] != _ELFOSABI_FREEBSD)
 
 
+def _is_elf(path):
+    try:
+        with open(path, 'rb') as f:
+            return f.read(4) == b'\x7fELF'
+    except OSError:
+        return False
+
+
 def _bundled_door_runs_here(d):
     """False for a bundled native door whose program can't run on this OS.
 
@@ -1891,7 +1905,8 @@ def _bundled_door_runs_here(d):
     not shipped for Windows); on Windows a native door must be a .exe. On
     FreeBSD a Linux program needs the Linux compatibility layer (and, for
     a dynamically linked one like ANetSIMS, a Linux userland), so a door
-    whose program is a Linux ELF is skipped there.
+    whose program is a Linux ELF is skipped there. macOS runs no ELF
+    program at all (its own are Mach-O), so every one is skipped there.
     """
     if d.get('game_type') != 'door_native':
         return True
@@ -1900,6 +1915,8 @@ def _bundled_door_runs_here(d):
         return path.lower().endswith('.exe')
     if sys.platform.startswith('freebsd'):
         return not _is_non_freebsd_elf(path)
+    if sys.platform == 'darwin':
+        return not _is_elf(path)
     return True
 
 

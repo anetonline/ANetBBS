@@ -4,11 +4,22 @@ Configuration management for ANetBBS
 Supports different environments (development, production)
 """
 import os
+import sys
 from datetime import timedelta
 from pathlib import Path
 from dotenv import load_dotenv
 
 from anetbbs.web_terminal_policy import web_terminal_mode
+
+# Where this system's package manager puts programs such as node and
+# dosbox, for the defaults below (the installers write the real paths
+# to .env): Homebrew on Apple Silicon, pkg on FreeBSD, the distro on Linux.
+if sys.platform == 'darwin':
+    _PKG_BIN = '/opt/homebrew/bin'
+elif sys.platform.startswith('freebsd'):
+    _PKG_BIN = '/usr/local/bin'
+else:
+    _PKG_BIN = '/usr/bin'
 
 # Base directory
 BASE_DIR = Path(__file__).parent.parent
@@ -621,9 +632,9 @@ class Config:
     GAMES_DATA_DIR = os.path.join(DATA_DIR, 'games')
     GAMES_MAX_NODES = int(os.environ.get('GAMES_MAX_NODES', '10'))
     GAMES_SESSION_TIMEOUT = int(os.environ.get('GAMES_SESSION_TIMEOUT', '3600'))
-    DOSBOX_PATH = os.environ.get('DOSBOX_PATH', '/usr/bin/dosbox')
+    DOSBOX_PATH = os.environ.get('DOSBOX_PATH', _PKG_BIN + '/dosbox')
     DOSEMU_PATH = os.environ.get('DOSEMU_PATH', '/usr/bin/dosemu')
-    NODEJS_PATH = os.environ.get('NODEJS_PATH', '/usr/bin/node')
+    NODEJS_PATH = os.environ.get('NODEJS_PATH', _PKG_BIN + '/node')
     MYSTIC_PYTHON_PATH = os.environ.get('MYSTIC_PYTHON_PATH', '')
     MYSTIC_BBS_PATH = os.environ.get('MYSTIC_BBS_PATH', '/usr/local/bin/mystic')
 

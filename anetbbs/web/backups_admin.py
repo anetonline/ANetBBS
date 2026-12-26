@@ -206,16 +206,18 @@ def index():
         r['created_str'] = fmt_eastern(r['created_at'], '%Y-%m-%d %H:%M %Z', '?')
     helper = _restore_helper()
     from .control import _RUNTIME
-    freebsd = _RUNTIME == 'rcd'
+    # (updater, restore helper source, web service name) per system
+    updater, helper_src, web_service = {
+        'rcd': ('update-freebsd.sh', 'deploy/freebsd/run_restore.sh', 'anetbbs_web'),
+        'launchd': ('update-macos.sh', 'deploy/macos/run_restore.sh', 'anetbbs-web'),
+    }.get(_RUNTIME, ('update.sh', 'deploy/run_restore.sh', 'anetbbs-web'))
     return render_template('admin/backups.html',
                            rows=rows,
                            last_restore=_last_restore(),
                            restore_available=bool(helper),
                            helper_path=helper,
                            is_windows=os.name == 'nt',
-                           updater='update-freebsd.sh' if freebsd else 'update.sh',
-                           helper_src='deploy/freebsd/run_restore.sh' if freebsd else 'deploy/run_restore.sh',
-                           web_service='anetbbs_web' if freebsd else 'anetbbs-web')
+                           updater=updater, helper_src=helper_src, web_service=web_service)
 
 
 @backups_bp.route('/<name>/delete', methods=['POST'])

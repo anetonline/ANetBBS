@@ -207,6 +207,10 @@ def main():
               'hand, or try it without root, see docs/INSTALL-FREEBSD-MANUAL.md.',
               file=sys.stderr)
         return 2
+    if RUNTIME == 'launchd':
+        # This wizard writes systemd units. macOS has its own script.
+        print('On macOS, run install-macos.sh with sudo instead.', file=sys.stderr)
+        return 2
     banner('ANetBBS — Install Wizard')
     info('This will walk you through a complete install. Defaults in [brackets]\n'
          'are sensible — press Enter to accept. Ctrl-C aborts at any time.')

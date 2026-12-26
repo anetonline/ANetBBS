@@ -475,7 +475,7 @@ def _check_game_dir_writable(game_dir, slug):
         os.remove(probe)
     except OSError as exc:
         from ..runtime import RUNTIME
-        if RUNTIME == 'rcd':
+        if RUNTIME in ('rcd', 'launchd'):
             raise PermissionError(
                 f'Game {slug!r}\'s directory ({game_dir!r}) is not writable: '
                 f'{exc}. door_dos/door_dosemu games need their own directory '

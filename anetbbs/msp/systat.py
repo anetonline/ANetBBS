@@ -101,7 +101,11 @@ def _serve_loop(app):
             data, addr = sock.recvfrom(1024)
         except socket.timeout:
             continue
-        except OSError:
+        except (OSError, EOFError):
+            # stop_systat_server() closed the socket. Plain sockets raise
+            # OSError; under eventlet's green sockets a socket closed while
+            # waiting raises EOFError, which used to end this thread with a
+            # traceback in the log on every web service stop.
             break
         if not _rate_limit_check(f'systat:{addr[0]}', _SYSTAT_PER_IP_LIMIT,
                                  _SYSTAT_PER_IP_WINDOW):

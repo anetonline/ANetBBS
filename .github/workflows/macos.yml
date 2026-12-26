@@ -1,0 +1,533 @@
+# .github/workflows/macos.yml
+#
+# The native macOS port. For now this is a baseline: it runs the full test
+# suite on Apple Silicon Macs (macOS 15 and 26) and reports every failure
+# (no -x), so the port's work list comes from real Macs, not guesses.
+# Dependencies come from Homebrew, as the macOS installer will use.
+#
+# Apple Silicon only. Homebrew 7.0.0 (September 2026) stopped building
+# packages for Intel Macs, so everything compiles from source there, and
+# it ends Intel support in September 2027; Apple's macOS 27 and GitHub's
+# runners drop Intel too.
+#
+# The install job runs the real installer, in each of its three modes,
+# on a throwaway Mac: install,
+# the service buttons' sudo rule, an update, a database restore through
+# the web admin's helper, log trimming, then uninstall.
+#
+# It runs only on the port branch and by hand, so it never gates main.
+
+name: macos
+
+on:
+  push:
+    branches: [port/macos]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    env:
+      FLASK_ENV: testing
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Machine
+        run: |
+          sw_vers
+          uname -m
+          sysctl -n hw.ncpu hw.memsize
+          brew --version | head -1
+
+      - name: Homebrew packages
+        # What the macOS installer will use: Python, Node (Synchronet
+        # doors), lrzsz (file transfers), dosbox-staging (DOS doors).
+        # coreutils gives gtimeout (macOS has no timeout(1)). brew can exit
+        # non-zero just because a link clashes with a Python the runner
+        # image already has; nothing here needs those links (Python is run
+        # by its full path), so success is judged by the programs being
+        # there. Retried, for download timeouts.
+        run: |
+          for i in 1 2 3; do
+            brew install python@3.12 node lrzsz coreutils dosbox-staging || true
+            if [ -x "$(brew --prefix python@3.12)/bin/python3.12" ] && command -v node lsz gtimeout dosbox >/dev/null; then
+              break
+            fi
+            sleep 20
+          done
+          "$(brew --prefix python@3.12)/bin/python3.12" --version
+          command -v node lsz lrz gtimeout dosbox
+
+      - name: Python environment
+        run: |
+          PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$PY" --version
+          "$PY" -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -e . -r requirements-docker.txt
+          .venv/bin/python -c "import sys, platform; print(sys.platform, platform.machine(), platform.mac_ver()[0])"
+
+      - name: Test suite, every failure listed
+        # The same 15 groups as the Docker job, each its own pytest
+        # process. macOS split(1) has no -n, so Python makes the groups.
+        run: |
+          mkdir -p results
+          ls tests/*.py > results/tfiles.txt
+          .venv/bin/python - <<'EOF'
+          files = open('results/tfiles.txt').read().split()
+          n = 15
+          size, extra = divmod(len(files), n)
+          start = 0
+          for i in range(n):
+              end = start + size + (1 if i < extra else 0)
+              open(f'results/tbatch_{i:02d}', 'w').write('\n'.join(files[start:end]) + '\n')
+              start = end
+          EOF
+          set +e
+          for f in results/tbatch_*; do
+            b=$(basename "$f")
+            echo "::group::$b"
+            gtimeout --kill-after=30s 40m .venv/bin/python -m pytest $(cat "$f") -q -rfE \
+              -p no:cacheprovider -o faulthandler_timeout=300 \
+              --junitxml="results/$b.xml" > "results/$b.log" 2>&1
+            rc=$?
+            tail -n 3 "results/$b.log"
+            echo "::endgroup::"
+            echo "$b rc=$rc $(tail -n 1 results/$b.log)" >> results/summary.txt
+          done
+          echo "== summary"; cat results/summary.txt
+          echo "== failures"; grep -hE '^(FAILED|ERROR) ' results/tbatch_*.log | sort -u | tee results/failures.txt
+          echo "FAILED_OR_ERROR=$(wc -l < results/failures.txt | tr -d ' ')"
+          # A baseline: report, don't fail the job, so both Macs finish.
+          exit 0
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-baseline-${{ matrix.os }}
+          path: results/
+          retention-days: 14
+
+  launchd-probe:
+    # Tries for real, on a throwaway runner, the launchd behaviour the
+    # port's design depends on: a hidden service account, low ports
+    # without root, who owns the logs, reading service state without
+    # root, KeepAlive, kickstart, a narrow sudo rule, log rotation.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Homebrew packages
+        # Retried, for download timeouts.
+        run: |
+          for i in 1 2 3; do
+            brew install python@3.12 node || true
+            [ -x "$(brew --prefix python@3.12)/bin/python3.12" ] && command -v node >/dev/null && break
+            sleep 20
+          done
+          "$(brew --prefix python@3.12)/bin/python3.12" --version
+      - name: Probe
+        run: bash tools/macos/probe_launchd.sh 2>&1 | tee probe.txt
+      - name: Results
+        if: always()
+        run: grep '^PROBE ' probe.txt || true
+
+  install:
+    # The real installer in each of its three modes. production: nginx in
+    # front on port 80 (no certificate: no domain points at a runner).
+    # behind: no nginx, the web service on 0.0.0.0:8080 for an existing
+    # web server. test: no nginx, the web service on 127.0.0.1:8080 only.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+        mode: [production, behind, test]
+    name: install (${{ matrix.os }}, ${{ matrix.mode }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      MODE: ${{ matrix.mode }}
+      WEB_PORT: ${{ matrix.mode == 'production' && '5000' || '8080' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install
+        # production takes every default (--defaults). The other modes
+        # answer the questions on stdin as a sysop would: the mode, then
+        # a blank line (the default) for every other question. The
+        # installer installs its own Homebrew formulae, as the runner user
+        # that owns Homebrew. Retried once, for download timeouts.
+        run: |
+          set -o pipefail   # so tee can't hide the installer's exit status
+          answers() { echo "$MODE"; for i in $(seq 1 60); do echo; done; }
+          install() {
+            if [ "$MODE" = production ]; then sudo bash install-macos.sh --defaults
+            else answers | sudo bash install-macos.sh; fi
+          }
+          install 2>&1 | tee install.txt || install 2>&1 | tee install.txt
+          grep -q '== Installation Complete ==' install.txt
+          grep -q "Mode: $MODE" install.txt
+
+      - name: Services up
+        run: |
+          . tools/macos/ci_lib.sh; set -x
+          running anetbbs-web; running anetbbs; running anetbbs-mrc-bridge
+          case $MODE in
+            production) running anetbbs-finger; running anetbbs-binkp ;;
+            behind)     not_running anetbbs-finger; running anetbbs-binkp ;;
+            test)       not_running anetbbs-finger; not_running anetbbs-binkp ;;
+          esac
+          dscl . -read /Users/_anetbbs UniqueID UserShell NFSHomeDirectory IsHidden
+          wait_web
+          ip=$(my_ip); echo "this Mac: $ip"
+          [ -n "$ip" ] || die "no network address to test from"
+          case $MODE in
+            production)
+              [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost/)" = 200 ] || die "nginx did not serve the site"
+              running anetbbs-nginx
+              # The web service itself stays on 127.0.0.1 behind nginx.
+              if curl -fsS -m 5 "http://$ip:5000/healthz" >/dev/null 2>&1; then die "web reachable past nginx"; fi ;;
+            behind)
+              wait_web "http://$ip:8080/healthz"
+              not_running anetbbs-nginx ;;
+            test)
+              if curl -fsS -m 5 "http://$ip:8080/healthz" >/dev/null 2>&1; then die "test install reachable from the network"; fi
+              not_running anetbbs-nginx ;;
+          esac
+          banner=$( (sleep 3) | nc 127.0.0.1 2233 | head -c 400 | strings | head -5 )
+          echo "$banner"; [ -n "$banner" ] || die "no telnet banner"
+          ps -o user=,command= -ax | grep -E '[a]netbbs|[s]erve.py' | cut -c1-120
+          if ps -o user=,command= -ax | grep -E '[s]erve.py|venv/bin/[a]netbbs' | grep -qv '^_anetbbs '; then
+            die "a BBS process runs as another account"
+          fi
+          sudo ls -l /Library/Logs/anetbbs /var/log/anetbbs /Library/LaunchDaemons | grep -i anetbbs
+
+      - name: Service buttons (sudo as the service account)
+        run: |
+          . tools/macos/ci_lib.sh; set -x
+          sudo -u _anetbbs sudo -n -l | grep -F 'kickstart -k system/anetbbs-web'
+          old=$(pid_of anetbbs-web)
+          sudo -u _anetbbs sudo -n /bin/launchctl kickstart -k system/anetbbs-web
+          sleep 5
+          new=$(pid_of anetbbs-web)
+          [ -n "$new" ] || die "anetbbs-web has no pid after the restart"
+          [ "$new" != "$old" ] || die "anetbbs-web was not restarted (pid $old)"
+          wait_web
+          refused /bin/launchctl bootout system/com.apple.sshd
+          refused /bin/sh -c true
+          refused /bin/launchctl kickstart -k system/com.apple.sshd
+
+      - name: One service off and on (install-macos.sh --service)
+        run: |
+          . tools/macos/ci_lib.sh; set -x
+          sudo bash install-macos.sh --service finger off
+          not_running anetbbs-finger
+          absent /Library/LaunchDaemons/anetbbs-finger.plist
+          sudo grep -qx 'FINGER_ENABLED=false' /usr/local/anetbbs/.env || die "FINGER_ENABLED not false"
+          sudo bash install-macos.sh --service finger on
+          running anetbbs-finger
+          sudo grep -qx 'FINGER_ENABLED=true' /usr/local/anetbbs/.env || die "FINGER_ENABLED not true"
+          [ "$(sudo stat -f %Su /usr/local/anetbbs/.env)" = _anetbbs ] || die ".env no longer the service account's"
+          wait_web
+          if sudo bash install-macos.sh --service web off; then die "the web service may not be switched off"; fi
+
+      - name: Update (sudo bash update-macos.sh)
+        # Run from the checkout, which the service account may not enter
+        # (/Users/runner is 750), just like a release unpacked in a home folder.
+        run: |
+          . tools/macos/ci_lib.sh
+          set -o pipefail   # so tee can't hide the updater's exit status
+          sudo bash update-macos.sh 2>&1 | tee update.txt
+          grep -q 'Code snapshot stored' update.txt
+          grep -q 'Update Complete!' update.txt
+          wait_web
+          sudo ls -l /usr/local/anetbbs/data/backups/
+
+      - name: Database restore (the web admin's helper)
+        run: |
+          . tools/macos/ci_lib.sh; set -x
+          # Expanded as root: the runner account can't list the BBS's data.
+          B=$(sudo sh -c 'ls -1d /usr/local/anetbbs/data/backups/anetbbs-backup-*' | tail -1)
+          [ -n "$B" ] || die "no backup to restore"
+          sudo -u _anetbbs sudo -n /usr/local/libexec/anetbbs/run_restore.sh db "$B"
+          for i in $(seq 1 60); do
+            sudo grep -qE '^[^ ]+ (ok|fail) ' /usr/local/anetbbs/data/backups/.last-restore 2>/dev/null && break
+            sleep 2
+          done
+          sudo cat /usr/local/anetbbs/data/backups/.last-restore
+          sudo grep -qE '^[^ ]+ ok database data/[^ ]+ restored' /usr/local/anetbbs/data/backups/.last-restore \
+            || die "the restore did not report ok"
+          wait_web
+          running anetbbs
+          sudo tail -20 /var/log/anetbbs/restore.log
+
+      - name: Log trimming
+        # The hourly job, run now with a tiny limit: the logs are copied
+        # and emptied, and launchd's writer carries on in the emptied file.
+        run: |
+          . tools/macos/ci_lib.sh; set -x
+          sudo -u _anetbbs env ANETBBS_LOG_LIMIT=1 /bin/sh /usr/local/anetbbs/deploy/macos/rotate_logs.sh /Library/Logs/anetbbs
+          sudo ls -l /Library/Logs/anetbbs
+          sudo test -f /Library/Logs/anetbbs/anetbbs-web.log.1.gz || die "the web log was not trimmed"
+          sudo -u _anetbbs sudo -n /bin/launchctl kickstart -k system/anetbbs-web
+          wait_web
+          sleep 3
+          sz=$(sudo stat -f %z /Library/Logs/anetbbs/anetbbs-web.log)
+          sudo head -c 300 /Library/Logs/anetbbs/anetbbs-web.log | strings | head -3
+          [ "$sz" -gt 0 ] || die "nothing written to the trimmed log"
+          # Written from the start of the file, not past a hole.
+          first=$(sudo head -c 1 /Library/Logs/anetbbs/anetbbs-web.log | od -An -tx1 | tr -d ' ')
+          [ "$first" != 00 ] || die "the log was written past a hole (not O_APPEND)"
+
+      - name: Uninstall
+        run: |
+          . tools/macos/ci_lib.sh; set -x
+          printf '\n\n/usr/local/anetbbs\n' | sudo bash install-macos.sh --uninstall
+          if id _anetbbs 2>/dev/null; then die "account left"; fi
+          if ls /Library/LaunchDaemons | grep -i anetbbs; then die "LaunchDaemon left"; fi
+          for s in anetbbs-web anetbbs anetbbs-mrc-bridge anetbbs-binkp anetbbs-nginx; do not_running "$s"; done
+          absent /usr/local/anetbbs /etc/sudoers.d/anetbbs /usr/local/libexec/anetbbs \
+                 /usr/local/etc/anetbbs /var/db/anetbbs /Library/Logs/anetbbs /var/log/anetbbs \
+                 /opt/homebrew/etc/nginx/servers/anetbbs.conf /usr/local/bin/anetbbs
+          if curl -fsS -m 5 "http://127.0.0.1:$WEB_PORT/healthz" 2>/dev/null; then die "web still answering"; fi
+
+      - name: Logs
+        if: always()
+        run: |
+          sudo sh -c 'tail -n 40 /Library/Logs/anetbbs/*.log /var/log/anetbbs/*.log' 2>/dev/null || true
+          tail -n 60 install.txt update.txt 2>/dev/null || true
+
+  manual:
+    # docs/INSTALL-MACOS-MANUAL.md, run as written: tools/macos/doc_steps.py
+    # turns each section's sh blocks into a script. The release tarball
+    # is made from this checkout (the guide's download step needs a
+    # published release, so it is the one part not run).
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      V: vCI
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Homebrew packages the guide installs
+        # Installed beforehand, with retries (download timeouts, and a link
+        # clash with the runner image's own Python), so the guide's own
+        # brew install lines find them already there.
+        run: |
+          for i in 1 2 3; do
+            brew install python@3.12 rsync lrzsz node nginx || true
+            [ -x /opt/homebrew/opt/python@3.12/bin/python3.12 ] && [ -x /opt/homebrew/bin/nginx ] \
+              && [ -x /opt/homebrew/bin/rsync ] && break
+            sleep 20
+          done
+          /opt/homebrew/opt/python@3.12/bin/python3.12 --version
+
+      - name: Scripts from the guide, and a release tarball
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/doc"
+          for sec in "Try it without root" "Install it by hand" "Removing it"; do
+            f="$RUNNER_TEMP/doc/$(echo "$sec" | tr ' ' _).sh"
+            python3 tools/macos/doc_steps.py docs/INSTALL-MACOS-MANUAL.md "$sec" > "$f"
+            echo "== $sec: $(wc -l < "$f") lines"
+          done
+          git archive --prefix="ANetBBS-$V/" -o "$RUNNER_TEMP/ANetBBS-$V.tar.gz" HEAD
+
+      - name: Try it without root
+        run: |
+          . tools/macos/ci_lib.sh
+          export DOC_PIDS=$RUNNER_TEMP/doc/pids DOC_LOG_DIR=$RUNNER_TEMP/doc
+          mkdir -p "$RUNNER_TEMP/try" && cd "$RUNNER_TEMP/try"
+          cp "$RUNNER_TEMP/ANetBBS-$V.tar.gz" .
+          bash "$RUNNER_TEMP/doc/Try_it_without_root.sh"
+          wait_web http://127.0.0.1:5000/healthz
+          for i in $(seq 1 20); do nc -z 127.0.0.1 2233 && break; sleep 2; done
+          banner=$( (sleep 3) | nc 127.0.0.1 2233 | head -c 400 | strings | head -5 )
+          echo "$banner"; [ -n "$banner" ] || die "no telnet banner"
+          if ps -o user=,command= -ax | grep -E '[s]erve.py|venv/bin/[a]netbbs' | grep -q '^root '; then die "something runs as root"; fi
+          kill $(cat "$DOC_PIDS"); sleep 3
+          if curl -fsS -m 3 http://127.0.0.1:5000/healthz 2>/dev/null; then die "try-out still running"; fi
+
+      - name: Install it by hand
+        run: |
+          . tools/macos/ci_lib.sh
+          mkdir -p "$RUNNER_TEMP/hand" && cd "$RUNNER_TEMP/hand"
+          cp "$RUNNER_TEMP/ANetBBS-$V.tar.gz" .
+          set -o pipefail   # so tee can't hide a failing step
+          bash "$RUNNER_TEMP/doc/Install_it_by_hand.sh" 2>&1 | tee hand.txt
+          set -x
+          running anetbbs-web; running anetbbs; running anetbbs-binkp; running anetbbs-nginx
+          launchctl print system/anetbbs-logrotate >/dev/null || die "log trimming not loaded"
+          wait_web
+          [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost/)" = 200 ] || die "nginx did not serve the site"
+          sudo grep -qx 'BINKP_ENABLED=true' /usr/local/anetbbs/.env || die "--service did not record binkp"
+          sudo -u _anetbbs sudo -n -l | grep -F 'kickstart -k system/anetbbs-web' || die "sudo rule missing"
+          [ "$(dscl . -read /Users/_anetbbs IsHidden | awk '{print $2}')" = 1 ] || die "account not hidden"
+          if ps -o user=,command= -ax | grep -E '[s]erve.py|venv/bin/[a]netbbs' | grep -qv '^_anetbbs '; then
+            die "a BBS process runs as another account"
+          fi
+
+      - name: update-macos.sh on the hand-made install
+        run: |
+          . tools/macos/ci_lib.sh
+          set -o pipefail
+          sudo bash "/var/root/anetbbs-release/ANetBBS-$V/update-macos.sh" 2>&1 | tee update.txt
+          grep -q 'Update Complete!' update.txt || die "update failed"
+          wait_web
+          running anetbbs; running anetbbs-binkp
+
+      - name: Removing it
+        run: |
+          . tools/macos/ci_lib.sh
+          bash "$RUNNER_TEMP/doc/Removing_it.sh"
+          set -x
+          if id _anetbbs 2>/dev/null; then die "account left"; fi
+          for s in anetbbs-web anetbbs anetbbs-binkp anetbbs-nginx anetbbs-logrotate; do not_running "$s"; done
+          absent /usr/local/anetbbs /Library/Logs/anetbbs
+          # Only root may look inside /var/root.
+          if sudo test -e /var/root/anetbbs-release; then die "release copy left"; fi
+          if ls /Library/LaunchDaemons | grep -i anetbbs; then die "LaunchDaemon left"; fi
+          if curl -fsS -m 3 http://127.0.0.1:5000/healthz 2>/dev/null; then die "web still answering"; fi
+
+      - name: Logs
+        if: always()
+        run: |
+          sudo sh -c 'tail -n 40 /Library/Logs/anetbbs/*.log /var/log/anetbbs/*.log' 2>/dev/null || true
+          tail -n 40 "$RUNNER_TEMP"/doc/doc_bg_*.log 2>/dev/null || true
+
+  web-upgrade:
+    # The web admin's Upgrade button, pressed for real: the web service
+    # (run by launchd) sudo-runs the root helper, which must leave
+    # launchd's process group before update-macos.sh stops that service.
+    # The release is this checkout as "v9.9.9", served on loopback and
+    # signed with a throwaway key that only this runner's install trusts.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      WEB_PORT: '8080'
+      NEW: v9.9.9
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install (test mode)
+        run: |
+          set -o pipefail
+          answers() { echo test; for i in $(seq 1 60); do echo; done; }
+          answers | sudo bash install-macos.sh 2>&1 | tee install.txt \
+            || answers | sudo bash install-macos.sh 2>&1 | tee install.txt
+          grep -q '== Installation Complete ==' install.txt
+
+      - name: A signed v9.9.9 on loopback, trusted only here
+        run: |
+          . tools/macos/ci_lib.sh; set -x
+          R=$RUNNER_TEMP/rel; mkdir -p "$R/srv/api/releases" "$R/tree"
+          ssh-keygen -q -t ed25519 -N '' -C ci-throwaway -f "$R/key"
+          echo "anetbbs-release $(cut -d' ' -f1,2 "$R/key.pub")" \
+            | sudo tee /usr/local/etc/anetbbs/release-signers >/dev/null
+          sudo chown root:wheel /usr/local/etc/anetbbs/release-signers
+          sudo chmod 644 /usr/local/etc/anetbbs/release-signers
+          git archive --prefix="ANetBBS-$NEW/" HEAD | tar -x -C "$R/tree"
+          echo "$NEW" > "$R/tree/ANetBBS-$NEW/VERSION"
+          tar -czf "$R/srv/ANetBBS-$NEW.tar.gz" -C "$R/tree" "ANetBBS-$NEW"
+          ssh-keygen -Y sign -f "$R/key" -n anetbbs-release "$R/srv/ANetBBS-$NEW.tar.gz"
+          SHA=$(shasum -a 256 "$R/srv/ANetBBS-$NEW.tar.gz" | cut -d' ' -f1)
+          SIZE=$(stat -f %z "$R/srv/ANetBBS-$NEW.tar.gz")
+          U=http://127.0.0.1:8765
+          printf '{"version":"%s","name":"ANetBBS-%s.tar.gz","url":"%s/ANetBBS-%s.tar.gz","sig_url":"%s/ANetBBS-%s.tar.gz.sig","sha256":"%s","size":%s,"published_at":"2026-12-23T00:00:00Z"}\n' \
+            "$NEW" "$NEW" "$U" "$NEW" "$U" "$NEW" "$SHA" "$SIZE" > "$R/srv/api/releases/latest"
+          cat "$R/srv/api/releases/latest"
+          (cd "$R/srv" && nohup python3 -m http.server 8765 --bind 127.0.0.1 > "$R/http.log" 2>&1 &)
+          for i in $(seq 1 20); do curl -fsS "$U/api/releases/latest" >/dev/null && break; sleep 1; done
+          curl -fsS "$U/api/releases/latest" >/dev/null || die "release server not up"
+          echo "SHA=$SHA" >> "$GITHUB_ENV"
+          # The BBS asks this server for new releases.
+          cd /
+          if sudo -u _anetbbs grep -q '^REGISTRY_URL=' /usr/local/anetbbs/.env; then
+            sudo -u _anetbbs sed -i '' "s|^REGISTRY_URL=.*|REGISTRY_URL=$U|" /usr/local/anetbbs/.env
+          else
+            echo "REGISTRY_URL=$U" | sudo -u _anetbbs tee -a /usr/local/anetbbs/.env >/dev/null
+          fi
+          sudo launchctl kickstart -k system/anetbbs-web
+          wait_web
+
+      - name: Refusals (the helper, called as the web service would)
+        run: |
+          . tools/macos/ci_lib.sh; set -x; cd /
+          U=http://127.0.0.1:8765
+          H=/usr/local/libexec/anetbbs/run_upgrade.sh
+          # Each refusal is checked before anything detaches.
+          if sudo -u _anetbbs sudo -n $H "$NEW" "$U/ANetBBS-$NEW.tar.gz" "$SHA"; then
+            die "an unsigned upgrade was accepted while signatures are required"
+          fi
+          if sudo -u _anetbbs sudo -n $H v0.0.1 "$U/ANetBBS-v0.0.1.tar.gz" "$SHA" "$U/ANetBBS-v0.0.1.tar.gz.sig"; then
+            die "a downgrade was accepted"
+          fi
+          if sudo -u _anetbbs sudo -n $H "$NEW" "http://example.com/ANetBBS-$NEW.tar.gz" "$SHA" "$U/ANetBBS-$NEW.tar.gz.sig"; then
+            die "plain http to another machine was accepted"
+          fi
+
+      - name: Press Upgrade in the web admin
+        run: |
+          . tools/macos/ci_lib.sh; set -x; cd /
+          PW=$(openssl rand -hex 16)
+          printf '%s\n' "$PW" | sudo -u _anetbbs -H /usr/local/anetbbs/venv/bin/anetbbs-admin \
+            user create ciadmin ci@example.com --admin --password-stdin
+          printf '%s\n' "$PW" | python3 "$GITHUB_WORKSPACE/tools/macos/ci_web_upgrade.py" \
+            "http://127.0.0.1:$WEB_PORT" ciadmin "$NEW"
+
+      - name: The upgrade finished, and the BBS is on v9.9.9
+        run: |
+          . tools/macos/ci_lib.sh; set -x
+          for i in $(seq 1 120); do
+            sudo grep -qx "INSTALLED_VERSION=$NEW" /var/db/anetbbs/release-state 2>/dev/null && break
+            sleep 5
+          done
+          sudo cat /var/log/anetbbs/upgrade.log | tail -40
+          sudo grep -qx "INSTALLED_VERSION=$NEW" /var/db/anetbbs/release-state || die "release-state not $NEW"
+          sudo grep -q 'release signature verified' /var/log/anetbbs/upgrade.log || die "signature not verified"
+          [ "$(sudo cat /usr/local/anetbbs/VERSION)" = "$NEW" ] || die "VERSION is not $NEW"
+          wait_web
+          running anetbbs-web; running anetbbs
+          # A second press for the same version is refused (not newer).
+          if sudo -u _anetbbs sudo -n /usr/local/libexec/anetbbs/run_upgrade.sh "$NEW" \
+              "http://127.0.0.1:8765/ANetBBS-$NEW.tar.gz" "$SHA" "http://127.0.0.1:8765/ANetBBS-$NEW.tar.gz.sig"; then
+            die "a reinstall of the same version was accepted"
+          fi
+
+      - name: Logs
+        if: always()
+        run: |
+          sudo sh -c 'tail -n 60 /var/log/anetbbs/upgrade.log; tail -n 40 /Library/Logs/anetbbs/anetbbs-web.log' 2>/dev/null || true
+          tail -n 20 "$RUNNER_TEMP/rel/http.log" 2>/dev/null || true

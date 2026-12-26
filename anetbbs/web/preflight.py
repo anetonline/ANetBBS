@@ -78,6 +78,7 @@ def _check_db(cfg):
 
 
 RCD_SUDOERS = '/usr/local/etc/sudoers.d/anetbbs'
+LAUNCHD_SUDOERS = '/etc/sudoers.d/anetbbs'
 
 
 def _check_sudo_escalation_rcd():
@@ -86,14 +87,22 @@ def _check_sudo_escalation_rcd():
     Upgrade button runs the root-owned wrapper
     (``deploy/freebsd/run_upgrade.sh``). Ask sudo (``-l`` only lists, runs
     nothing) whether it would allow both, the upgrade probed with the same
-    command builder the button uses."""
-    from .. import rcd
+    command builder the button uses. macOS (launchd) is checked the same
+    way, with its launchctl restart command."""
     from .privileged_paths import UPGRADE_WRAPPER
     name = 'sudo for the service buttons and upgrades'
-    fix = (f'Re-run update-freebsd.sh as root: it installs {RCD_SUDOERS} '
-           f'and {UPGRADE_WRAPPER}. Until then start, stop and restart the '
-           'services over SSH with service(8), and upgrade from a shell.')
-    probes = [[rcd.SERVICE_CMD, rcd.rc_name('anetbbs-web'), 'onerestart']]
+    if _RUNTIME == 'launchd':
+        from .. import launchd
+        fix = (f'Re-run update-macos.sh with sudo: it installs {LAUNCHD_SUDOERS} '
+               f'and {UPGRADE_WRAPPER}. Until then restart the services with '
+               'sudo launchctl kickstart -k system/<name>, and upgrade from a shell.')
+        probes = [launchd.change_command('anetbbs-web', 'restart', loaded=True)]
+    else:
+        from .. import rcd
+        fix = (f'Re-run update-freebsd.sh as root: it installs {RCD_SUDOERS} '
+               f'and {UPGRADE_WRAPPER}. Until then start, stop and restart the '
+               'services over SSH with service(8), and upgrade from a shell.')
+        probes = [[rcd.SERVICE_CMD, rcd.rc_name('anetbbs-web'), 'onerestart']]
     if os.path.isfile(UPGRADE_WRAPPER):
         from .upgrades import build_upgrade_cmd  # local import: upgrades.py imports from this module
         probes.append(build_upgrade_cmd(UPGRADE_WRAPPER, 'v0.0.0-preflight-probe',
@@ -105,7 +114,8 @@ def _check_sudo_escalation_rcd():
             r = subprocess.run(['sudo', '-n', '-l'] + probe,
                                capture_output=True, text=True, timeout=5)
         except FileNotFoundError:
-            return _check(name, 'fail', 'sudo not installed', 'pkg install sudo. ' + fix)
+            return _check(name, 'fail', 'sudo not installed',
+                          ('pkg install sudo. ' if _RUNTIME == 'rcd' else '') + fix)
         except subprocess.TimeoutExpired:
             return _check(name, 'warn', 'sudo -n -l timed out after 5s',
                           'Check whether sudo itself is hanging.')
@@ -145,13 +155,13 @@ def _check_data_owned_by_service_user(cfg):
         return _check('data/ writable by service user', 'ok',
                       f'owned by {owner}, write test passed')
     except OSError as exc:
-        if _RUNTIME == 'rcd':
+        if _RUNTIME in ('rcd', 'launchd'):
             try:
                 import pwd
                 me = pwd.getpwuid(os.geteuid()).pw_name
             except (KeyError, ImportError):
                 me = 'anetbbs'
-            fix = f'chown -R {me}:{me} {data} (as root)'
+            fix = f'{"sudo " if _RUNTIME == "launchd" else ""}chown -R {me}:{me} {data}{" (as root)" if _RUNTIME == "rcd" else ""}'
         elif _RUNTIME == 'windows':
             fix = 'Run ANetBBS Setup again: it repairs the folder permissions.'
         else:
@@ -204,7 +214,7 @@ def _check_sudo_escalation(cfg):
     because /bin/true is correctly NOT in the narrow allowlist. The
     proper probe targets the specific command the auto-update will run.
     """
-    if _RUNTIME == 'rcd':
+    if _RUNTIME in ('rcd', 'launchd'):
         return _check_sudo_escalation_rcd()
     from .privileged_paths import UPGRADE_WRAPPER
     wrapper = UPGRADE_WRAPPER
@@ -354,6 +364,8 @@ def _check_port_consistency(cfg):
     # binds whatever .env says.
     if _RUNTIME == 'rcd':
         bound = 'the rc.d service reads it from .env'
+    elif _RUNTIME == 'launchd':
+        bound = 'the LaunchDaemon reads it from .env'
     elif _RUNTIME == 'windows':
         bound = 'the ANetBBS service reads it from .env'
     else:
@@ -425,6 +437,7 @@ def _check_listener(name, port, cfg, *, required=False):
 _LISTENER_FIX = {
     'systemd': 'systemctl status anetbbs* and check logs for bind failures.',
     'rcd': 'service -e | grep anetbbs, then check /var/log/anetbbs/ for bind failures.',
+    'launchd': 'sudo launchctl print system/anetbbs, then check /Library/Logs/anetbbs/ for bind failures.',
     'windows': 'Check the Services tab of the Control Center and its logs for bind failures.',
 }
 
@@ -487,7 +500,9 @@ def _check_low_ports_rcd(cfg):
     return _check(name, 'ok', f'allowed: {wanted}')
 
 
-_SUDO_RULE_MARK = {True: '/usr/sbin/service anetbbs', False: 'systemctl'}
+# What a sudo -n -l listing shows when the restart rule is there.
+_SUDO_RULE_MARK = {'rcd': '/usr/sbin/service anetbbs', 'launchd': '/bin/launchctl kickstart',
+                   'systemd': 'systemctl'}
 
 
 def _sudo_rules():
@@ -507,6 +522,9 @@ def _check_sudoers():
     if _RUNTIME == 'rcd':
         path = RCD_SUDOERS
         missing_fix = 'Install deploy/freebsd/sudoers.anetbbs there (root:wheel, mode 440).'
+    elif _RUNTIME == 'launchd':
+        path = LAUNCHD_SUDOERS
+        missing_fix = 'Re-run update-macos.sh with sudo: it installs the rule for the service buttons and upgrades.'
     else:
         path = '/etc/sudoers.d/anetbbs'
         missing_fix = 'Re-run update.sh — SCC restart buttons + auto-update wrapper need it.'
@@ -517,7 +535,7 @@ def _check_sudoers():
         # a password, and the restart rule names a service command.
         if not os.access(os.path.dirname(path), os.X_OK):
             listed = _sudo_rules()
-            if listed is not None and _SUDO_RULE_MARK[_RUNTIME == 'rcd'] in listed:
+            if listed is not None and _SUDO_RULE_MARK.get(_RUNTIME, 'systemctl') in listed:
                 return _check('sudoers grant present', 'ok',
                               f'{path} (confirmed with sudo -n -l)')
         return _check('sudoers grant present', 'warn',
@@ -618,7 +636,8 @@ def _check_upgrade_records_rcd():
     if missing:
         return _check(name, 'warn', 'missing: ' + ', '.join(missing)
                       + ' -- the Upgrade button will refuse to run',
-                      'Re-run update-freebsd.sh as root, which writes them.')
+                      'Re-run update-macos.sh with sudo, which writes them.' if _RUNTIME == 'launchd'
+                      else 'Re-run update-freebsd.sh as root, which writes them.')
     return _check(name, 'ok', f'{RCD_INSTALL_CONF}, {RCD_RELEASE_STATE}')
 
 
@@ -668,7 +687,7 @@ def _run_all(cfg):
     checks.append(_check_secret_key(cfg))
     if _RUNTIME == 'rcd':
         checks.append(_check_low_ports_rcd(cfg))
-    if _RUNTIME == 'rcd':
+    if _RUNTIME in ('rcd', 'launchd'):
         checks.append(_check_upgrade_records_rcd())
     elif not windows:
         checks.append(_check_anetbbs_install_sentinel())

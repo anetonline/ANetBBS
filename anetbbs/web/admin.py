@@ -4087,6 +4087,16 @@ def _run_sysop_command(cmd):
         if unit not in _rcd.SERVICES:
             return 'journalctl: one of ' + ', '.join(sorted(_rcd.SERVICES))
         return _read_journal_rcd(unit, lines=50)
+    if _runtime == 'launchd' and cmd_low.startswith('journalctl '):
+        # macOS: no journal; each service's output is its own log file.
+        from .. import launchd as _launchd
+        from .control import _read_journal_launchd
+        unit = cmd[len('journalctl '):].strip()
+        if unit.endswith('.service'):
+            unit = unit[:-len('.service')]
+        if unit not in _launchd.SERVICES:
+            return 'journalctl: one of ' + ', '.join(sorted(_launchd.SERVICES))
+        return _read_journal_launchd(unit, lines=50)
     if cmd_low.startswith('journalctl '):
         unit = cmd[len('journalctl '):].strip()
         if not unit.startswith('anetbbs'):
