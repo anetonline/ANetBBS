@@ -27,17 +27,25 @@ _COMPOSE_SERVICE = {
 }
 
 
-def restart_command(unit='anetbbs', runtime=None):
+def restart_command(unit='anetbbs', runtime=None, *, translate=None):
     """The command a sysop types to restart a service, for messages."""
     runtime = RUNTIME if runtime is None else runtime
     unit = unit[:-len('.service')] if unit.endswith('.service') else unit
     if runtime == 'rcd':
-        return f"service {unit.replace('-', '_')} restart (as root)"
+        command = f"service {unit.replace('-', '_')} restart"
+        if translate is not None:
+            return translate('admin.settings.restart.rcd', '{command} (as root)', command=command)
+        return f'{command} (as root)'
     if runtime == 'windows':
-        return 'Restart BBS in the ANetBBS Control Center'
+        instruction = 'Restart BBS in the ANetBBS Control Center'
+        return translate('admin.settings.restart.windows', instruction) if translate else instruction
     if runtime == 'docker-compose':
         return f'docker compose restart {_COMPOSE_SERVICE.get(unit, unit)}'
     if runtime.startswith('docker'):
-        return 'docker restart <container> (the whole BBS restarts)'
+        command = 'docker restart <container>'
+        if translate is not None:
+            return translate('admin.settings.restart.docker',
+                             '{command} (the whole BBS restarts)', command=command)
+        return f'{command} (the whole BBS restarts)'
 
     return f'sudo systemctl restart {unit}.service'
