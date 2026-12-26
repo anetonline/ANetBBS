@@ -487,7 +487,9 @@ async def _act_exec(ui, args):
     or a JSON object with keys:
       - cmd:      shell command to run (required)
       - name:     friendly name for the dropfile + logging (optional)
-      - dropfile: 'door.sys' / 'dorinfo' / 'door32.sys' / null (optional)
+      - dropfile: any door drop file type ('door.sys', 'door.sys.gap',
+                  'dorinfo', 'door32.sys', 'door32.sys.local', 'chain.txt',
+                  'sfdoors.dat', 'bbsdev.drp') or null (optional)
       - cwd:      working directory (optional)
 
     The session is bridged to the child process's stdin/stdout — output
@@ -538,49 +540,45 @@ async def _act_exec(ui, args):
     dropfile = (cfg.get('dropfile') or '').lower() or None
     cwd = cfg.get('cwd') or None
 
-    # Optional dropfile generation (BBS door convention). There's no Game
-    # model instance in this exec-action context (just a type string from
-    # the sysop's JSON config), so this calls the low-level generate_*
-    # functions directly rather than games.dropfile.write_drop_file (which
-    # requires a Game row for its .drop_file_type/.drop_file_path fields).
+    # Optional drop file, written by the same code as door games
+    # (games.dropfile.write_drop_file, every type it knows) into a
+    # private folder of this launch's own. It used to go in
+    # temp/node<slot>, which door games numbered per game also use, so
+    # the two could overwrite each other's file (door audit C6).
     user = ui.session.user or {}
     drop_dir = None
+    drop_path = None
+    node_number = getattr(getattr(ui.session, '_node_entry', None), 'slot', None) or 1
+    _minutes = 60
+    bbs_name = _os.environ.get('BBS_NAME', 'ANetBBS')
+    try:
+        # NEVER import anetbbs.web_app here — it triggers
+        # eventlet.monkey_patch() which corrupts threading in the
+        # telnet/SSH/rlogin processes.
+        with _app().app_context():
+            # Real remaining time, not a flat 60 -- same as
+            # games/door_runner.py's launch_door_game().
+            from ..core.time_budget import compute_remaining_minutes
+            _minutes = compute_remaining_minutes(
+                user.get('id') or 0, bool(user.get('is_admin')))
+    except Exception:
+        logger.exception('exec: could not work out the time left')
     if dropfile:
         try:
-            from ..games.dropfile import (
-                generate_door_sys, generate_dorinfo, generate_door32)
-            from ..games.node_paths import node_dir
-            # NEVER import anetbbs.web_app here — it triggers
-            # eventlet.monkey_patch() which corrupts threading in the
-            # telnet/SSH/rlogin processes.
-            from ..features.bbs_ui import _app
-            node_entry = getattr(ui.session, '_node_entry', None)
-            node_number = getattr(node_entry, 'slot', None) or 1
-            drop_dir = node_dir(node_number)
-            _os.makedirs(drop_dir, exist_ok=True)
-            filename = {
-                'door.sys': 'DOOR.SYS',
-                'dorinfo': 'DORINFO1.DEF',
-                'door32.sys': 'DOOR32.SYS',
-            }.get(dropfile, 'DOOR.SYS')
-            output_path = _os.path.join(drop_dir.rstrip('/'), filename)
-            with _app().app_context():
-                bbs_name = _os.environ.get('BBS_NAME', 'ANetBBS')
-                # Real remaining time, not a flat hardcoded 60 -- same
-                # fix and same reasoning as games/door_runner.py's
-                # launch_door_game(); see core/time_budget.py.
-                from ..core.time_budget import compute_remaining_minutes
-                _minutes = compute_remaining_minutes(
-                    user.get('id') or 0, bool(user.get('is_admin')))
-                if dropfile == 'door.sys':
-                    generate_door_sys(user, node_number, _minutes, bbs_name,
-                                      output_path=output_path)
-                elif dropfile == 'dorinfo':
-                    generate_dorinfo(user, node_number, _minutes, bbs_name,
-                                     output_path=output_path)
-                elif dropfile == 'door32.sys':
-                    generate_door32(user, node_number, _minutes, bbs_name,
-                                    output_path=output_path)
+            from ..games.dropfile import write_drop_file, KNOWN_DROP_TYPES
+            if dropfile not in KNOWN_DROP_TYPES:
+                logger.warning('exec %s: unknown dropfile type %r; running '
+                               'without one', name, dropfile)
+            else:
+                drop_dir = _exec_drop_dir()
+                from types import SimpleNamespace
+                # A pipe-connected program: the door32.sys stdio form.
+                fake_game = SimpleNamespace(
+                    drop_file_type=dropfile, drop_file_path=drop_dir + _os.sep,
+                    game_type='door_native', slug='exec')
+                with _app().app_context():
+                    drop_path = write_drop_file(user, fake_game, node_number,
+                                                _minutes, bbs_name)
         except Exception:
             logger.exception('dropfile write failed; running without one')
 
@@ -606,6 +604,19 @@ async def _act_exec(ui, args):
     for k, v in subs.items():
         rendered = rendered.replace(k, v)
 
+    # The same BBS_* / SBBSNNUM / BBSDEV_DRP variables a door game gets.
+    child_env = dict(_os.environ)
+    try:
+        from types import SimpleNamespace
+        from ..games.door_runner import _apply_door_env
+        _apply_door_env(child_env,
+                        SimpleNamespace(slug='exec', id=0, drop_file_type=dropfile,
+                                        synchronet_exec_dir=None),
+                        user, node_number, _minutes, bbs_name,
+                        drop_path)
+    except Exception:
+        logger.exception('exec: door environment setup failed')
+
     await ui.session.write(f"\r\n[ Launching {name}... ]\r\n")
     try:
         proc = await asyncio.create_subprocess_shell(
@@ -614,8 +625,10 @@ async def _act_exec(ui, args):
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             cwd=cwd,
+            env=child_env,
         )
     except Exception as exc:
+        _remove_exec_drop_dir(drop_dir)
         await ui.session.write(f"\r\nFailed to launch: {exc}\r\n")
         return None
 
@@ -662,9 +675,20 @@ async def _act_exec(ui, args):
             # alive indefinitely after the user physically
             # disconnected. Same v1.0.21-shaped "state persists past
             # when the underlying connection is actually gone" leak
-            # this audit specifically looks for. Kill the child so
+            # this audit specifically looks for. End the child so
             # proc.wait() actually unblocks and the session can tear
-            # down normally.
+            # down normally -- but as a door gets: end of input first,
+            # and the same grace to save and exit before it is killed
+            # (it used to be killed at once).
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
+            from ..games.door_runner import _exit_grace_seconds
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=_exit_grace_seconds())
+            except (asyncio.TimeoutError, Exception):
+                pass
             try:
                 if proc.returncode is None:
                     proc.kill()
@@ -713,8 +737,50 @@ async def _act_exec(ui, args):
         except Exception:
             pass
 
+    _remove_exec_drop_dir(drop_dir)
     await ui.session.write(f"\r\n[ {name} exited (rc={proc.returncode}) ]\r\n")
     return None
+
+
+def _exec_drop_dir():
+    """A new private folder under the BBS temp folder for one exec
+    launch's drop file: 'e' plus four base-36 characters, no longer than
+    the temp/node1 it replaces (some door kits cut a drop file path at 59
+    bytes)."""
+    import os as _os
+    import secrets
+    from ..games.node_paths import temp_root
+    root = temp_root()
+    _os.makedirs(root, exist_ok=True)
+    digits = '0123456789abcdefghijklmnopqrstuvwxyz'
+    for _ in range(50):
+        path = _os.path.join(root, 'e' + ''.join(secrets.choice(digits)
+                                                 for _ in range(4)))
+        try:
+            _os.mkdir(path, 0o700)
+        except FileExistsError:
+            continue
+        if _os.name != 'nt':
+            _os.chmod(path, 0o700)
+        return path
+    raise OSError('no free exec drop folder name')
+
+
+def _remove_exec_drop_dir(path):
+    """Delete a folder made by _exec_drop_dir(), and nothing else."""
+    import os as _os
+    import re
+    import shutil
+    if not path:
+        return
+    try:
+        from ..games.node_paths import temp_root
+        if (_os.path.dirname(_os.path.realpath(path)) == _os.path.realpath(temp_root())
+                and re.fullmatch(r'e[0-9a-z]{4}', _os.path.basename(path))
+                and not _os.path.islink(path)):
+            shutil.rmtree(path, ignore_errors=True)
+    except Exception:
+        logger.exception('exec drop folder cleanup failed')
 
 
 async def _act_page(ui, args):

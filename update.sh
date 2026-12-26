@@ -322,6 +322,45 @@ case "$_INSTALL_DIR_REAL" in
         PROTECTHOME_MODE="yes"
         ;;
 esac
+# Door folders the telnet/SSH/rlogin service (anetbbs.service) may write.
+# That unit may otherwise write only data/ and logs/; under
+# ProtectHome=read-only (a /home install) everything else is read-only
+# to it, while the web unit may write the whole tree. A door that saves
+# in its own folder then worked from the web terminal but failed over
+# telnet/SSH with "Read-only file system". doors/ is always allowed, and
+# so are the two bundled-door folders inside the code tree that hold
+# game saves (vendor/games: ANetSIMS, ANetDRAW, BotWars;
+# anetbbs/games/sbbs_doors: the Synchronet doors' data). DOOR_WRITE_PATHS in .env (absolute paths, space or comma separated)
+# adds door folders kept elsewhere. A leading "-" tells systemd to skip
+# a path that does not exist instead of failing the unit.
+_door_rw_raw="$(as_service cat -- "$INSTALL_DIR/.env" 2>/dev/null \
+    | sed -n 's/^[[:space:]]*DOOR_WRITE_PATHS[[:space:]]*=[[:space:]]*//p' \
+    | tail -n 1 | tr -d '\r"'"'" || true)"
+DOOR_RWPATHS="-$INSTALL_DIR/doors -$INSTALL_DIR/vendor/games -$INSTALL_DIR/anetbbs/games/sbbs_doors"
+# Only the .env folders: the web unit may already write the whole install,
+# but not a door kept outside it.
+DOOR_EXTRA_RWPATHS=""
+read -r -a _door_rw_list <<< "${_door_rw_raw//,/ }"
+for _p in "${_door_rw_list[@]}"; do
+    _p_real="$(realpath -m -- "$_p" 2>/dev/null || printf '%s' "$_p")"
+    if [[ "$_p" != /* || ! "$_p" =~ ^[A-Za-z0-9._/@+-]+$ ]]; then
+        warn "DOOR_WRITE_PATHS: skipping '$_p' (needs an absolute path of letters, digits and ._/@+-)"
+        continue
+    fi
+    case "$_p_real" in
+        /|/bin|/bin/*|/boot|/boot/*|/dev|/dev/*|/etc|/etc/*|/lib|/lib/*|/lib64|/lib64/*|/proc|/proc/*|/root|/sbin|/sbin/*|/sys|/sys/*|/usr|/usr/*|/var|/home|/run|/run/user|"$_INSTALL_DIR_REAL"/venv|"$_INSTALL_DIR_REAL"/venv/*)
+            warn "DOOR_WRITE_PATHS: skipping '$_p' (system or program folder)"
+            continue ;;
+    esac
+    case "$_INSTALL_DIR_REAL/" in
+        "$_p_real"/*)
+            warn "DOOR_WRITE_PATHS: skipping '$_p' (it holds the whole install, .env included)"
+            continue ;;
+    esac
+    DOOR_RWPATHS="$DOOR_RWPATHS -$_p_real"
+    DOOR_EXTRA_RWPATHS="${DOOR_EXTRA_RWPATHS:+$DOOR_EXTRA_RWPATHS }-$_p_real"
+done
+unset _door_rw_raw _door_rw_list _p _p_real
 
 ok "Installation found at $INSTALL_DIR (user: $SERVICE_USER)"
 
@@ -1395,14 +1434,12 @@ ProtectClock=yes
 ProtectHostname=yes
 # This unit has no ProtectSystem= at all (see above). ProtectHome=
 # above (read-only for a /home-rooted install, yes otherwise) already
-# keeps the whole tree readable+executable without masking it -- this
-# unit never writes to its own code (door-game paths live elsewhere,
-# per the comment above) so it only needs its own unchanged data/logs
-# write access below, same regardless of install location -- see the
-# PROTECTHOME_MODE/RWPATHS computation earlier in this script, and its
-# own comment for why this unit specifically does NOT get the broader
-# $RWPATHS a self-upgrading unit would.
-ReadWritePaths=$INSTALL_DIR/data $INSTALL_DIR/logs
+# keeps the whole tree readable+executable without masking it. It
+# writes data/ and logs/, and the door folders in $DOOR_RWPATHS
+# (doors/ plus DOOR_WRITE_PATHS from .env): doors save players and
+# scores in their own folders. It does NOT get the broader $RWPATHS a
+# self-upgrading unit would, so the program and .env stay read-only.
+ReadWritePaths=$INSTALL_DIR/data $INSTALL_DIR/logs $DOOR_RWPATHS
 ExecStart=$VENV_DIR/bin/anetbbs
 Restart=always
 RestartSec=5
@@ -1894,7 +1931,40 @@ _retrofit_unit_directives() {
 _retrofit_unit_directives /etc/systemd/system anetbbs-mail 20-anetbbs-hardening-v2.conf \
     "CapabilityBoundingSet=CAP_NET_BIND_SERVICE" \
     "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX"
+
 # (end of systemd hardening retrofit)
+# Door folders the services may write, in a drop-in of their own that is
+# rewritten on every run. The main anetbbs.service is written only when it
+# is missing and the hardening drop-in above only for a unit without
+# ProtectHome=, so a change to the door folders in either never reached an
+# existing install: telnet/SSH doors kept failing with "Read-only file
+# system" after the fix shipped, one folder at a time. systemd adds a
+# drop-in's ReadWritePaths= to the unit's own list, so this works on top
+# of whatever the main unit and the other drop-ins say. An empty list
+# removes the file.
+_write_door_paths_dropin() {
+    local unit_dir="$1" svc="$2" paths="$3"
+    local unit_file="$unit_dir/${svc}.service"
+    local managed="${unit_file}.d/20-door-write-paths.conf"
+    [[ -f "$unit_file" ]] || return 0
+    if [[ -z "${paths// /}" ]]; then
+        rm -f -- "$managed"
+        return 0
+    fi
+    mkdir -p "${unit_file}.d"
+    {
+        echo "# Managed by ANetBBS update.sh, rewritten on every run: the door"
+        echo "# folders this service may write (doors/, the bundled doors' save"
+        echo "# folders and DOOR_WRITE_PATHS in .env). Change DOOR_WRITE_PATHS,"
+        echo "# not this file."
+        echo "[Service]"
+        echo "ReadWritePaths=$paths"
+    } > "$managed"
+    ok "${svc}.service: door write folders set via 20-door-write-paths.conf"
+}
+_write_door_paths_dropin /etc/systemd/system anetbbs "$DOOR_RWPATHS"
+_write_door_paths_dropin /etc/systemd/system anetbbs-web "$DOOR_EXTRA_RWPATHS"
+
 
 # A prior fix for the 2026-10-27 outage (shipped as v1.1.56/v1.1.57)
 # wrote a separate 20-nonewprivileges-override.conf drop-in here,

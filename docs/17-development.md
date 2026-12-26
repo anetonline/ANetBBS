@@ -78,11 +78,14 @@ Every door row has these knobs (sysop sees them at `/admin/games/`):
 
 Full token table is in [`14-door-games.md`](14-door-games.md).
 
-### Per-node scratch dirs
+### Per-launch scratch dirs
 
 The node manager allocates one of `GAMES_MAX_NODES` slots (default 10)
-on each door launch and creates `data/temp/nodeN/` for that session.
-Use `%P` in any path field to point at it. Multiple concurrent players
+per game on each door launch. Node numbers are per game, so they are not
+unique across games: the scratch dir is named after the launch's
+GameSession id instead, `data/temp/s<id in base 36>/`
+(`node_paths.launch_dir()`), and is removed when the session ends. Use
+`%P` in any path field to point at it. Multiple concurrent players
 each get isolated dirs — never coordinate by writing to
 `<door>/NODE1.DAT` and hoping; use `%P`.
 

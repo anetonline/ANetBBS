@@ -18,6 +18,7 @@ import asyncio
 import os
 import logging
 import re
+import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from ..core.tz import fmt_eastern
@@ -101,6 +102,32 @@ def _msp_sender_real_name(user_dict):
     username = user_dict.get('username', '')
     display_name = (user_dict.get('display_name') or '').strip()
     return display_name if display_name and display_name != username else ''
+
+
+_EBOOK_WORKERS = 4
+_ebook_pool = None
+_ebook_pool_guard = threading.Lock()
+
+
+async def _run_ebook_work(fn, *args):
+    """Run a blocking ebook fetch in the reader's own small thread pool.
+
+    Never on the event loop every session in this process shares (one
+    slow Gutendex request used to freeze every caller), and not in
+    asyncio's default pool either, which other work such as uploads
+    shares: many readers at once wait for one of these few workers
+    instead. A caller who hangs up stops waiting; a fetch already
+    running finishes within its own time limits and is cached, and one
+    still queued is dropped.
+    """
+    global _ebook_pool
+    with _ebook_pool_guard:
+        if _ebook_pool is None:
+            from concurrent.futures import ThreadPoolExecutor
+            _ebook_pool = ThreadPoolExecutor(max_workers=_EBOOK_WORKERS,
+                                             thread_name_prefix='ebook')
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_ebook_pool, lambda: fn(*args))
 
 
 _cached_app = None
@@ -2036,7 +2063,9 @@ class BBSMenuUI:
         # writing to our own local database (the original bug).
         import requests
         try:
-            resp = requests.post(
+            # Worker thread: a slow hub must not freeze other callers.
+            resp = await asyncio.to_thread(
+                requests.post,
                 f'{registry_url}/qwkhub/apply',
                 json={
                     'bbs_name': bbs_name, 'packet_id': packet_id,
@@ -2127,7 +2156,9 @@ class BBSMenuUI:
             if not is_hub and registry_url and req.request_token:
                 import requests
                 try:
-                    resp = requests.get(
+                    # Worker thread: a slow hub must not freeze other callers.
+                    resp = await asyncio.to_thread(
+                        requests.get,
                         f'{registry_url}/qwkhub/status/{req.request_token}',
                         timeout=10)
                     body = (resp.json()
@@ -3911,41 +3942,52 @@ class BBSMenuUI:
         if not img_host:
             return False
         img_port = parsed_img_url.port or (443 if parsed_img_url.scheme == 'https' else 80)
-        _fam, _sockaddr, _ssrf_err = _resolve_safe_dest(img_host, img_port)
-        if _ssrf_err:
-            return False
-        tmp = None
+        def _make_sixel():
+            # Worker thread, never the event loop every session shares:
+            # the DNS lookup, the download (up to 6 s) and img2sixel (up
+            # to 10 s) used to freeze every other caller per image.
+            _fam, _sockaddr, _ssrf_err = _resolve_safe_dest(img_host, img_port)
+            if _ssrf_err:
+                return None
+            tmp = None
+            try:
+                ext = image_url.split('?')[0].rsplit('.', 1)[-1].lower()
+                if ext not in ('jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'):
+                    ext = 'jpg'
+                fd, tmp = tempfile.mkstemp(suffix=f'.{ext}')
+                os.close(fd)
+                # Audit M-3: pinned, redirect-checked fetch (urlopen followed
+                # redirects and re-resolved DNS on its own).
+                from ..core.net_safety import safe_http_fetch
+                img_bytes, _fetch_err = safe_http_fetch(
+                    image_url, timeout=6, max_bytes=1024 * 512)
+                if _fetch_err or not img_bytes:
+                    return None
+                with open(tmp, 'wb') as f:
+                    f.write(img_bytes)
+                result = subprocess.run(
+                    ['img2sixel', '-w', str(width_px), tmp],
+                    capture_output=True, timeout=10)
+                if result.returncode == 0:
+                    return result.stdout
+            except Exception:
+                pass
+            finally:
+                if tmp:
+                    try:
+                        os.unlink(tmp)
+                    except Exception:
+                        pass
+            return None
+
         try:
-            ext = image_url.split('?')[0].rsplit('.', 1)[-1].lower()
-            if ext not in ('jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'):
-                ext = 'jpg'
-            fd, tmp = tempfile.mkstemp(suffix=f'.{ext}')
-            os.close(fd)
-            # Audit M-3: pinned, redirect-checked fetch (urlopen followed
-            # redirects and re-resolved DNS on its own).
-            from ..core.net_safety import safe_http_fetch
-            img_bytes, _fetch_err = safe_http_fetch(
-                image_url, timeout=6, max_bytes=1024 * 512)
-            if _fetch_err or not img_bytes:
-                return False
-            with open(tmp, 'wb') as f:
-                f.write(img_bytes)
-            result = subprocess.run(
-                ['img2sixel', '-w', str(width_px), tmp],
-                capture_output=True, timeout=10)
-            if result.returncode == 0:
-                await self.session.write(
-                    result.stdout.decode('latin-1', errors='replace'))
-                return True
+            sixel = await asyncio.to_thread(_make_sixel)
         except Exception:
-            pass
-        finally:
-            if tmp:
-                try:
-                    os.unlink(tmp)
-                except Exception:
-                    pass
-        return False
+            sixel = None
+        if not sixel:
+            return False
+        await self.session.write(sixel.decode('latin-1', errors='replace'))
+        return True
 
     # ── HTML → plain text for terminal ──────────────────────────────
     @staticmethod
@@ -4671,8 +4713,7 @@ class BBSMenuUI:
         from anetbbs.web.ebooks import get_classics_list
         await self.session.write('\x1b[2J\x1b[H\r\n  Loading classics...\r\n')
         try:
-            with _app().app_context():
-                rows = get_classics_list()
+            rows = get_classics_list()      # built-in list, no network
         except Exception:
             rows = []
         picked = await self._ebook_pick_from_list(
@@ -4690,8 +4731,9 @@ class BBSMenuUI:
             return
         await self.session.write('\r\n  Searching...\r\n')
         try:
-            with _app().app_context():
-                rows = search_books(query)
+            # Off the event loop: a slow Gutendex must not freeze every
+            # other caller on this process while one caller searches.
+            rows = await _run_ebook_work(search_books, query)
         except Exception:
             rows = []
         picked = await self._ebook_pick_from_list(
@@ -4862,32 +4904,46 @@ class BBSMenuUI:
         await self.session.write(
             f"\r\n  Fetching \"{title or source_id}\"... "
             f"(larger books can take a few seconds on first read)\r\n")
-        try:
-            with _app().app_context():
-                book = _fetch_and_cache_book(str(source_id))
+        app = _app()
+
+        def _load():
+            # Runs in a worker thread, never on the event loop every
+            # other session on this process shares: the fetch can wait
+            # on Gutendex and Gutenberg for tens of seconds. Returns
+            # plain values, so nothing ORM-bound leaves the thread.
+            with app.app_context():
+                book = _fetch_and_cache_book(str(source_id), title, author)
                 if book is None:
-                    await self.session.write(
-                        f"  {FG['red']}No readable text format for this book.{RESET}\r\n")
-                    await self.session.read_line("  Press Enter...")
-                    return
-                # Gutenberg text is full Unicode (smart quotes, em-dashes,
-                # etc.) -- sanitize for CP437 terminals the same way the
-                # RSS reader does for feed content, or these show up as
-                # mangled '?' characters on a real terminal. Title/author
-                # are small and safe to sanitize outright; the full book
-                # `content` is NOT sanitized here -- chapters[i]
-                # ['start_offset'] was computed against the original
-                # unsanitized text, and several substitutions change
-                # length (e.g. '…' -> '...'), which would silently shift
-                # every offset after the first such character and throw
-                # off chapter boundaries. Sanitize per-paragraph instead,
-                # at display time, after slicing by the real offsets.
-                book_title = BBSMenuUI._sanitize_cp437(book.title or '')
-                book_author = BBSMenuUI._sanitize_cp437(book.author or '')
-                content = book.content or ''
-                chapters = _json.loads(book.chapters_json or '[]')
-                for _ch in chapters:
-                    _ch['title'] = BBSMenuUI._sanitize_cp437(_ch.get('title') or '')
+                    return None
+                return (book.title, book.author, book.content,
+                        book.chapters_json)
+
+        try:
+            loaded = await _run_ebook_work(_load)
+            if loaded is None:
+                await self.session.write(
+                    f"  {FG['red']}No readable text format for this book.{RESET}\r\n")
+                await self.session.read_line("  Press Enter...")
+                return
+            raw_title, raw_author, raw_content, raw_chapters = loaded
+            # Gutenberg text is full Unicode (smart quotes, em-dashes,
+            # etc.) -- sanitize for CP437 terminals the same way the
+            # RSS reader does for feed content, or these show up as
+            # mangled '?' characters on a real terminal. Title/author
+            # are small and safe to sanitize outright; the full book
+            # `content` is NOT sanitized here -- chapters[i]
+            # ['start_offset'] was computed against the original
+            # unsanitized text, and several substitutions change
+            # length (e.g. '…' -> '...'), which would silently shift
+            # every offset after the first such character and throw
+            # off chapter boundaries. Sanitize per-paragraph instead,
+            # at display time, after slicing by the real offsets.
+            book_title = BBSMenuUI._sanitize_cp437(raw_title or '')
+            book_author = BBSMenuUI._sanitize_cp437(raw_author or '')
+            content = raw_content or ''
+            chapters = _json.loads(raw_chapters or '[]')
+            for _ch in chapters:
+                _ch['title'] = BBSMenuUI._sanitize_cp437(_ch.get('title') or '')
         except Exception as exc:
             await self.session.write(f"  {FG['red']}Could not fetch book: {exc}{RESET}\r\n")
             await self.session.read_line("  Press Enter...")

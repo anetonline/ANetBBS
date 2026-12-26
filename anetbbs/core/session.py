@@ -55,6 +55,7 @@ _SPIN_TICK_SECONDS = 0.5
 _AFK_WARNING_COUNTDOWN_SECONDS = 20   # mirrors the rcsafk.mps reference script's own TimeOut default
 _AFK_TICK_SECONDS = 1.0
 _AFK_FRAME_INTERVAL_SECONDS = 0.09
+_AFK_MIN_PEEK_SECONDS = 0.001
 
 # Real live incident: a bare `await self.writer.drain()` has no timeout on
 # either asyncio's StreamWriter or asyncssh's SSHWriter -- both simply await
@@ -857,7 +858,13 @@ class BBSSession:
             rain.step()
             await _afk_write(''.join(rain.frame_lines()))
             frame_elapsed = loop.time() - frame_start
-            wait = max(0.0, _AFK_FRAME_INTERVAL_SECONDS - frame_elapsed)
+            # Never 0: asyncio.wait_for(..., timeout=0) cancels the read
+            # before it starts, so it can't return even a key that is
+            # already waiting. A frame that takes longer than the
+            # interval to draw and send (slow link, busy server) used to
+            # leave the screensaver impossible to dismiss.
+            wait = max(_AFK_MIN_PEEK_SECONDS,
+                       _AFK_FRAME_INTERVAL_SECONDS - frame_elapsed)
             if left is not None:
                 wait = min(wait, left)
             data = await self._afk_peek(wait)

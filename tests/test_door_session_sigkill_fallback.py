@@ -7,10 +7,12 @@ after a user aborted or disconnected -- the same class of resource
 leak as the v1.0.21 production incident, just via processes instead
 of a cached object.
 
-Fixed by mirroring the proven pattern door_dos's own
-_on_bridge_close() already used: killpg(SIGTERM) immediately, then a
-background thread sends killpg(SIGKILL) 2 seconds later if the
-process group still exists. Tested here against a REAL child process
+Fixed with a SIGKILL fallback. Since the hang-up change (door audit
+A2), close() first sends SIGHUP and gives the door a grace period to
+save (test_door_hangup_grace.py), then SIGTERM, then SIGKILL 2 seconds
+later if the process group still exists; this file keeps the "a door
+that ignores everything is still killed" guarantee, with the grace
+period shortened. Tested here against a REAL child process
 that deliberately ignores SIGTERM, in its own process group (matching
 the real setsid() launch_door_game() always does), proving it's
 actually dead within the fallback window rather than orphaned forever.
@@ -44,6 +46,7 @@ class DoorSessionSigkillFallbackTests(unittest.TestCase):
             [sys.executable, '-c',
              'import signal, time; '
              'signal.signal(signal.SIGTERM, signal.SIG_IGN); '
+             'signal.signal(signal.SIGHUP, signal.SIG_IGN); '
              'time.sleep(30)'],
             start_new_session=True,  # real process-group leader, like launch_door_game()'s setsid()
         )
@@ -56,12 +59,13 @@ class DoorSessionSigkillFallbackTests(unittest.TestCase):
         self.assertTrue(_pid_alive(proc.pid), 'test child should be alive before close()')
 
         session = DoorSession(session_id=1, master_fd=-1, pid=proc.pid)
+        session.exit_grace = 0.5
         session.close()
 
-        # Immediately after close(), SIGTERM was sent but the child
+        # Immediately after close(), SIGHUP was sent but the child
         # ignores it -- must still be alive right away...
         self.assertTrue(_pid_alive(proc.pid),
-                        'child ignores SIGTERM -- must still be alive immediately after close()')
+                        'child ignores SIGHUP -- must still be alive immediately after close()')
 
         # ...but the background force-kill thread must SIGKILL it within
         # the ~2s fallback window. Poll with headroom rather than a bare
@@ -71,7 +75,7 @@ class DoorSessionSigkillFallbackTests(unittest.TestCase):
         # SIGKILL genuinely kills the child, but as OUR subprocess.Popen
         # child it becomes a zombie until we, its parent, reap it, and a
         # zombie still answers os.kill(pid, 0) as "existing".
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 8
         while time.monotonic() < deadline and proc.poll() is None:
             time.sleep(0.1)
         self.assertIsNotNone(proc.poll(),
@@ -93,7 +97,7 @@ class DoorSessionSigkillFallbackTests(unittest.TestCase):
         session = DoorSession(session_id=2, master_fd=-1, pid=proc.pid)
         session.close()
 
-        proc.wait(timeout=2)  # default SIGTERM handling should exit promptly
+        proc.wait(timeout=2)  # default SIGHUP handling should exit promptly
         self.assertFalse(_pid_alive(proc.pid))
 
 

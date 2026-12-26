@@ -42,7 +42,7 @@ exits.
 | --------- | ---------------------------------------------------------- |
 | `cmd`     | shell command (required)                                   |
 | `name`    | label printed when launching/exiting (optional)            |
-| `dropfile`| `door.sys`, `dorinfo`, `door32.sys` — generates one before launch |
+| `dropfile`| any door drop file type (`door.sys`, `door.sys.gap`, `dorinfo`, `door32.sys`, `door32.sys.local`, `chain.txt`, `sfdoors.dat`, `bbsdev.drp`) — written before launch, by the same code as door games |
 | `cwd`     | working directory                                          |
 
 ## Variable substitution
@@ -51,7 +51,9 @@ In `cmd` you can use:
 
 - `{user}`     — the BBS username
 - `{userid}`   — numeric user id
-- `{dropdir}`  — the directory where the dropfile was written
+- `{dropdir}`  — the directory where the dropfile was written: a private
+  folder of this launch's own under `data/temp/`, deleted when the program
+  exits (it used to be `data/temp/node<N>/`, which door games share)
 
 So `lord.sh -drop {dropdir}` works.
 

@@ -23,7 +23,8 @@ GAME_TYPE_CHOICES = [
 # even though the web admin's own drop_file_type dropdown
 # (web/games_admin.py's GameForm) already offered both.
 DROP_FILE_CHOICES = ["none", "door.sys", "door.sys.gap", "dorinfo",
-                     "door32.sys", "chain.txt", "sfdoors.dat", "bbsdev.drp"]
+                     "door32.sys", "door32.sys.local", "chain.txt",
+                     "sfdoors.dat", "bbsdev.drp"]
 
 GAME_FIELDS = [
     {"key": "name", "label": "Name", "kind": "text"},
@@ -62,6 +63,10 @@ if os.name == 'nt':
     GAME_FIELDS = [f for f in GAME_FIELDS if f["key"] != "use_dosbox"]
 
 GAME_HELP = [
+    "Drop file: door.sys = TW2002/LORD layout; door.sys.gap = the common GAP "
+    "layout (try it if a door says no time left); OpenDoors doors: bbsdev.drp.",
+    "door32.sys.local = DOOR32.SYS type 0, for OpenDoors 6.4+ doors on Linux "
+    "that exit at start with plain door32.sys.",
     "InterBBS Score-Sharing Area ID: raw EchoArea id (see Echomail section); blank = off.",
     "Auto-abort on Inactivity: ON by default. Turn OFF for chat-type doors "
     "(MRC clients, IRC bridges) where sitting idle is normal, not a hang.",

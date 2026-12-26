@@ -8,8 +8,14 @@ permanently held a node slot other players could never reclaim on a
 long-running install. Wired into the scheduled-event registry the same
 way the pre-existing UserSession backstop (cleanup_stale_sessions,
 tests/test_cleanup_stale_sessions_handler.py) already is.
+
+Since door audit A4 a row is closed only when its door is no longer
+running (it used to free the node of anyone who had played for over an
+hour when the event ran), so the stale rows here carry the pid of a
+door that has exited. Rows with no pid at all wait 12 hours.
 """
 import os
+import subprocess
 import sys
 import unittest
 from datetime import datetime, timedelta
@@ -18,6 +24,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import anetbbs.config as cfg_mod
+
+
+def _exited_pid():
+    """The pid of a process that has run and been reaped."""
+    p = subprocess.Popen([sys.executable, '-c', 'pass'])
+    p.wait()
+    return p.pid
 
 
 class CleanupStaleGameSessionsHandlerTests(unittest.TestCase):
@@ -70,7 +83,7 @@ class CleanupStaleGameSessionsHandlerTests(unittest.TestCase):
 
         with self.app.app_context():
             stale = GameSession(game_id=self.game_id, user_id=self.user_id,
-                                node_number=1, status='active',
+                                node_number=1, status='active', pid=_exited_pid(),
                                 started_at=datetime.utcnow() - timedelta(hours=2))
             fresh = GameSession(game_id=self.game_id, user_id=self.user_id,
                                 node_number=2, status='active',
@@ -98,7 +111,7 @@ class CleanupStaleGameSessionsHandlerTests(unittest.TestCase):
 
         with self.app.app_context():
             gs = GameSession(game_id=self.game_id, user_id=self.user_id,
-                             node_number=3, status='active',
+                             node_number=3, status='active', pid=_exited_pid(),
                              started_at=datetime.utcnow() - timedelta(minutes=30))
             db.session.add(gs)
             db.session.commit()
@@ -120,7 +133,7 @@ class CleanupStaleGameSessionsHandlerTests(unittest.TestCase):
 
         with self.app.app_context():
             gs = GameSession(game_id=self.game_id, user_id=self.user_id,
-                             node_number=4, status='active',
+                             node_number=4, status='active', pid=_exited_pid(),
                              started_at=datetime.utcnow() - timedelta(hours=2))
             db.session.add(gs)
             db.session.commit()
@@ -129,6 +142,59 @@ class CleanupStaleGameSessionsHandlerTests(unittest.TestCase):
             ok, msg = cleanup_stale_game_sessions(self.app, {})
             self.assertTrue(ok, msg)
             self.assertEqual(GameSession.query.get(gs_id).status, 'timeout')
+
+    def _row(self, node, age, pid=None):
+        from anetbbs.models import db, GameSession
+        gs = GameSession(game_id=self.game_id, user_id=self.user_id, node_number=node,
+                         status='active', pid=pid, started_at=datetime.utcnow() - age)
+        db.session.add(gs)
+        db.session.commit()
+        return gs.id
+
+    def test_a_door_still_running_keeps_its_node(self):
+        from anetbbs.models import GameSession
+        from anetbbs.events.handlers import cleanup_stale_game_sessions
+        door = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+        self.addCleanup(lambda: (door.kill(), door.wait()))
+        import psutil
+        from unittest.mock import patch
+        from anetbbs.models import db
+        with self.app.app_context():
+            # A row whose door really is running: its process started when
+            # the row says it did. The clock is moved 2 hours on.
+            gs_id = self._row(1, timedelta(0), pid=door.pid)
+            started = datetime.utcfromtimestamp(psutil.Process(door.pid).create_time())
+            GameSession.query.get(gs_id).started_at = started
+            db.session.commit()
+            with patch('anetbbs.games.node_manager.datetime') as dt:
+                dt.utcnow.return_value = started + timedelta(hours=2)
+                ok, msg = cleanup_stale_game_sessions(self.app, {'timeout_seconds': 3600})
+            self.assertTrue(ok, msg)
+            self.assertEqual(GameSession.query.get(gs_id).status, 'active')
+
+    def test_a_reused_pid_is_not_taken_for_the_door(self):
+        # The pid is alive, but its process started long after the row.
+        from anetbbs.models import GameSession
+        from anetbbs.events.handlers import cleanup_stale_game_sessions
+        with self.app.app_context():
+            gs_id = self._row(2, timedelta(hours=3), pid=os.getpid())
+            ok, msg = cleanup_stale_game_sessions(self.app, {'timeout_seconds': 3600})
+            self.assertTrue(ok, msg)
+            self.assertEqual(GameSession.query.get(gs_id).status, 'timeout')
+
+    def test_rows_without_a_pid_wait_twelve_hours(self):
+        from anetbbs.models import GameSession
+        from anetbbs.events.handlers import cleanup_stale_game_sessions
+        with self.app.app_context():
+            young = self._row(1, timedelta(hours=2))      # e.g. a long rlogin game
+            old = self._row(2, timedelta(hours=13))
+            ok, msg = cleanup_stale_game_sessions(self.app, {'timeout_seconds': 3600})
+            self.assertTrue(ok, msg)
+            self.assertEqual(GameSession.query.get(young).status, 'active')
+            self.assertEqual(GameSession.query.get(old).status, 'timeout')
+            ok, msg = cleanup_stale_game_sessions(
+                self.app, {'timeout_seconds': 3600, 'no_pid_timeout_seconds': 3600})
+            self.assertEqual(GameSession.query.get(young).status, 'timeout')
 
     def test_is_registered_in_the_scheduler(self):
         from anetbbs.events.handlers import REGISTRY, HANDLER_META, DEFAULT_EVENTS

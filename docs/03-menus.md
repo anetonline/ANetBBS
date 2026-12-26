@@ -127,7 +127,8 @@ are easy to underestimate from a one-line description:
   Gutendex (gutendex.com, a community JSON search API over Gutenberg's
   catalog), plus a curated "classics" shelf for browsing without
   searching first. Book text is fetched once per title and cached
-  forever (`EbookCache`); per-user bookmarks and reading history
+  forever (`EbookCache`); if Gutendex is slow or down, the text comes
+  straight from Project Gutenberg instead. Per-user bookmarks and reading history
   persist across sessions. The terminal reader offers the same
   classics/search/history/bookmarks flow as the web version, paginated
   for the terminal. This action is gated per-`Game` row by a

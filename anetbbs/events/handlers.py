@@ -344,8 +344,10 @@ def cleanup_stale_game_sessions(app, params):
     try:
         from ..games.node_manager import cleanup_stale_sessions as _impl
         timeout_seconds = int((params or {}).get('timeout_seconds', 3600))
-        _impl(timeout_seconds=timeout_seconds)
-        return True, f'Swept GameSession rows stale past {timeout_seconds}s'
+        no_pid = int((params or {}).get('no_pid_timeout_seconds', 12 * 3600))
+        _impl(timeout_seconds=timeout_seconds, no_pid_timeout_seconds=no_pid)
+        return True, (f'Swept GameSession rows stale past {timeout_seconds}s '
+                      f'whose door is no longer running ({no_pid}s for rows with no process)')
     except Exception as exc:  # noqa: BLE001
         return False, f'cleanup_stale_game_sessions failed: {exc!r}'
 
@@ -615,7 +617,7 @@ HANDLER_META = {
     'log_rotate':     ('Rotate large logs',      'Roll any logs/*.log over the threshold to .1. Params: max_mb (default 50).'),
     'security_check': ('Security update check',  'apt + pip outdated scan, tags Ubuntu-security rows. Report at /admin/security/.'),
     'cleanup_stale_sessions': ('Clean up stale online-presence rows', "Delete UserSession rows untouched for stale_days (default 1) -- catches connections that never got a clean disconnect (dropped carrier, killed process). Params: stale_days."),
-    'cleanup_stale_game_sessions': ('Clean up stale game-center node slots', "Close GameSession rows stuck at status='active' and release their node slot, for doors whose process crashed/was killed without a clean exit. Params: timeout_seconds (default 3600)."),
+    'cleanup_stale_game_sessions': ('Clean up stale game-center node slots', "Close GameSession rows stuck at status='active' and release their node slot, for doors whose process crashed/was killed without a clean exit; a door still running keeps its node. Params: timeout_seconds (default 3600), no_pid_timeout_seconds (default 43200, rows with no process such as rlogin games)."),
     'cleanup_stale_registry_entries': ('Federation registry: clean up unverified entries', 'Delete RegistryEntry rows that never completed email verification within stale_days (default 3). No-op on non-hub installs. Params: stale_days.'),
     'cleanup_stale_presence_events': ('Clean up old login/logout alert events', 'Delete PresenceEvent rows (the real-time "X just logged in/out" delivery queue) older than stale_minutes (default 60).'),
     'cleanup_stale_hatch_queue': ('BinkP: fail orphaned outbound-file queue rows', "Mark 'pending' HatchQueue rows failed if their peer_address never matched a real configured peer and they've sat pending for stale_days (default 7) -- catches rows that can never be delivered. Params: stale_days."),

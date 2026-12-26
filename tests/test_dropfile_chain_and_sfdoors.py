@@ -122,11 +122,13 @@ class SfdoorsDatTests(unittest.TestCase):
         lines = content.split('\r\n')
         self.assertEqual(lines[9], 'T')  # Line 10: ANSI mode
 
-    def test_sysop_next_flag_reflects_admin(self):
+    def test_sysop_next_flag_is_false_for_an_admin_too(self):
+        # Line 17 means "the sysop wants to chat next", not "this caller
+        # is the sysop"; Synchronet always writes FALSE (door audit B6).
         from anetbbs.games.dropfile import generate_sfdoors_dat
         content = generate_sfdoors_dat(self._user(is_admin=True), node_number=1)
         lines = content.split('\r\n')
-        self.assertEqual(lines[16], 'T')  # Line 17: sysop-next flag
+        self.assertEqual(lines[16], 'F')  # Line 17: sysop-next flag
         self.assertEqual(lines[10], '200')  # Line 11: security level
 
 

@@ -15,6 +15,7 @@ import signal
 import struct
 import logging
 import threading
+import time
 from datetime import datetime
 
 from ..models import db, GameSession
@@ -66,6 +67,13 @@ _sessions_lock = threading.Lock()
 # (see _cleanup_session).
 _exit_pending = set()
 
+def _exit_grace_seconds():
+    """How long a hung-up door may take to save and exit (shared with
+    Windows doors)."""
+    from .win_door import DOOR_EXIT_GRACE_SECONDS
+    return DOOR_EXIT_GRACE_SECONDS
+
+
 class DoorSession:
     """Represents a running door game PTY session."""
 
@@ -90,6 +98,17 @@ class DoorSession:
         # process, and so can't self-delete at creation time -- cleaned up
         # in close(). Empty for game types that don't create any.
         self.temp_files = []
+        # Hang-up handling (see close()). launch_door_game sets these per
+        # door type; the defaults are a PTY door's.
+        self.hangup_signal = signal.SIGHUP
+        self.exit_grace = _exit_grace_seconds()
+        self.has_watcher = False     # True once the waitpid watcher runs
+        self.proc_gone = threading.Event()   # door's process reaped
+        self.exited = threading.Event()      # gone AND cleaned up
+        self.readers = []            # threads reading master_fd / com1
+        self._closed = False
+        self._lock = threading.Lock()
+        self._fd_lock = threading.Lock()
 
     def write(self, data):
         """Write raw bytes to the door (user → game)."""
@@ -118,8 +137,12 @@ class DoorSession:
         data = data.replace(b'\x03', b'')
         if not data:
             return
+        if self._closed:
+            return  # hung up: the caller's keys no longer reach the door
         # door_dosemu: keyboard goes to the COM1 RX pipe, not the PTY master.
         _out_fd = self.com1_w if self.com1_w is not None else self.master_fd
+        if _out_fd is None:
+            return
         try:
             os.write(_out_fd, data)
         except OSError as exc:
@@ -127,6 +150,8 @@ class DoorSession:
 
     def resize(self, rows, cols):
         """Resize the PTY window."""
+        if self._closed or self.master_fd is None:
+            return
         try:
             winsize = struct.pack('HHHH', rows, cols, 0, 0)
             fcntl.ioctl(self.master_fd, termios.TIOCSWINSZ, winsize)
@@ -134,42 +159,35 @@ class DoorSession:
             logger.warning('PTY resize error (session %d): %s', self.session_id, exc)
 
     def close(self):
-        """Terminate the game process and clean up the PTY fd + TCP bridge."""
-        # Real gap found in a security audit: this was the ONLY
-        # termination path for every door type except door_dos (which
-        # already got this exact fix -- see _on_bridge_close() below)
-        # -- a single SIGTERM with no confirmation and no SIGKILL
-        # fallback. A door process that ignores/blocks SIGTERM (a
-        # Node-based Synchronet-compat door parked in a synchronous
-        # call, a native binary that traps the signal, etc.) survived
-        # indefinitely as an orphaned, no-longer-tracked process after
-        # a user aborted (Ctrl+]q) or otherwise disconnected -- the
-        # same class of leak as the v1.0.21 incident, just via
-        # processes instead of a cached object. killpg (not kill)
-        # because the fork in launch_door_game() always calls
-        # os.setsid() in the child, same reasoning as
-        # _on_bridge_close() -- catches any child processes the door
-        # itself spawned too, not just the door's own top-level pid.
-        try:
-            os.killpg(self.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        except OSError as exc:
-            logger.warning('Kill error (session %d): %s', self.session_id, exc)
-        else:
-            def _force_kill(pid=self.pid, session_id=self.session_id):
-                import time as _t
-                _t.sleep(2)
-                try:
-                    os.killpg(pid, signal.SIGKILL)
-                except (ProcessLookupError, OSError):
-                    pass
-                else:
-                    logger.warning(
-                        'Door session %d still alive 2s after SIGTERM -- sent SIGKILL',
-                        session_id)
-            threading.Thread(target=_force_kill, daemon=True,
-                             name=f'force-kill-{self.session_id}').start()
+        """Hang up the door, then end it in the background.
+
+        Returns at once. The door is hung up the way a real line drop
+        does it, so it can run its own save-and-exit code (OpenDoors, for
+        one, has no SIGTERM handler: SIGTERM ended it on the spot and the
+        player's game was lost):
+
+          - a PTY door gets SIGHUP, which OpenDoors reads as lost carrier
+            (and which ends a program that doesn't handle it, as on a
+            real hangup);
+          - a DOSBox door loses its TCP serial line, its carrier; DOSBox
+            itself is not signalled, or it would end before the DOS
+            program could save;
+          - dosemu2 is ended at once, as before (its COM1 carrier can't
+            be dropped from here).
+
+        The door then gets DOOR_EXIT_GRACE_SECONDS to exit; after that
+        its process group gets SIGTERM and, 2 s later, SIGKILL (a door
+        that ignores every signal still can't be left running). Output
+        it writes meanwhile is drained but not shown. self.exited is set
+        once the process has gone and the fds, the pts link and the temp
+        files are cleaned up; until then the session stays active and
+        its node busy (door_runner._cleanup_session defers on .exited),
+        as Windows doors already did.
+        """
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
         if self.dos_bridge is not None:
             try:
                 self.dos_bridge.stop()
@@ -177,30 +195,105 @@ class DoorSession:
                 logger.warning('Bridge stop error (session %d): %s',
                                self.session_id, exc)
             self.dos_bridge = None
-        try:
-            os.close(self.master_fd)
-        except OSError:
-            pass
-        if self.com1_w is not None:
-            try:
-                os.close(self.com1_w)
-            except OSError:
-                pass
-            self.com1_w = None
-        # pts symlink is removed by dosemu2 on exit; clean up defensively.
-        if self.pts_path is not None:
-            try:
-                os.unlink(self.pts_path)
-            except OSError:
-                pass
-            self.pts_path = None
-        for _tf in self.temp_files:
-            try:
-                os.unlink(_tf)
-            except OSError:
-                pass
-        self.temp_files = []
+        if self.hangup_signal is not None:
+            self._signal_group(self.hangup_signal)
+        threading.Thread(target=self._finish_close, daemon=True,
+                         name=f'door-exit-{self.session_id}').start()
 
+    def _signal_group(self, sig):
+        """Signal the door's process group, only while its leader has not
+        been reaped (after that the id could belong to someone else)."""
+        if self.proc_gone.is_set():
+            return False
+        try:
+            os.killpg(self.pid, sig)
+        except ProcessLookupError:
+            return False
+        except OSError as exc:
+            logger.warning('Kill error (session %d): %s', self.session_id, exc)
+            return False
+        return True
+
+    def _gone(self):
+        """True once the door's own process has exited (and been reaped)."""
+        if self.proc_gone.is_set():
+            return True
+        if self.has_watcher:
+            return False  # the waitpid watcher reaps it and sets proc_gone
+        try:
+            pid, _status = os.waitpid(self.pid, os.WNOHANG)
+        except ChildProcessError:
+            # Not our child: alive while it answers signal 0.
+            try:
+                os.kill(self.pid, 0)
+            except ProcessLookupError:
+                self.proc_gone.set()
+                return True
+            except OSError:
+                return False
+            return False
+        except OSError:
+            return False
+        if pid:
+            self.proc_gone.set()
+            return True
+        return False
+
+    def _wait_gone(self, seconds):
+        deadline = time.monotonic() + seconds
+        while not self._gone():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            self.proc_gone.wait(min(0.1, left))
+        return True
+
+    def _finish_close(self):
+        try:
+            if not self._wait_gone(self.exit_grace):
+                if self.exit_grace:
+                    logger.warning('Door session %d still running %.0fs after hang-up; '
+                                   'sending SIGTERM', self.session_id, self.exit_grace)
+                self._signal_group(signal.SIGTERM)
+                if not self._wait_gone(2):
+                    if self._signal_group(signal.SIGKILL):
+                        logger.warning('Door session %d still alive 2s after SIGTERM -- '
+                                       'sent SIGKILL', self.session_id)
+                    if not self._wait_gone(5):
+                        logger.error('Door session %d did not end after SIGKILL',
+                                     self.session_id)
+            # The readers end on EOF once the door's side of the PTY has
+            # closed; only then are the fds closed, so a reader can never
+            # read (or a later close hit) a reused fd number. Something the
+            # door started may still hold the PTY open: don't wait forever.
+            for t in self.readers:
+                t.join(timeout=3)
+            with self._fd_lock:
+                for name in ('master_fd', 'com1_w'):
+                    fd = getattr(self, name)
+                    if fd is not None and fd >= 0:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
+                    setattr(self, name, None)
+            # pts symlink is removed by dosemu2 on exit; clean up defensively.
+            if self.pts_path is not None:
+                try:
+                    os.unlink(self.pts_path)
+                except OSError:
+                    pass
+                self.pts_path = None
+            for _tf in self.temp_files:
+                try:
+                    os.unlink(_tf)
+                except OSError:
+                    pass
+            self.temp_files = []
+        except Exception:  # pylint: disable=broad-except
+            logger.exception('Door exit handling failed (session %d)', self.session_id)
+        finally:
+            self.exited.set()
 
 
 def _install_root_for_logs():
@@ -215,6 +308,117 @@ def _install_root_for_logs():
     except Exception:
         pass
     return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+# A native door's error output (stderr) still reaches the caller as it
+# always did, and a copy goes to logs/door_<slug>_node<N>.log, so the
+# sysop can read why a door failed after the caller has seen only "ask
+# your sysop". The file is created only when the door writes something
+# there; past this size it moves to .1 at the next launch, and one launch
+# never writes more than this.
+DOOR_ERROR_LOG_MAX = 256 * 1024
+
+
+def _door_error_log_wanted(game):
+    """True when this launch should copy the door's stderr to a log.
+
+    DOOR_ERROR_LOG=off in .env turns it off for every door, and
+    DOOR_ERROR_LOG_SKIP lists door slugs to leave alone (space or comma
+    separated). With it off, stderr is the caller's terminal, as before.
+    """
+    if IS_WINDOWS or game.game_type != 'door_native':
+        return False
+    if os.environ.get('DOOR_ERROR_LOG', 'on').strip().lower() in (
+            'off', '0', 'false', 'no'):
+        return False
+    skip = {x.lower() for x in
+            os.environ.get('DOOR_ERROR_LOG_SKIP', '').replace(',', ' ').split()}
+    return (game.slug or '').lower() not in skip
+
+
+def _door_error_log_path(game, node):
+    slug = re.sub(r'[^A-Za-z0-9_-]', '', game.slug or '') or 'door'
+    return os.path.join(_install_root_for_logs(), 'logs',
+                        f'door_{slug}_node{node}.log')
+
+
+def _open_door_error_log(path, header):
+    """Open the log for appending (rotating an oversized one), or None."""
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            if os.path.getsize(path) > DOOR_ERROR_LOG_MAX:
+                os.replace(path, path + '.1')
+        except OSError:
+            pass
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND
+                     | getattr(os, 'O_NOFOLLOW', 0), 0o640)
+        # Builtin open, not os.fdopen: eventlet replaces os.fdopen with a
+        # green pipe that can't open an ordinary file on Windows.
+        f = open(fd, 'ab', buffering=0)
+        try:
+            f.write(header)
+        except OSError:
+            f.close()
+            raise
+        return f
+    except OSError as exc:
+        logger.warning('Could not open door error log %s: %s', path, exc)
+        return None
+
+
+def _stderr_tee(session_id, read_fd, emit_fn, log_path, header,
+                door_session=None, slug='door'):
+    """Background thread: copy a door's stderr to the caller and a log.
+
+    stderr is a pipe here, not the terminal, so the terminal's newline
+    translation doesn't happen: a bare LF goes out as CRLF, the way the
+    PTY would have sent it. After hangup it keeps logging, so an error
+    while the door saves is still recorded, but no longer shows it.
+    """
+    log = None
+    written = 0
+    try:
+        while True:
+            try:
+                data = os.read(read_fd, 4096)
+            except OSError:
+                break
+            if not data:
+                break
+            if log is None and log_path:
+                log = _open_door_error_log(log_path, header)
+                if log is None:
+                    log_path = None
+                else:
+                    logger.warning('Door %s (session %d) wrote error output; '
+                                   'see %s', slug, session_id, log_path)
+            if log is not None and written < DOOR_ERROR_LOG_MAX:
+                chunk = data[:DOOR_ERROR_LOG_MAX - written]
+                try:
+                    log.write(chunk)
+                    written += len(chunk)
+                    if written >= DOOR_ERROR_LOG_MAX:
+                        log.write(b'\n[log size limit reached]\n')
+                except OSError:
+                    pass
+            if door_session is not None and door_session._closed:
+                continue
+            try:
+                emit_fn(data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
+            except Exception:  # pylint: disable=broad-except
+                pass
+    finally:
+        if log is not None:
+            try:
+                log.close()
+            except OSError:
+                pass
+        try:
+            os.close(read_fd)
+        except OSError:
+            pass
+
 
 def _js_str(s):
     """Quote a string for safe insertion in a JS expression."""
@@ -618,12 +822,7 @@ def _build_command(game, node_number, bbs_name='ANetBBS', user=None,
             )
         if not os.access(exe, os.X_OK):
             raise PermissionError(f'Native door not executable (chmod +x?): {exe}')
-        cmd = [exe]
-        extra = _xp(game.command_line_args or '')
-        if extra:
-            # `{node}` legacy placeholder kept for back-compat with games
-            # configured before the %-token vocabulary landed.
-            cmd += [a.replace('{node}', str(node_number)) for a in extra.split()]
+        cmd = [exe] + _expand_args(game.command_line_args, token_ctx, node_number)
         return cmd, cwd if wd_raw else os.path.dirname(exe)
 
     if game.game_type == 'door_mystic':
@@ -980,6 +1179,115 @@ def _windows_dosbox_x():
     return None
 
 
+# Tokens whose values are free text (from the caller's profile, or the
+# BBS's own name settings) rather than numbers or paths.
+_TEXT_TOKENS = ('%u', '%U', '%H', '%r', '%R', '%E', '%L', '%p', '%o', '%s')
+# What COMMAND.COM treats specially on a batch or autoexec line.
+_DOS_SPECIAL = re.compile(r'[&|<>^%"]')
+
+
+def _expand_args(template, token_ctx, node_number, dos=False):
+    """A door's command_line_args as a list of arguments.
+
+    The sysop's template is split on whitespace FIRST and each piece is
+    expanded on its own, so whatever a token holds stays one argument: a
+    username like "Bob --sysop-level 255" (spaces and dashes are allowed
+    at signup) used to be expanded first and then split, adding its own
+    options to a native door's command line. Names and %f paths with
+    spaces now arrive whole, too. `{node}` is the legacy placeholder.
+
+    dos=True is for a DOS command line, which ends up as one line of an
+    autoexec or batch file: free-text values also lose the characters
+    COMMAND.COM would read as a pipe, redirection or variable.
+    """
+    ctx = token_ctx
+    if dos and ctx:
+        ctx = dict(ctx)
+        for k in _TEXT_TOKENS:
+            if isinstance(ctx.get(k), str):
+                ctx[k] = _DOS_SPECIAL.sub('', ctx[k])
+    out = []
+    for piece in (template or '').split():
+        if ctx is not None:
+            piece = expand_tokens(piece, ctx)
+        piece = piece.replace('{node}', str(node_number))
+        if piece:
+            out.append(piece)
+    return out
+
+
+_READONLY_WARNED = set()
+
+
+def _warn_if_door_folder_readonly(game, cwd):
+    """Log, once per folder, when a door's working folder can't be written.
+
+    A door that saves players or scores in its own folder then fails,
+    often with a vague "check the game files" message for the caller.
+    The usual cause on a Linux install under /home is the telnet/SSH
+    service's systemd sandbox, which can make the folder read-only even
+    though the web terminal (a different service) may write it, so the
+    door works from the web and fails over telnet/SSH. Only warns: many
+    doors never write to their folder, and the launch goes ahead.
+    """
+    if IS_WINDOWS or game.game_type not in (
+            'door_native', 'door_mystic', 'door_synchronet'):
+        return
+    try:
+        if not cwd or not os.path.isdir(cwd) or os.access(cwd, os.W_OK):
+            return
+        key = os.path.realpath(cwd)
+        if key in _READONLY_WARNED:
+            return
+        _READONLY_WARNED.add(key)
+        try:
+            ro_fs = bool(os.statvfs(cwd).f_flag & os.ST_RDONLY)
+        except (OSError, AttributeError):
+            ro_fs = False
+        if ro_fs:
+            logger.warning(
+                'Door %s: its folder %s is on a read-only file system for '
+                'this service. A door that saves there will fail. On a '
+                'systemd install keep the door under doors/, or add the '
+                'folder to DOOR_WRITE_PATHS in .env and run update.sh.',
+                game.slug, cwd)
+        else:
+            logger.warning(
+                'Door %s: this service\'s user cannot write its folder %s '
+                '(file permissions). A door that saves there will fail; '
+                'give the BBS user write access to it.', game.slug, cwd)
+    except Exception:  # pylint: disable=broad-except
+        logger.debug('read-only folder check failed', exc_info=True)
+
+
+def _scratch_host_dir(token_ctx, node_number):
+    """The host folder mounted as the DOS door's scratch drive (DOSBox E:,
+    dosemu I:), without a trailing separator: the same folder as %P, so
+    the drop file written to %P... is the one the door sees there. With
+    no token context (direct calls), the node folder, as before."""
+    p = (token_ctx or {}).get('%P') or ''
+    if not p:
+        try:
+            from .node_paths import node_dir as _node_dir
+            p = _node_dir(node_number)
+        except Exception:
+            return None
+    return p.rstrip('/\\') or None
+
+
+def _dosemu_com1_paths(scratch_host, node_number):
+    """(pts symlink path, dosemu conf path) for one dosemu launch. Named
+    after the launch folder: the node number alone is per game, so two
+    games' "node 1" in one process used to share these files."""
+    from .node_paths import temp_root as _temp_root
+    _tr = _temp_root()
+    os.makedirs(_tr, exist_ok=True)
+    tag = os.path.basename(scratch_host or '') or f'n{int(node_number)}'
+    tag = re.sub(r'[^A-Za-z0-9_-]', '_', tag)
+    return (os.path.join(_tr, f'anetbbs_com1_{tag}_{os.getpid()}'),
+            os.path.join(_tr, f'anetbbs_dosemu_{tag}_{os.getpid()}.conf'))
+
+
 def _build_dos_command(game, node_number, cwd, token_ctx=None,
                        bridge_port=None, temp_files_out=None):
     """Build a DOSBox invocation using TCP nullmodem (works with VANILLA DOSBox).
@@ -1102,7 +1410,7 @@ def _build_dos_command(game, node_number, cwd, token_ctx=None,
         )
     exe_path = _resolve_path(exe_path_raw)
 
-    extra = _xp(game.command_line_args or '').replace('{node}', str(node_number)).strip()
+    extra = ' '.join(_expand_args(game.command_line_args, token_ctx, node_number, dos=True))
     wd_raw = _xp(game.working_directory or '')
     wd = _resolve_path(wd_raw) if wd_raw else None
 
@@ -1156,11 +1464,7 @@ def _build_dos_command(game, node_number, cwd, token_ctx=None,
     # players. Sysop configures LORDCFG / TWCFG / etc. with `E:\` as the
     # dropfile path; the BBS writes the drop file into the host's
     # <install>/data/temp/nodeN/ which DOSBox sees as E:\.
-    try:
-        from .node_paths import node_dir as _node_dir
-        per_node_host = _node_dir(node_number).rstrip(os.sep) or None
-    except Exception:
-        per_node_host = None
+    per_node_host = _scratch_host_dir(token_ctx, node_number)
     mount_e_line = (f'mount e "{per_node_host}"\n' if per_node_host else '')
     # %f / %P in command_line_args expand to the host's per-node folder,
     # which DOS can't see; inside DOSBox that folder is E:. (dosemu does
@@ -1323,9 +1627,7 @@ def _build_dosemu_command(game, node_number, dosemu_path, token_ctx=None):
     if not exe_path:
         raise ValueError(f'Game {game.slug!r}: executable_path is empty.')
 
-    extra = _xp(game.command_line_args or '').strip()
-    # `{node}` legacy placeholder kept for back-compat.
-    extra = extra.replace('{node}', str(node_number))
+    extra = ' '.join(_expand_args(game.command_line_args, token_ctx, node_number, dos=True))
 
     if os.path.isdir(exe_path):
         game_dir = exe_path
@@ -1349,12 +1651,8 @@ def _build_dosemu_command(game, node_number, dosemu_path, token_ctx=None):
     fossil_base = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                'dos_runtime')
 
-    # I: = per-node scratch dir (drop file lands here, multi-node safe)
-    try:
-        from .node_paths import node_dir as _node_dir
-        per_node_host = _node_dir(node_number).rstrip(os.sep) or None
-    except Exception:
-        per_node_host = None
+    # I: = this launch's scratch dir (drop file lands here, multi-node safe)
+    per_node_host = _scratch_host_dir(token_ctx, node_number)
 
     _slug_lc = (game.slug or '').lower()
     _is_tw2002 = 'tw2002' in _slug_lc or exe_name.lower().startswith('tw2002')
@@ -1434,11 +1732,7 @@ def _build_dosemu_command(game, node_number, dosemu_path, token_ctx=None):
     # pts COM1 config: dosemu2 creates an internal PTY pair, holds the master,
     # and symlinks the slave at pts_path.  ANetBBS polls for the symlink then
     # opens it as com1_slave_fd.  DCD=1 is automatic (pseudo=TRUE).
-    from .node_paths import temp_root as _temp_root
-    _tr = _temp_root()
-    os.makedirs(_tr, exist_ok=True)
-    pts_path = os.path.join(_tr, f'anetbbs_com1_n{node_number}_{os.getpid()}')
-    conf_path = os.path.join(_tr, f'anetbbs_dosemu_n{node_number}_{os.getpid()}.conf')
+    pts_path, conf_path = _dosemu_com1_paths(per_node_host, node_number)
     try:
         with open(conf_path, 'w') as _cf:
             _cf.write(f'$_com1 = "pts {pts_path}"\n')
@@ -1584,8 +1878,37 @@ def _build_mystic_python_command(game, cwd, temp_files_out=None):
     return [python, tmp.name], cwd
 
 
+DOS_SCREEN = (80, 25)
+
+
+def _launch_screen(game, window_size):
+    """The one (cols, rows) a launch uses for its terminal, COLUMNS and
+    LINES, and its drop file.
+
+    A native door over telnet/SSH gets the caller's real size. DOS doors,
+    Synchronet JS and Mystic doors, and web launches (no window_size)
+    get 80x25, the screen they are written for and the size the browser
+    terminal is pinned at; slugs listed in DOOR_FORCE_80X25 do too.
+    These used to disagree: the terminal and environment said 80x25
+    while CHAIN.TXT and BBSDEV.DRP said the caller's size or 80x24.
+    """
+    if window_size is None or getattr(game, 'game_type', None) != 'door_native':
+        return DOS_SCREEN
+    forced = {x.lower() for x in os.environ.get(
+        'DOOR_FORCE_80X25', '').replace(',', ' ').split()}
+    if (getattr(game, 'slug', None) or '').lower() in forced:
+        return DOS_SCREEN
+    try:
+        cols, rows = int(window_size[0]), int(window_size[1])
+    except (TypeError, ValueError, IndexError):
+        return DOS_SCREEN
+    if not (20 <= cols <= 1000 and 5 <= rows <= 500):
+        return DOS_SCREEN
+    return cols, rows
+
+
 def _apply_door_env(env, game, user, node, minutes_remaining, bbs_name,
-                    drop_path):
+                    drop_path, screen=DOS_SCREEN):
     """Set the BBS_* (and Synchronet SBBS*) variables a door reads.
 
     env is the mapping to change: os.environ in the forked child on
@@ -1633,8 +1956,8 @@ def _apply_door_env(env, game, user, node, minutes_remaining, bbs_name,
     if _sysop:
         env['BBS_SYSOP_NAME'] = _sysop
     env['TERM'] = env.get('TERM', 'ansi')
-    env['COLUMNS'] = '80'
-    env['LINES'] = '25'
+    env['COLUMNS'] = str(screen[0])
+    env['LINES'] = str(screen[1])
     # BBSDEV.DRP's own spec requires this: "the BBS MUST set
     # the environment variable BBSDEV_DRP... The door MUST
     # read it directly from its environment" -- unlike every
@@ -1642,6 +1965,18 @@ def _apply_door_env(env, game, user, node, minutes_remaining, bbs_name,
     # directory isn't the primary/required discovery path.
     if (getattr(game, 'drop_file_type', '') or '').lower() == 'bbsdev.drp' and drop_path:
         env['BBSDEV_DRP'] = drop_path
+    else:
+        # OpenDoors reads BBSDEV_DRP before any drop file and stops the
+        # door if it names a bad file, so one inherited from the BBS's
+        # own environment must not reach a door that uses another format.
+        env.pop('BBSDEV_DRP', None)
+    # Likewise Synchronet's DOORDROP.INI variable, which ANetBBS doesn't write.
+    env.pop('DOORDROP_INI', None)
+    # OpenDoors takes the node number from TASK, then SBBSNNUM, not from
+    # SBBS_NODE_NUM; without it, CHAIN.TXT and DORINFO1.DEF doors (which
+    # have no node field) reported node 1 on every node. Set outright, so
+    # a value inherited from elsewhere can't carry over.
+    env['SBBSNNUM'] = str(node)
 
     # Synchronet-specific env vars — needed by both jsexec (real
     # runtime) and stock JS doors that read them. Inferred from
@@ -1682,9 +2017,9 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
             regardless of the session's actual size (confirmed live --
             a sysop connected at 132x37, with the built-in MRC client
             correctly detecting/using the wide terminal, still saw
-            uMRC's own chain.txt report 80x24). None (telnet/SSH
-            callers that don't pass a real session, and the web UI
-            path) falls back to (80, 24) in write_drop_file() itself.
+            uMRC's own chain.txt report 80x24). Only a door_native
+            launch uses it; everything else, and None (the web UI),
+            gets 80x25. See _launch_screen().
         minutes_remaining: Session time budget to report in the dropfile.
             None (the default, and what every real caller passes today)
             computes the user's REAL remaining time via
@@ -1700,6 +2035,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
     Returns:
         GameSession.id on success, or None on failure (e.g., all nodes full)
     """
+    screen = _launch_screen(game, window_size)
     node = allocate_node(game.id, game.max_nodes or 1, -1)
     if node is None:
         logger.warning('No free nodes for game %s', game.slug)
@@ -1745,10 +2081,15 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
             os.environ.get('SYSOP_NAME', 'Sysop')
     except Exception:
         sysop = os.environ.get('SYSOP_NAME', 'Sysop')
+    # This launch's own folder for %P (and so the drop file and the DOS
+    # E:/I: drives): node numbers are per game, so temp/node<N>/ could be
+    # shared by two games at once. See node_paths.launch_dir().
+    from .node_paths import ensure_launch_dir
     token_ctx = build_token_context(
         user=user, node_number=node,
         minutes_left=minutes_remaining, bbs_name=bbs_name,
         sysop_name=sysop,
+        launch_dir=ensure_launch_dir(gs.id) or '',
     )
 
     # Write drop file (drop_file_path itself gets %-token expanded).
@@ -1763,6 +2104,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
             gs.ended_at = datetime.utcnow()
             db.session.commit()
             release_node(game.id, node)
+            _remove_launch_dir(gs.id)
             return None
         try:
             if game.game_type == 'door_native' or game.game_type in WINDOWS_STDIO_DOOR_TYPES:
@@ -1777,14 +2119,16 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
             gs.ended_at = datetime.utcnow()
             db.session.commit()
             release_node(game.id, node)
+            _remove_launch_dir(gs.id)
             return None
 
     drop_path = None
     try:
         drop_path = write_drop_file(
             user, game, node, minutes_remaining, bbs_name,
-            token_ctx=token_ctx, sysop_name=sysop, window_size=window_size,
+            token_ctx=token_ctx, sysop_name=sysop, window_size=screen,
             comm_handle=win_pair[1].fileno() if win_pair else None)
+        _stamp_drop_file(gs.id, drop_path, (token_ctx or {}).get('%P'))
     except Exception as exc:  # pylint: disable=broad-except
         logger.warning('Drop file error for game %s: %s', game.slug, exc)
 
@@ -1813,6 +2157,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
             gs.ended_at = datetime.utcnow()
             db.session.commit()
             release_node(game.id, node)
+            _remove_launch_dir(gs.id)
             return None
 
     # Fork PTY
@@ -1820,10 +2165,8 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
     # _build_dosemu_command so we can retrieve them after _build_command
     # returns its standard 2-tuple.
     if game.game_type == 'door_dosemu':
-        from .node_paths import temp_root as _temp_root
-        _tr = _temp_root()
-        _dosemu_pts_path = os.path.join(_tr, f'anetbbs_com1_n{node}_{os.getpid()}')
-        _dosemu_conf_path = os.path.join(_tr, f'anetbbs_dosemu_n{node}_{os.getpid()}.conf')
+        _dosemu_pts_path, _dosemu_conf_path = _dosemu_com1_paths(
+            _scratch_host_dir(token_ctx, node), node)
     else:
         _dosemu_pts_path = None
         _dosemu_conf_path = None
@@ -1837,6 +2180,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         logger.info('Launching game %s (type=%s, node=%d): %s',
                     game.slug, game.game_type, node,
                     ' '.join(str(c) for c in cmd))
+        _warn_if_door_folder_readonly(game, cwd)
     except Exception as exc:  # pylint: disable=broad-except
         logger.error('Failed to build command for game %s: %s', game.slug, exc)
         if win_pair:
@@ -1852,6 +2196,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         gs.ended_at = datetime.utcnow()
         db.session.commit()
         release_node(game.id, node)
+        _remove_launch_dir(gs.id)
         return None
 
     # door_dosemu: always write DOOR.SYS directly into the game directory
@@ -1879,21 +2224,22 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         return _launch_door_windows(
             game, user, gs, node, cmd, cwd, drop_path, minutes_remaining,
             bbs_name, win_pair, _door_temp_files, socketio_emit_fn,
-            dos_bridge=dos_bridge)
+            dos_bridge=dos_bridge, screen=screen)
 
     com1_rx_r = com1_rx_w = -1  # kept for code-path compatibility
 
     try:
         master_fd, slave_fd = pty.openpty()
-        # Set initial winsize to 80x25 — the DOS-terminal contract every
-        # BBS door is written for. Synchronet's dorkit + LORD assume 25
-        # rows; without an explicit TIOCSWINSZ the slave PTY defaults
-        # to (0, 0) on some kernels (e.g. Debian 12), making
-        # `console.screen_rows` come out 0 inside the door and breaking
-        # gotoxy positioning. The browser's xterm.js is also pinned at
-        # 80x25 so we match here.
+        # Set the initial winsize to the launch's screen (_launch_screen):
+        # 80x25, the DOS-terminal contract, for everything but a native
+        # door over telnet/SSH, which gets the caller's size. Synchronet's
+        # dorkit + LORD assume 25 rows; without an explicit TIOCSWINSZ the
+        # slave PTY defaults to (0, 0) on some kernels (e.g. Debian 12),
+        # making `console.screen_rows` come out 0 inside the door and
+        # breaking gotoxy positioning. The browser's xterm.js is pinned at
+        # 80x25. The drop file and COLUMNS/LINES say the same size.
         try:
-            winsize = struct.pack('HHHH', 25, 80, 0, 0)
+            winsize = struct.pack('HHHH', screen[1], screen[0], 0, 0)
             fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, winsize)
         except OSError as exc:
             logger.warning('PTY initial winsize set failed: %s', exc)
@@ -1906,7 +2252,15 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         gs.ended_at = datetime.utcnow()
         db.session.commit()
         release_node(game.id, node)
+        _remove_launch_dir(gs.id)
         return None
+
+    _err_r = _err_w = -1
+    if _door_error_log_wanted(game):
+        try:
+            _err_r, _err_w = os.pipe()
+        except OSError as exc:
+            logger.warning('No error log for game %s: %s', game.slug, exc)
 
     try:
         pid = os.fork()
@@ -1914,6 +2268,9 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         logger.error('Failed to fork process for game %s: %s', game.slug, exc)
         os.close(master_fd)
         os.close(slave_fd)
+        for _efd in (_err_r, _err_w):
+            if _efd >= 0:
+                os.close(_efd)
         for _tf in _door_temp_files:
             try: os.unlink(_tf)
             except OSError: pass
@@ -1924,6 +2281,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         gs.ended_at = datetime.utcnow()
         db.session.commit()
         release_node(game.id, node)
+        _remove_launch_dir(gs.id)
         return None
 
     if pid == 0:
@@ -1942,11 +2300,16 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         os.dup2(slave_fd, 1)
         os.dup2(slave_fd, 2)
         os.close(slave_fd)
+        if _err_w >= 0:
+            # stderr goes to the parent, which shows it and logs a copy.
+            os.dup2(_err_w, 2)
+            os.close(_err_w)
+            os.close(_err_r)
         os.chdir(cwd)
         # Pass user/session info to the child via env vars so doors can read them.
         try:
             _apply_door_env(os.environ, game, user, node, minutes_remaining,
-                            bbs_name, drop_path)
+                            bbs_name, drop_path, screen=screen)
         except Exception:
             pass
         # For DOS doors: suppress SDL audio probes (no speakers needed for BBS
@@ -2010,6 +2373,8 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
 
     # Parent
     os.close(slave_fd)
+    if _err_w >= 0:
+        os.close(_err_w)
     # door_dosemu: child owns the read end; we keep only the write end.
     if com1_rx_r >= 0:
         try: os.close(com1_rx_r)
@@ -2049,6 +2414,14 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
     door_session = DoorSession(gs.id, master_fd, pid)
     door_session.dos_bridge = dos_bridge   # None for non-door_dos sessions
     door_session.temp_files = _door_temp_files
+    if game.game_type == 'door_dos':
+        # Its line is the TCP bridge (dropped in close()); a signal to the
+        # group would end DOSBox before the DOS program saved.
+        door_session.hangup_signal = None
+    elif game.game_type == 'door_dosemu':
+        # COM1 is dosemu2's own pts: no carrier to drop. Ended at once.
+        door_session.hangup_signal = None
+        door_session.exit_grace = 0
 
     # door_dosemu pts COM1: poll for the symlink dosemu2 creates at startup,
     # then open the slave fd.  dosemu2 creates it before FreeDOS boots, so
@@ -2117,6 +2490,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
             os.waitpid(pid, 0)
         except (ChildProcessError, OSError):
             pass
+        door_session.proc_gone.set()
         # Also kill any leftover Xvfb / dbus-daemon that survived past
         # the door exit. They're in the door's process group (we set
         # setsid in the child), so killpg sweeps them up.
@@ -2136,6 +2510,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
     waitpid_thread = threading.Thread(
         target=_waitpid_watcher, daemon=True,
         name=f'waitpid-watcher-{gs.id}')
+    door_session.has_watcher = True
     waitpid_thread.start()
 
     if dos_bridge is not None:
@@ -2149,25 +2524,9 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         # reliable than waiting for PTY EOF, because xvfb-run keeps Xvfb
         # alive past the door exit and Xvfb holds slave_fd open.
         def _on_bridge_close():
-            # Kill the door's process group up-front. SIGTERM gives DOSBox
-            # / xvfb-run / dbus a moment to clean up; SIGKILL chases any
-            # holdout 2s later. Necessary because the idle-timeout case
-            # means the door is stuck — we can't just close the bridge
-            # and hope DOSBox notices.
-            try:
-                os.killpg(pid, signal.SIGTERM)
-            except (ProcessLookupError, OSError):
-                pass
-            def _force_kill():
-                import time as _t
-                _t.sleep(2)
-                try:
-                    os.killpg(pid, signal.SIGKILL)
-                except (ProcessLookupError, OSError):
-                    pass
-            threading.Thread(target=_force_kill, daemon=True,
-                              name=f'force-kill-{gs.id}').start()
-            # Run the standard cleanup path.
+            # The line is down (the door quit, or the idle timeout cut it).
+            # The standard cleanup path's close() gives DOSBox the usual
+            # grace to exit, then SIGTERM and SIGKILL for a stuck door.
             try:
                 _cleanup_session_safe(gs.id, reader_app)
             except Exception:  # pylint: disable=broad-except
@@ -2194,9 +2553,11 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         t = threading.Thread(
             target=_pty_reader,
             args=(gs.id, master_fd, lambda _data: None, reader_app),
+            kwargs={'door_session': door_session},
             daemon=True,
             name=f'pty-watcher-{gs.id}',
         )
+        door_session.readers.append(t)
         t.start()
     elif game.game_type == 'door_dosemu' and _com1_slave_fd is not None:
         # door_dosemu pts path: read game output from the COM1 pts slave fd.
@@ -2207,29 +2568,50 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
             target=_pty_reader,
             args=(gs.id, _com1_slave_fd, socketio_emit_fn, reader_app),
             kwargs={'ansi_probed_ref': _ansi_probed_flag,
-                    'com1_inject_fd': _com1_slave_fd},
+                    'com1_inject_fd': _com1_slave_fd,
+                    'door_session': door_session},
             daemon=True,
             name=f'com1-reader-{gs.id}',
         )
+        door_session.readers.append(t)
         t.start()
         # Watcher: monitors master_fd for EOF (dosemu2 exit) and triggers
         # cleanup.  No emit — game output comes from com1-reader above.
         tw = threading.Thread(
             target=_pty_reader,
             args=(gs.id, master_fd, lambda _data: None, reader_app),
+            kwargs={'door_session': door_session},
             daemon=True,
             name=f'pty-watcher-{gs.id}',
         )
+        door_session.readers.append(tw)
         tw.start()
     else:
         # Standard PTY path: door's stdio is the user's terminal.
         t = threading.Thread(
             target=_pty_reader,
             args=(gs.id, master_fd, socketio_emit_fn, reader_app),
+            kwargs={'door_session': door_session},
             daemon=True,
             name=f'pty-reader-{gs.id}',
         )
+        door_session.readers.append(t)
         t.start()
+    if _err_r >= 0:
+        _uname = getattr(user, 'username', None) or 'guest'
+        _hdr = (f'=== {datetime.utcnow():%Y-%m-%d %H:%M:%S} UTC  {game.slug}  '
+                f'node {node}  session {gs.id}  user {_uname}\n').encode(
+                    'utf-8', 'replace')
+        te = threading.Thread(
+            target=_stderr_tee,
+            args=(gs.id, _err_r, socketio_emit_fn,
+                  _door_error_log_path(game, node), _hdr),
+            kwargs={'door_session': door_session, 'slug': game.slug},
+            daemon=True,
+            name=f'stderr-tee-{gs.id}',
+        )
+        door_session.readers.append(te)
+        te.start()
 
     # door_dosemu: clean up temp conf file after dosemu2 has had time to read
     # it (it's read at init, before FreeDOS boots, so 3s is more than enough).
@@ -2250,7 +2632,7 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
 
 def _launch_door_windows(game, user, gs, node, cmd, cwd, drop_path,
                          minutes_remaining, bbs_name, win_pair, temp_files,
-                         emit_fn, dos_bridge=None):
+                         emit_fn, dos_bridge=None, screen=DOS_SCREEN):
     """Start a door on Windows (see win_door.py).
 
     A native DOOR32 door gets win_pair's door socket. A DOS door runs in
@@ -2264,7 +2646,7 @@ def _launch_door_windows(game, user, gs, node, cmd, cwd, drop_path,
     env = dict(os.environ)
     try:
         _apply_door_env(env, game, user, node, minutes_remaining, bbs_name,
-                        drop_path)
+                        drop_path, screen=screen)
     except Exception:  # pylint: disable=broad-except
         logger.exception('Door environment setup failed for %s', game.slug)
     log_path = None
@@ -2300,6 +2682,7 @@ def _launch_door_windows(game, user, gs, node, cmd, cwd, drop_path,
         gs.ended_at = datetime.utcnow()
         db.session.commit()
         release_node(game.id, node)
+        _remove_launch_dir(gs.id)
         return None
     # The door has its own copy of the socket now; ours would only keep
     # the connection open after the door quits.
@@ -2356,7 +2739,7 @@ def _launch_door_windows(game, user, gs, node, cmd, cwd, drop_path,
 
 
 def _pty_reader(session_id, read_fd, emit_fn, app=None,
-                ansi_probed_ref=None, com1_inject_fd=None):
+                ansi_probed_ref=None, com1_inject_fd=None, door_session=None):
     """Background thread: read from read_fd and call emit_fn(bytes).
 
     For door_dosemu pts mode: read_fd is the COM1 pts slave fd (game output).
@@ -2369,6 +2752,11 @@ def _pty_reader(session_id, read_fd, emit_fn, app=None,
 
     For all other game types: read_fd is master_fd (PTY), com1_inject_fd
     is None.
+
+    Once door_session has been hung up (closed), the reader keeps
+    draining the door's output, so a door that writes while it saves
+    can't block on a full PTY, but no longer shows it: the caller is
+    gone, or back at a BBS menu. It ends at EOF, when the door has gone.
     """
     logger.warning('_pty_reader started (session=%d read_fd=%d com1_inject=%s)',
                    session_id, read_fd, com1_inject_fd)
@@ -2399,6 +2787,8 @@ def _pty_reader(session_id, read_fd, emit_fn, app=None,
                 if not data:
                     continue
 
+            if door_session is not None and door_session._closed:
+                continue
             emit_fn(data)
         except OSError:
             break
@@ -2497,8 +2887,52 @@ def _finish_after_exit(session_id, exited, app):
             _exit_pending.discard(session_id)
 
 
+# Drop files a launch wrote outside its own folder (a sysop-set path):
+# session id -> (path, inode, mtime_ns) as written.
+_DROP_STAMPS = {}
+
+
+def _stamp_drop_file(session_id, drop_path, launch_folder):
+    """Remember a drop file written outside the launch folder, so it can
+    be deleted once the door has exited. Inside the folder it goes with
+    the folder."""
+    if not drop_path:
+        return
+    try:
+        if launch_folder and os.path.commonpath(
+                [os.path.realpath(drop_path), os.path.realpath(launch_folder)]
+        ) == os.path.realpath(launch_folder):
+            return
+        st = os.stat(drop_path)
+        _DROP_STAMPS[session_id] = (drop_path, st.st_ino, st.st_mtime_ns)
+    except (OSError, ValueError):
+        pass
+
+
+def _remove_launch_dir(session_id):
+    """Remove what this launch wrote: its folder, and a drop file it put
+    elsewhere if that file is still exactly as written. A door that
+    rewrote it, or a later launch that wrote it again, keeps it."""
+    try:
+        from .node_paths import remove_launch_dir
+        remove_launch_dir(session_id)
+    except Exception:  # pylint: disable=broad-except
+        logger.exception('Launch folder cleanup failed for session %d', session_id)
+    stamp = _DROP_STAMPS.pop(session_id, None)
+    if stamp:
+        path, ino, mtime = stamp
+        try:
+            st = os.lstat(path)
+            if st.st_ino == ino and st.st_mtime_ns == mtime:
+                os.unlink(path)
+        except OSError:
+            pass
+
+
 def _finish_session(session_id):
-    """Mark a session's GameSession completed and free its node."""
+    """Mark a session's GameSession completed, free its node and remove
+    its launch folder (the door has gone by now)."""
+    _remove_launch_dir(session_id)
     try:
         gs = GameSession.query.get(session_id)
         if gs and gs.status == 'active':
@@ -2526,6 +2960,42 @@ def resize_terminal(session_id, rows, cols):
         door_session = _sessions.get(session_id)
     if door_session:
         door_session.resize(rows, cols)
+
+
+def _same_door_process(pid, started_at):
+    """True while pid is still the door launched at started_at."""
+    from .node_manager import door_process_alive
+    return door_process_alive(pid, started_at)
+
+
+def _escalate_foreign_door(session_id, pid, started_at, grace):
+    """Another process owns this door and has been asked to hang it up:
+    if it is still running after the grace period, SIGTERM its group,
+    then SIGKILL. Each signal only while pid is still that door."""
+    def _alive():
+        return _same_door_process(pid, started_at)
+
+    def _wait(seconds):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if not _alive():
+                return True
+            time.sleep(0.2)
+        return not _alive()
+
+    if _wait(grace):
+        return
+    for sig, then in ((signal.SIGTERM, 2), (signal.SIGKILL, 0)):
+        if not _alive():
+            return
+        try:
+            os.killpg(pid, sig)
+        except (ProcessLookupError, OSError):
+            return
+        logger.warning('terminate_session: door session %d (pid %d) still running; sent %s',
+                       session_id, pid, signal.Signals(sig).name)
+        if then and _wait(then):
+            return
 
 
 def terminate_session(session_id):
@@ -2603,12 +3073,25 @@ def terminate_session(session_id):
         if gs.pid and IS_WINDOWS:
             _terminate_windows_pid(session_id, gs.pid, gs.started_at)
         elif gs.pid:
+            # Hang up first, as the owning process's own close() would (the
+            # door can save), then escalate in the background. DOS
+            # emulators get SIGTERM, as before: a hang-up signal would end
+            # the emulator itself, and the line isn't ours to drop.
+            game_type = getattr(getattr(gs, 'game', None), 'game_type', '') or ''
+            first = (signal.SIGTERM if game_type in ('door_dos', 'door_dosemu')
+                     else signal.SIGHUP)
             try:
-                os.killpg(gs.pid, signal.SIGTERM)
+                os.killpg(gs.pid, first)
                 logger.info(
                     "terminate_session: session %d not owned by this process -- "
-                    "sent SIGTERM directly to pid %d (its owning process's own "
-                    "watcher will finish cleanup)", session_id, gs.pid)
+                    "sent %s directly to pid %d (its owning process's own "
+                    "watcher will finish cleanup)", session_id,
+                    signal.Signals(first).name, gs.pid)
+                threading.Thread(
+                    target=_escalate_foreign_door,
+                    args=(session_id, gs.pid, gs.started_at,
+                          0 if first == signal.SIGTERM else _exit_grace_seconds()),
+                    daemon=True, name=f'door-escalate-{session_id}').start()
             except ProcessLookupError:
                 # pid is already gone -- there is no "owning process" left
                 # to ever run the normal cleanup (its own _pty_reader/

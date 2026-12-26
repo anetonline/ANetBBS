@@ -264,5 +264,26 @@ class NonOptedInReadRawUnaffectedTests(unittest.TestCase):
         self.assertNotIn(b'idle a while', bytes(writer.written))
 
 
+class AFKScreensaverSlowFrameTests(unittest.TestCase):
+    def test_a_key_still_dismisses_when_frames_take_longer_than_the_interval(self):
+        """A frame that takes longer to draw and send than the frame
+        interval left a zero wait, and wait_for(read, timeout=0) never
+        reads, so the screensaver could not be dismissed. Interval 0
+        forces that case every frame."""
+        import anetbbs.core.session as session_mod
+        reader = _SlowReader([b'M', b'N'], delay=0.08)
+        session, writer = _make_session(reader, afk_warning_seconds=0.02)
+
+        async def run():
+            return await asyncio.wait_for(session.read_key(), timeout=10)
+
+        with patch.object(session_mod, '_AFK_TICK_SECONDS', 0.01), \
+             patch.object(session_mod, '_AFK_WARNING_COUNTDOWN_SECONDS', 1), \
+             patch.object(session_mod, '_AFK_FRAME_INTERVAL_SECONDS', 0):
+            result = asyncio.run(run())
+        self.assertEqual(result, 'N')
+        self.assertIn(b'Welcome back', bytes(writer.written))
+
+
 if __name__ == '__main__':
     unittest.main()
