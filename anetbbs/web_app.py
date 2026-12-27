@@ -1866,11 +1866,10 @@ def _anetdraw_binary_name():
             return 'anetdraw-freebsd-x64'
         return 'anetdraw-freebsd-' + machine
     if sys.platform == 'darwin':
-        # The Linux builds don't run on macOS. A native Apple Silicon
-        # build is a separate ANetDRAW release; until it is in
-        # vendor/games/anetdraw/ the name matches no file and the door is
-        # not seeded.
-        return 'anetdraw-macos-' + ('arm64' if machine in ('aarch64', 'arm64') else machine)
+        # The Linux builds don't run on macOS. ANetDRAW's macOS build is
+        # one universal program (Apple silicon and Intel), so every Mac
+        # uses the same file.
+        return 'anetdraw-macos'
     if machine in ('aarch64', 'arm64'):
         return 'anetdraw-arm64'
     return 'anetdraw-x64'
