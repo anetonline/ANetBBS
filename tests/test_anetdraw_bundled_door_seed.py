@@ -69,13 +69,13 @@ class AnetdrawBinaryNameTests(unittest.TestCase):
         with patch.object(os, 'name', 'posix'), patch.object(sys, 'platform', 'linux'):
             self.assertTrue(_bundled_door_runs_here(sims))
 
-    def test_vendored_builds_are_all_v031(self):
+    def test_vendored_builds_are_all_v032(self):
         for name in ('anetdraw-x64', 'anetdraw-arm64', 'anetdraw-win64.exe',
                      'anetdraw-freebsd-x64'):
             path = REPO_ROOT / 'vendor' / 'games' / 'anetdraw' / name
             if not path.is_file():
                 self.skipTest('vendor/ not present (Docker CI image)')
-            self.assertIn(b'v0.3.1', path.read_bytes(), name)
+            self.assertIn(b'v0.3.2', path.read_bytes(), name)
 
     def test_aarch64_picks_arm64_binary(self):
         from anetbbs.web_app import _anetdraw_binary_name

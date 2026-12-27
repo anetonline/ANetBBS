@@ -135,6 +135,15 @@ if [[ "${1:-}" == "--uninstall" ]]; then
         systemctl stop    "$svc" 2>/dev/null || true
         systemctl disable "$svc" 2>/dev/null || true
         rm -f "/etc/systemd/system/${svc}.service"
+        # The drop-ins update.sh manages. A sysop's own overrides (systemctl
+        # edit) stay; the folder goes only when nothing else is left in it.
+        _dropins="/etc/systemd/system/${svc}.service.d"
+        if [ -d "$_dropins" ]; then
+            rm -f "$_dropins/10-security-hardening.conf" "$_dropins/20-anetbbs-hardening-v2.conf" \
+                  "$_dropins/20-door-write-paths.conf" "$_dropins/20-nonewprivileges-override.conf"
+            rmdir "$_dropins" 2>/dev/null \
+                || warn "Kept $_dropins: it holds files ANetBBS didn't write (your own overrides)."
+        fi
     done
     systemctl daemon-reload
 
@@ -2517,6 +2526,13 @@ WantedBy=multi-user.target
 SVCEOF
 ok "anetbbs-binkp.service"
 fi
+
+# The units above carry the door write folders themselves. A
+# 20-door-write-paths.conf left by an earlier install's update.sh would
+# add that install's DOOR_WRITE_PATHS on top, so drop it; update.sh
+# writes it again from this install's .env.
+rm -f /etc/systemd/system/anetbbs.service.d/20-door-write-paths.conf \
+      /etc/systemd/system/anetbbs-web.service.d/20-door-write-paths.conf
 
 # ─── Reload and start ─────────────────────────────────────────────────────────
 systemctl daemon-reload
