@@ -1,10 +1,10 @@
-ANetBBS v1.2.9 -- Full Release!
--------------------------------
+ANetBBS v1.2.10 -- Full Release!
+--------------------------------
 Modern multi-node BBS: telnet, SSH,
 rlogin, FTP & PETSCII (C64/128) --
 plus a nice graphical web UI! One user
 base. FidoNet BinkP/QWK echomail, MRC
 chat, LORD + DOOM/Duke3D in-browser.
-NEW: native Windows version -- service,
-installer & tray Control Center!
+NEW: native macOS (Apple Silicon),
+plus Windows & FreeBSD versions!
 github.com/anetonline -- By StingRay
