@@ -13,7 +13,8 @@ with `sudo` never invoked once.
 
 > **On FreeBSD?** This guide's installer is for Linux. See
 > [Try it without root](INSTALL-FREEBSD-MANUAL.md#try-it-without-root)
-> instead.
+> instead. **On a Mac?** See
+> [Try it without root](INSTALL-MACOS-MANUAL.md#try-it-without-root).
 
 ## What "no root" actually gets you — and what it doesn't
 

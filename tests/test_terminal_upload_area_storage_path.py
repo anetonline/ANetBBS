@@ -143,7 +143,9 @@ class TerminalUploadStoragePathTests(unittest.TestCase):
             self.assertEqual(len(records), 1)
             record = records[0]
             self.assertTrue(record.is_public)
-            self.assertEqual(record.file_path, str(destination))
+            # Resolved: on macOS the temp folder is under /var, a link to
+            # /private/var, and the stored path is the resolved one.
+            self.assertEqual(os.path.realpath(record.file_path), os.path.realpath(destination))
             self.assertEqual(record.original_filename, name)
             self.assertEqual(record.uploader_id, self.user_id)
             self.assertEqual(record.file_area_id, self.area_id)
@@ -179,9 +181,10 @@ class TerminalUploadStoragePathTests(unittest.TestCase):
             record = records[0]
             self.assertTrue(record.is_public)
             self.assertEqual(record.original_filename, 'notes.txt')
-            self.assertTrue(record.file_path.startswith(str(self.generic_uploads)))
+            self.assertTrue(os.path.realpath(record.file_path).startswith(
+                os.path.realpath(self.generic_uploads) + os.sep))
             destination = Path(record.file_path)
-            self.assertEqual(destination.parent, self.generic_uploads)
+            self.assertEqual(destination.parent.resolve(), Path(self.generic_uploads).resolve())
             self.assertEqual(destination.name, record.filename)
             self.assertEqual(destination.suffix, '.txt')
             self.assertTrue(destination.is_file())

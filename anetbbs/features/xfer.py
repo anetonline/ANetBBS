@@ -2,10 +2,11 @@
 """
 Terminal file transfer via ZMODEM, XMODEM, and YMODEM.
 
-Linux: lrzsz (apt install lrzsz)
+Linux, FreeBSD and macOS: lrzsz (apt / pkg / brew install lrzsz)
   sz / rz  — ZMODEM send / receive
   sb / rb  — YMODEM (batch) send / receive
   sx / rx  — XMODEM send / receive
+  Homebrew keeps lrzsz's own l-prefixed names (lsb, lrx, ...); see _lrzsz().
 
 Windows: lrzsz has no Windows build, so Synchronet's SEXYZ does all three
 (sexyz.exe, which Setup downloads into the install folder's sexyz folder). On
@@ -35,6 +36,7 @@ import logging
 import os
 import shutil
 import socket
+import sys
 import tempfile
 
 logger = logging.getLogger(__name__)
@@ -75,10 +77,30 @@ _SEXYZ = {
     'xmodem': ('sx', 'rx', []),
 }
 
-# Why no protocol is offered, for callers.
-MISSING_HINT = ('sexyz.exe is missing: run ANetBBS Setup again with file transfers '
-                'ticked, or use the web site or FTP'
-                if IS_WINDOWS else 'sysop must install lrzsz: apt install lrzsz')
+def _missing_hint(platform=None):
+    """Why no protocol is offered, for callers: the install command for
+    this system."""
+    if IS_WINDOWS:
+        return ('sexyz.exe is missing: run ANetBBS Setup again with file transfers '
+                'ticked, or use the web site or FTP')
+    platform = sys.platform if platform is None else platform
+    if platform == 'darwin':
+        return 'sysop must install lrzsz: brew install lrzsz'
+    if platform.startswith('freebsd'):
+        return 'sysop must install lrzsz: pkg install lrzsz'
+    return 'sysop must install lrzsz: apt install lrzsz'
+
+
+MISSING_HINT = _missing_hint()
+
+
+def _lrzsz(name):
+    """Path of an lrzsz program. Debian and Ubuntu install them as sz, sb,
+    sx, rz, rb and rx. lrzsz's own install (Homebrew on macOS) keeps its
+    l prefix (lsz, lsb, lsx, lrz, lrb, lrx), adding at most sz and rz.
+    Each program drops a leading l and picks its protocol from the rest of
+    its name (lsz.c / lrz.c), so lsb is sb."""
+    return shutil.which(name) or shutil.which('l' + name)
 
 
 def _sexyz_path():
@@ -98,15 +120,15 @@ def available_protocols():
     if IS_WINDOWS:
         return list(_SEXYZ) if _sexyz_path() else []
     return [k for k in ('zmodem', 'ymodem', 'xmodem')
-            if shutil.which(_PROTOCOLS[k]['send_bin'])
-            and shutil.which(_PROTOCOLS[k]['recv_bin'])]
+            if _lrzsz(_PROTOCOLS[k]['send_bin'])
+            and _lrzsz(_PROTOCOLS[k]['recv_bin'])]
 
 
 def _tool_path(protocol, sending):
     if IS_WINDOWS:
         return _sexyz_path()
     cfg = _PROTOCOLS.get(protocol) or _PROTOCOLS['zmodem']
-    return shutil.which(cfg['send_bin'] if sending else cfg['recv_bin'])
+    return _lrzsz(cfg['send_bin'] if sending else cfg['recv_bin'])
 
 
 class _SocketTransfer:

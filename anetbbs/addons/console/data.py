@@ -303,15 +303,75 @@ def _rcd_log(name, lines):
         return [f'Cannot read {path}: {exc}']
 
 
+def _launchd_services():
+    """macOS: the anetbbs LaunchDaemons, from `launchctl print` (which
+    needs no root)."""
+    from anetbbs import launchd
+    rows = []
+    for unit in launchd.SERVICES:
+        if not launchd.installed(unit):
+            continue
+        info = launchd.status(unit)
+        pid = info['pid']
+        memory = since = ''
+        if pid:
+            try:
+                import psutil
+                memory = fmt_bytes(psutil.Process(pid).memory_info().rss)
+            except Exception:
+                pass
+            started = launchd.started_at(pid)
+            if started:
+                since = datetime.fromtimestamp(started).strftime('%Y-%m-%d %H:%M:%S')
+        if pid:
+            active, sub = 'active', 'running'
+        elif info['loaded']:
+            # Loaded with no process: launchd is holding it back between
+            # restarts (KeepAlive's throttle) after it exited.
+            active, sub = 'activating', 'auto-restart'
+        else:
+            active, sub = 'inactive', 'dead'
+        rows.append({
+            'unit': unit,
+            'description': launchd.description(unit),
+            'active': active,
+            'sub': sub,
+            'pid': str(pid) if pid else '',
+            'memory': memory,
+            'since': since,
+        })
+    if not rows:
+        return [], 'No anetbbs LaunchDaemons are installed.'
+    return sorted(rows, key=lambda r: r['unit']), None
+
+
+def _launchd_log(unit, lines):
+    from anetbbs import launchd
+    if unit not in launchd.SERVICES:
+        return ['Invalid service name.']
+    path = launchd.log_path(unit)
+    try:
+        return launchd.tail(path, lines=int(lines)).splitlines()
+    except FileNotFoundError:
+        return [f'No log yet at {path}.']
+    except PermissionError:
+        return [f'Cannot read {path}: run the console with sudo, as an admin account, '
+                'or as the _anetbbs account.']
+    except OSError as exc:
+        return [f'Cannot read {path}: {exc}']
+
+
 def list_services():
     """Returns (rows, message). rows is a list of dicts; message is set
     when systemd is unavailable (Docker) or the query failed. On Windows
     the rows are the ANetBBS service's programs; on FreeBSD its rc.d
-    services."""
+    services; on macOS its LaunchDaemons."""
     if os.name == 'nt':
         return _windows_services()
     if runtime() == 'rcd':
         return _rcd_services()
+    if runtime() == 'launchd':
+        return _launchd_services()
     if not shutil.which('systemctl'):
         return [], 'systemd is not available on this host.'
     try:
@@ -361,6 +421,8 @@ def service_journal(unit, lines=200):
         return _windows_log(unit, lines)
     if runtime() == 'rcd':
         return _rcd_log(unit, lines)
+    if runtime() == 'launchd':
+        return _launchd_log(unit, lines)
     if not shutil.which('journalctl'):
         return ['journalctl is not available on this host.']
     try:

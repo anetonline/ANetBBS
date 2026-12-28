@@ -228,7 +228,7 @@ class AddonsInstallTests(unittest.TestCase):
         self.assertEqual(data['installed'], 4)
         self.assertEqual(data['skipped'], 0)
         from anetbbs.runtime import RUNTIME, restart_command
-        self.assertIn(restart_command('anetbbs') if RUNTIME == 'rcd' else 'anetbbs.service',
+        self.assertIn(restart_command('anetbbs') if RUNTIME in ('rcd', 'launchd') else 'anetbbs.service',
                       data['restart_hint'])
 
         root = self._enhanced_root()

@@ -433,6 +433,9 @@ def _local_releases(cfg):
 
 
 # Where the panel can't run the upgrade itself, the page says what does.
+# The release's own updater the root wrapper runs, per system.
+UPDATER = {'rcd': 'update-freebsd.sh', 'launchd': 'update-macos.sh'}
+
 MANUAL_UPDATE = {
     'windows': ('On Windows, install updates from the ANetBBS Control Center on '
                 'the BBS computer: Services -> Check for updates. Windows asks an '
@@ -460,7 +463,7 @@ def index():
                            newer=newer,
                            rollback_candidates=[],   # web rollback disabled (see rollback())
                            manual_update=MANUAL_UPDATE.get(_RUNTIME),
-                           updater='update-freebsd.sh' if _RUNTIME == 'rcd' else 'update.sh')
+                           updater=UPDATER.get(_RUNTIME, 'update.sh'))
 
 
 @upgrades_admin_bp.route('/check', methods=['POST'])
@@ -632,9 +635,10 @@ def install():
         return jsonify({'ok': False,
                         'error': 'already at or ahead of upstream'}), 409
 
-    # FreeBSD (rcd) upgrades like systemd installs: sudo runs the root-owned
-    # wrapper (deploy/freebsd/run_upgrade.sh), which runs update-freebsd.sh.
-    if _RUNTIME not in ('systemd', 'rcd'):
+    # FreeBSD (rcd) and macOS (launchd) upgrade like systemd installs: sudo
+    # runs the root-owned wrapper (deploy/freebsd/ or deploy/macos/
+    # run_upgrade.sh), which runs that system's update script.
+    if _RUNTIME not in ('systemd', 'rcd', 'launchd'):
         return _install_container(target, upstream)
 
     wrapper = _wrapper_path(cfg)

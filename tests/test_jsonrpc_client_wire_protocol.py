@@ -35,6 +35,20 @@ from anetbbs.games.jsonrpc_client import (
 )
 
 
+def _pipe():
+    """os.pipe() for these tests. When another test in the same run has
+    patched in eventlet, a reader it left waiting on a pipe that was then
+    closed stays registered under that file number, and the next pipe that
+    reuses the number is refused ("Second simultaneous read"). eventlet
+    clears it for files it opens itself; a pipe needs telling."""
+    r, w = os.pipe()
+    if 'eventlet' in sys.modules:
+        from eventlet import hubs
+        hubs.notify_opened(r)
+        hubs.notify_opened(w)
+    return r, w
+
+
 class _RecordingServer:
     """A minimal real TCP server that records every packet it receives
     and can be scripted to send canned responses. Speaks the real
@@ -541,7 +555,7 @@ class LineReaderTests(unittest.TestCase):
     recovers them."""
 
     def test_readline_blocking_returns_only_the_first_line(self):
-        r, w = os.pipe()
+        r, w = _pipe()
         try:
             os.write(w, b'{"a":1}\n{"b":2}\n')
             reader = _LineReader(r)
@@ -551,7 +565,7 @@ class LineReaderTests(unittest.TestCase):
             os.close(w)
 
     def test_pop_buffered_lines_recovers_a_line_already_absorbed_by_an_earlier_read(self):
-        r, w = os.pipe()
+        r, w = _pipe()
         try:
             os.write(w, b'{"a":1}\n{"b":2}\n')
             reader = _LineReader(r)
@@ -564,7 +578,7 @@ class LineReaderTests(unittest.TestCase):
             os.close(r)
 
     def test_pop_buffered_lines_empty_when_nothing_buffered(self):
-        r, w = os.pipe()
+        r, w = _pipe()
         try:
             reader = _LineReader(r)
             self.assertEqual(reader.pop_buffered_lines(), [])
@@ -573,7 +587,7 @@ class LineReaderTests(unittest.TestCase):
             os.close(w)
 
     def test_pop_ready_lines_returns_none_on_eof(self):
-        r, w = os.pipe()
+        r, w = _pipe()
         os.close(w)
         try:
             reader = _LineReader(r)
@@ -608,7 +622,7 @@ class RunListenSessionTests(unittest.TestCase):
         is appended to the SAME os.write() call as the config line --
         used to reproduce the exact same-read() race the config+first-
         command case hits in real usage."""
-        r, w = os.pipe()
+        r, w = _pipe()
         args = {'host': self.server.host, 'port': self.server.port,
                'scope': 'S', 'updates_file': self.updates_file}
         os.write(w, (json.dumps(args) + '\n').encode() + extra_first_write)

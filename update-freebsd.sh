@@ -265,10 +265,10 @@ for src_door in "$src_root"/*/; do
                 echo "  doors/$name/$fname: bundled program is for $(kind "$sf")-- installed one ($(kind "$df")) kept"
                 continue
             fi
-            cp -- "$sf" "$df" && chmod 755 -- "$df"
+            cp -- "$sf" "$df" && chmod 755 "$df"
         else
             cp -- "$sf" "$df"
-            case "$fname" in *.sh) chmod 755 -- "$df" ;; esac
+            case "$fname" in *.sh) chmod 755 "$df" ;; esac
         fi
         echo "  updated doors/$name/$fname"; changed=1
     done

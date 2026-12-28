@@ -18,6 +18,7 @@ All five paths land on the same BBS; pick whichever fits your box.
 | Linux, but no root/sudo access       | [`docs/01b-no-root-install.md`](docs/01b-no-root-install.md) — everything (web, telnet, SSH) using only your own account |
 | Docker (any OS)                      | [Quick install (Docker)](#quick-install-docker) below |
 | Windows                              | [`docs/INSTALL-WINDOWS.md`](docs/INSTALL-WINDOWS.md) — native Windows installer, or WSL2 / Docker Desktop |
+| macOS (Apple Silicon)                | [`docs/INSTALL-MACOS.md`](docs/INSTALL-MACOS.md) — `install-macos.sh` with Homebrew and launchd |
 | FreeBSD                              | [`docs/INSTALL-FREEBSD.md`](docs/INSTALL-FREEBSD.md) — `install-freebsd.sh`, rc.d services, and every admin task from the command line, or [by hand](docs/INSTALL-FREEBSD-MANUAL.md), step by step |
 
 ## Quick install (Linux)
@@ -303,6 +304,7 @@ what each command actually does, and troubleshooting).
 - [`docs/INSTALL-WINDOWS.md`](docs/INSTALL-WINDOWS.md) — Windows install guide (native installer, WSL2, Docker Desktop)
 - [`docs/INSTALL-FREEBSD.md`](docs/INSTALL-FREEBSD.md) — FreeBSD install guide, plus every admin task from the command line
 - [`docs/INSTALL-FREEBSD-MANUAL.md`](docs/INSTALL-FREEBSD-MANUAL.md) — what the FreeBSD installer does, and how to do it by hand
+- [`docs/INSTALL-MACOS.md`](docs/INSTALL-MACOS.md) — macOS (Apple Silicon) install guide, and why Intel Macs aren't supported
 - [`docs/PORTS.md`](docs/PORTS.md) — every port the BBS uses
 - [`docs/SECURITY.md`](docs/SECURITY.md) — security defaults + production hardening
 - [`docs/CHANGELOG.md`](docs/CHANGELOG.md) — version history

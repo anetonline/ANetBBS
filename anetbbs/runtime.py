@@ -1,8 +1,8 @@
 """Which service manager runs this install.
 
 ANETBBS_RUNTIME names it when set: the Docker images and the Windows
-service set it. Otherwise it's systemd on Linux and rc.d (daemon(8)
-under rc.subr) on FreeBSD.
+service set it. Otherwise it's systemd on Linux, rc.d (daemon(8)
+under rc.subr) on FreeBSD and launchd on macOS.
 """
 import os
 import sys
@@ -14,7 +14,11 @@ def detect(environ=None, platform=None):
     value = environ.get('ANETBBS_RUNTIME')
     if value:
         return value
-    return 'rcd' if platform.startswith('freebsd') else 'systemd'
+    if platform.startswith('freebsd'):
+        return 'rcd'
+    if platform == 'darwin':
+        return 'launchd'
+    return 'systemd'
 
 
 RUNTIME = detect()
@@ -36,6 +40,9 @@ def restart_command(unit='anetbbs', runtime=None, *, translate=None):
         if translate is not None:
             return translate('admin.settings.restart.rcd', '{command} (as root)', command=command)
         return f'{command} (as root)'
+    if runtime == 'launchd':
+        from .launchd import service_target
+        return f'sudo launchctl kickstart -k {service_target(unit)}'
     if runtime == 'windows':
         instruction = 'Restart BBS in the ANetBBS Control Center'
         return translate('admin.settings.restart.windows', instruction) if translate else instruction

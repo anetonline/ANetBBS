@@ -156,6 +156,50 @@ class AnetdrawBinaryNameTests(unittest.TestCase):
             self.assertTrue(_bundled_door_runs_here(linux_sysv))
             self.assertTrue(_bundled_door_runs_here(linux_gnu))
 
+    def test_macos_skips_every_elf_program(self):
+        from anetbbs.web_app import _bundled_door_runs_here
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+
+        def prog(name, data):
+            path = os.path.join(tmp.name, name)
+            with open(path, 'wb') as f:
+                f.write(data)
+            return {'game_type': 'door_native', 'executable_path': path}
+
+        elf = b'\x7fELF\x02\x01\x01'
+        linux = prog('anetsims', elf + b'\x00' * 13)
+        freebsd = prog('anetdraw-freebsd-x64', elf + b'\x09' + b'\x00' * 12)
+        macho = prog('anetdraw-macos', b'\xcf\xfa\xed\xfe\x0c\x00\x00\x01' + b'\x00' * 8)
+        script = prog('anetbbs-cfg', b'#!/usr/bin/env python3\n')
+        missing = {'game_type': 'door_native', 'executable_path': os.path.join(tmp.name, 'nope')}
+        with patch.object(os, 'name', 'posix'), patch.object(sys, 'platform', 'darwin'):
+            self.assertFalse(_bundled_door_runs_here(linux))
+            self.assertFalse(_bundled_door_runs_here(freebsd))
+            self.assertTrue(_bundled_door_runs_here(macho))
+            self.assertTrue(_bundled_door_runs_here(script))
+            self.assertTrue(_bundled_door_runs_here(missing))
+
+    def test_macos_never_picks_a_linux_anetdraw(self):
+        from anetbbs.web_app import _anetdraw_binary_name
+        for machine in ('arm64', 'x86_64'):
+            with patch.object(os, 'name', 'posix'), patch.object(sys, 'platform', 'darwin'), \
+                    patch('platform.machine', return_value=machine):
+                self.assertEqual(_anetdraw_binary_name(), 'anetdraw-macos', machine)
+
+    def test_vendored_macos_build_is_universal(self):
+        # One Mach-O "fat" file holding an arm64 and an x86_64 program.
+        path = REPO_ROOT / 'vendor' / 'games' / 'anetdraw' / 'anetdraw-macos'
+        if not path.is_file():
+            self.skipTest('vendor/ not present (Docker CI image)')
+        data = path.read_bytes()
+        self.assertEqual(data[:4], b'\xca\xfe\xba\xbe')          # FAT_MAGIC, big-endian
+        count = int.from_bytes(data[4:8], 'big')
+        cputypes = {int.from_bytes(data[8 + 20 * i:12 + 20 * i], 'big') for i in range(count)}
+        self.assertEqual(cputypes, {0x0100000C, 0x01000007})   # CPU_TYPE_ARM64, CPU_TYPE_X86_64
+        self.assertIn(b'v0.3.2', data)
+        self.assertTrue(os.access(path, os.X_OK))
+
     def test_vendored_freebsd_build_is_a_freebsd_x86_64_program(self):
         path = REPO_ROOT / 'vendor' / 'games' / 'anetdraw' / 'anetdraw-freebsd-x64'
         if not path.is_file():

@@ -345,8 +345,9 @@ class ServicesView(Vertical):
                            'python -m anetbbs.winsvc restart <unit> as an administrator'
                            if os.name == 'nt' else
                            'Read-only view. To restart a service: '
-                           + ('service <name> restart, as root' if data.runtime() == 'rcd'
-                              else 'sudo systemctl restart <unit>'))
+                           + {'rcd': 'service <name> restart, as root',
+                              'launchd': 'sudo launchctl kickstart -k system/<name>'}
+                           .get(data.runtime(), 'sudo systemctl restart <unit>'))
         self.query_one('#svc-note', Static).update(note)
 
     def action_refresh(self):

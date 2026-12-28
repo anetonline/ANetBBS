@@ -15,6 +15,8 @@ This page covers the full-featured `install.sh` path on Linux with
 >   installer (requirements below), or WSL2 / Docker Desktop.
 > - **On FreeBSD?** See **[INSTALL-FREEBSD.md](INSTALL-FREEBSD.md)** —
 >   `install-freebsd.sh`, in the same release archive.
+> - **On a Mac?** See **[INSTALL-MACOS.md](INSTALL-MACOS.md)** —
+>   `install-macos.sh`, in the same release archive (Apple Silicon only).
 >
 > The rest of this page assumes Linux with `sudo`.
 

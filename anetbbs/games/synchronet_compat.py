@@ -1579,23 +1579,29 @@ function file_getname(p) {
 // reference asset files with inconsistent case, which only breaks on a
 // real case-sensitive filesystem (every Linux install, including
 // ANetBBS) -- LORD2's own l2lib.js getfname() calls this specifically
-// to work around that. An exact-case match short-circuits the
-// directory scan (the common case -- most files ARE already correctly
-// cased).
+// to work around that. The folder is always read, because on a
+// case-insensitive disk (macOS, Windows) a wrong-case path exists too and
+// the on-disk spelling is still the answer.
 function file_getcase(p) {
-    try {
-        if (_fs.existsSync(p)) return String(p);
-        var dir = _path.dirname(String(p));
-        var base = _path.basename(String(p));
-        var wantLower = base.toLowerCase();
-        var entries = _fs.readdirSync(dir);
-        for (var i = 0; i < entries.length; i++) {
-            if (entries[i].toLowerCase() === wantLower) {
-                return _path.join(dir, entries[i]);
-            }
+    // The name as it is on disk. Read the folder even when p exists: on a
+    // case-insensitive disk (macOS, Windows) a wrong-case p exists too, and
+    // Synchronet (xpdev getfilecase) still returns the on-disk spelling.
+    var dir = _path.dirname(String(p));
+    var base = _path.basename(String(p));
+    var entries;
+    try { entries = _fs.readdirSync(dir); }
+    catch (e) {
+        try { return _fs.existsSync(p) ? String(p) : undefined; }
+        catch (e2) { return undefined; }
+    }
+    if (entries.indexOf(base) !== -1) return String(p);
+    var wantLower = base.toLowerCase();
+    for (var i = 0; i < entries.length; i++) {
+        if (entries[i].toLowerCase() === wantLower) {
+            return _path.join(dir, entries[i]);
         }
-        return undefined;
-    } catch (e) { return undefined; }
+    }
+    return undefined;
 }
 function file_touch(p, atime, mtime) {
     // Synchronet's file_touch updates the mtime (and creates the file
