@@ -1,31 +1,35 @@
 {% extends "base.html" %}
 
-{% block title %}System Settings - Admin{% endblock %}
+{% block title %}{{ t('admin.settings.system_settings_admin', "System Settings - Admin") }}{% endblock %}
 
 {% block content %}
 <div class="bbs-header">
-    <h1><i class="bi bi-gear"></i> System Settings</h1>
+    <h1><i class="bi bi-gear"></i> {{ t('admin.settings.system_settings', 'System Settings') }}</h1>
 </div>
 
 <p class="text-muted">
-  Editable settings persist to <code>{{ config_info.ENV_FILE }}</code>. Changes
-  marked <span class="badge bg-warning text-dark">restart</span> require
-  <code>{{ restart_cmd('anetbbs') }}</code>
-  (and the other affected services) to take effect.
+  {{ t('admin.settings.editable_settings_persist_to', 'Editable settings persist to') }}
+  <code>{{ env_path }}</code>{{ t('admin.settings.changes_marked', '. Changes marked') }}
+  <span class="badge bg-warning text-dark">{{ t('admin.settings.restart', 'restart') }}</span>
+  {{ t('admin.settings.restart_hint', 'require restarting the BBS and any other affected services.') }}
+  <code>{{ restart_cmd('anetbbs', translate=t) }}</code>
 </p>
 
 <div class="row g-3">
   <div class="col-lg-6">
     <div class="card">
-      <div class="card-header"><i class="bi bi-pencil"></i> Editable Settings</div>
+      <div class="card-header"><i class="bi bi-pencil"></i> {{ t('admin.settings.editable_settings', 'Editable Settings') }}</div>
       <div class="card-body">
         <form method="post">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <p class="small text-muted">{{ t('admin.settings.boolean_values', 'For on/off settings, use true to enable and false to disable.') }}</p>
+          <p class="small text-muted">{{ t('admin.settings.saved_values', 'Blank fields keep their saved values. '
+              'Deployment settings can override the values saved here.') }}</p>
           {% for s in editable %}
           <div class="mb-2">
             <label class="form-label small mb-1" for="{{ s.key }}">
               {{ s.label }}
-              {% if s.requires_restart %}<span class="badge bg-warning text-dark ms-1">{% if s.key == 'WEB_TERMINAL_MODE' %}{{ t('terminal.mode.restart_web', 'restart web') }}{% else %}restart{% endif %}</span>{% endif %}
+              {% if s.requires_restart %}<span class="badge bg-warning text-dark ms-1">{% if s.key == 'WEB_TERMINAL_MODE' %}{{ t('terminal.mode.restart_web', 'restart web') }}{% else %}{{ t('admin.settings.restart', 'restart') }}{% endif %}</span>{% endif %}
             </label>
             {% if s.kind == 'select' %}
             <select id="{{ s.key }}" name="{{ s.key }}" class="form-select form-select-sm">
@@ -35,7 +39,7 @@
             </select>
             {% else %}
             <input id="{{ s.key }}" type="{{ s.kind }}" name="{{ s.key }}" class="form-control form-control-sm"
-                   value="{{ s.value }}" placeholder="(empty)">
+                   value="{{ s.value }}" placeholder="{{ t('admin.settings.empty', '(empty)') }}">
             {% endif %}
             {% if s.key == 'WEB_TERMINAL_MODE' %}
             <div class="small mt-1" id="anetterm-policy">
@@ -53,7 +57,7 @@
           </div>
           {% endfor %}
           <button type="submit" class="btn btn-primary mt-2">
-            <i class="bi bi-save"></i> Save Settings
+            <i class="bi bi-save"></i> {{ t('admin.settings.save_settings', 'Save Settings') }}
           </button>
         </form>
       </div>
@@ -62,14 +66,21 @@
 
   <div class="col-lg-6">
     <div class="card mb-3">
-      <div class="card-header"><i class="bi bi-info-circle"></i> Read-Only Configuration</div>
+      <div class="card-header"><i class="bi bi-info-circle"></i> {{ t('admin.settings.read_only_configuration', 'Read-Only Configuration') }}</div>
       <div class="card-body">
         <table class="table table-sm mb-0">
           <tbody>
-            {% for key, value in config_info.items() %}
+            {% for key, (label, value) in config_info.items() %}
             <tr>
-              <th class="small">{{ key }}</th>
-              <td class="small">{{ value }}</td>
+              <th class="small" scope="row">
+                {{ t('admin.settings.read_only.' ~ (key | lower), label) }}
+                <code class="d-block text-muted">{{ key }}</code>
+              </th>
+              <td class="small">
+                {% if value is sameas true %}{{ t('admin.settings.enabled', 'Enabled') }}
+                {% elif value is sameas false %}{{ t('admin.settings.disabled', 'Disabled') }}
+                {% else %}{{ value if value is not none else t('admin.settings.empty', '(empty)') }}{% endif %}
+              </td>
             </tr>
             {% endfor %}
           </tbody>
@@ -78,7 +89,7 @@
     </div>
 
     <div class="card">
-      <div class="card-header"><i class="bi bi-file-text"></i> Recent Log Entries (last 100)</div>
+      <div class="card-header"><i class="bi bi-file-text"></i> {{ t('admin.settings.recent_log_entries_last_100', 'Recent Log Entries (last 100)') }}</div>
       <div class="card-body p-0">
         <pre style="background:var(--theme-bg-dark);color:var(--theme-primary);font-size:0.7rem;max-height:380px;overflow-y:auto;padding:10px;margin:0;">{% for line in log_lines %}{{ line | e }}{% endfor %}</pre>
       </div>
