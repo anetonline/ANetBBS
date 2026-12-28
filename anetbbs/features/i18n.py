@@ -592,7 +592,7 @@ DEFAULT_TRANSLATIONS = {
         'admin.settings.option.ftp_anon_enabled': 'Permitir acceso anónimo por FTP (true/false)',
         'admin.settings.option.ftp_banner': 'Mensaje de bienvenida de FTP',
         'admin.settings.option.ftp_enabled': 'Activar FTP (true/false)',
-        'admin.settings.option.ftp_pasv_ports': 'Rango de puertos pasivos de FTP (p. ej., 40000–40050)',
+        'admin.settings.option.ftp_pasv_ports': 'Rango de puertos pasivos de FTP (p. ej., 40000-40050)',
         'admin.settings.option.ftp_port': 'Puerto de FTP (el 21 requiere CAP_NET_BIND_SERVICE)',
         'admin.settings.option.ftp_root_dir': 'Directorio raíz de FTP (árbol de enlaces simbólicos)',
         'admin.settings.option.ftp_tls_certfile': 'Ruta del certificado TLS de FTP (en blanco para FTP sin cifrado)',
