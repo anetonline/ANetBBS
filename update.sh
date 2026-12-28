@@ -61,6 +61,12 @@ INSTALL_DIR=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --install-dir)
+            # Without a path, `shift 2` fails and leaves $# at 1, so the
+            # loop never ends (100% CPU, as root). Refuse instead.
+            if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
+                fail "--install-dir needs a path, e.g. --install-dir /opt/anetbbs"
+                exit 1
+            fi
             INSTALL_DIR="$2"; shift 2 ;;
         *)
             fail "Unknown argument: $1"

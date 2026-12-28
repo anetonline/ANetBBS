@@ -1,4 +1,4 @@
-ANetBBS Console v1.0.0
+ANetBBS Console v1.0.1
 Requires ANetBBS core v1.1.86 or later.
 
 A full-screen sysop console for a shell on the BBS host (SSH or local).

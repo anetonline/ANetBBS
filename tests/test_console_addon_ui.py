@@ -192,3 +192,52 @@ def test_log_view_filters_by_level(flask_app):
             logs.min_level = 'ERROR'
             assert logs.matches(lines[0]) and not logs.matches(lines[-1])
     _run(go())
+
+
+def test_dashboard_ticks_refresh_nodes_not_totals(flask_app, monkeypatch):
+    """Idle cost: the totals count whole tables, so a dashboard tick must
+    not rerun them; the node table must change cells in place, not be
+    rebuilt every tick. Both ran every 2 s before and kept an idle
+    console near a third of a core on a big live board."""
+    import anetbbs.monitor.app as monitor_app
+    from textual.widgets import DataTable
+    calls = {'stats': 0, 'clear': 0}
+    real_stats = monitor_app.fetch_stats
+
+    def counting_stats():
+        calls['stats'] += 1
+        return real_stats()
+    monkeypatch.setattr(monitor_app, 'fetch_stats', counting_stats)
+    real_clear = DataTable.clear
+
+    def counting_clear(self, *a, **k):
+        if self.id == 'nodes':
+            calls['clear'] += 1
+        return real_clear(self, *a, **k)
+    monkeypatch.setattr(DataTable, 'clear', counting_clear)
+
+    monkeypatch.setattr(ConsoleApp, 'DASH_REFRESH', 0.2)
+
+    async def go():
+        app = ConsoleApp(flask_app)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await _settle(pilot, app, 0.6)
+            first = dict(calls)
+            from anetbbs.models import db, NodeActivity
+            with flask_app.app_context():
+                NodeActivity.query.filter_by(slot=1).one().action = 'Playing LORD'
+                db.session.commit()
+            await pilot.pause(2.0)
+            await app.workers.wait_for_complete()
+            await pilot.pause(0.1)
+            nodes = app.query_one('#nodes', DataTable)
+            assert 'Playing LORD' in str(nodes.get_row_at(0)[4])
+            assert nodes.row_count == 4
+            # ~10 ticks: totals not rerun, table changed in place.
+            assert calls['stats'] == first['stats'], calls
+            assert calls['clear'] == first['clear'], calls
+            # A manual refresh still reruns the totals.
+            await pilot.press('r')
+            await _settle(pilot, app)
+            assert calls['stats'] == first['stats'] + 1, calls
+    _run(go())

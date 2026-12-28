@@ -12,6 +12,7 @@ remain the right choice for screen-reader users.
 """
 import json
 import os
+import time
 
 from rich.text import Text
 from textual import on
@@ -152,48 +153,82 @@ class DashboardView(Vertical):
 
     def on_mount(self):
         t = self.query_one('#nodes', DataTable)
-        for label, width in (('Node', 4), ('User', 16), ('Via', 6), ('From', 15),
-                             ('Doing', 30), ('Online', 7), ('Idle', 5)):
-            t.add_column(label, width=width)
+        self._c_cols = [t.add_column(label, width=width) for label, width in (
+            ('Node', 4), ('User', 16), ('Via', 6), ('From', 15),
+            ('Doing', 30), ('Online', 7), ('Idle', 5))]
         self._c_nodes = []
+        self._c_rows = {}        # row key -> (style, cells) on screen
+        self._c_shown = {}       # widget id -> last value written
+        self._c_stats = None
+        self._c_hourly = None
+
+    def _put(self, wid, value, write):
+        """Write to a widget only when its value changed: every write
+        costs a re-layout and repaint, and the dashboard refreshes every
+        couple of seconds."""
+        if self._c_shown.get(wid) != value:
+            self._c_shown[wid] = value
+            write(value)
 
     def apply(self, snap):
-        s = snap['stats']
-        self.query_one('#t-online', StatTile).set(snap['online'], f"of {snap['total_slots']} nodes")
-        self.query_one('#t-calls', StatTile).set(s['logons_today'], f"{s['logons_total']:,} total")
-        self.query_one('#t-users', StatTile).set(s['new_users_today'], f"{s['new_users_total']:,} users")
-        self.query_one('#t-posts', StatTile).set(s['posts_today'], f"{s['posts_total']:,} total")
-        self.query_one('#t-mail', StatTile).set(s['email_today'], f"{s['email_total']:,} total")
-        self.query_one('#t-files', StatTile).set(
-            s['uploads_today_files'],
-            f"{data.fmt_bytes(s['uploads_today_bytes'])} · {s['downloads_today']} dl")
-        self.query_one('#statline', Static).update(Text.from_markup(
-            f"[b]Online[/b] {snap['online']}/{snap['total_slots']}  "
-            f"[b]Calls[/b] {s['logons_today']}  [b]New[/b] {s['new_users_today']}  "
-            f"[b]Posts[/b] {s['posts_today']}  [b]Mail[/b] {s['email_today']}  "
-            f"[b]Up[/b] {s['uploads_today_files']}  [b]Dn[/b] {s['downloads_today']}"))
-        hourly = snap['hourly']
-        self.query_one('#calls-graph', Sparkline).data = hourly
-        peak = max(hourly) if hourly else 0
-        self.query_one('#graph-caption', Label).update(
-            f'{sum(hourly)} calls · peak {peak}/hour · '
-            f"{data.fmt_hms(s['time_today'])} online today")
+        # Statistics come every STATS_REFRESH seconds; node lists every tick.
+        if snap.get('stats') is not None:
+            self._c_stats = snap['stats']
+            self._c_hourly = snap['hourly']
+        s, hourly = self._c_stats, self._c_hourly
+        tile = lambda wid: (lambda v: self.query_one(wid, StatTile).set(*v))
+        self._put('t-online', (snap['online'], f"of {snap['total_slots']} nodes"), tile('#t-online'))
+        if s is not None:
+            self._put('t-calls', (s['logons_today'], f"{s['logons_total']:,} total"), tile('#t-calls'))
+            self._put('t-users', (s['new_users_today'], f"{s['new_users_total']:,} users"),
+                      tile('#t-users'))
+            self._put('t-posts', (s['posts_today'], f"{s['posts_total']:,} total"), tile('#t-posts'))
+            self._put('t-mail', (s['email_today'], f"{s['email_total']:,} total"), tile('#t-mail'))
+            self._put('t-files', (s['uploads_today_files'],
+                                  f"{data.fmt_bytes(s['uploads_today_bytes'])} · {s['downloads_today']} dl"),
+                      tile('#t-files'))
+            self._put('statline',
+                      f"[b]Online[/b] {snap['online']}/{snap['total_slots']}  "
+                      f"[b]Calls[/b] {s['logons_today']}  [b]New[/b] {s['new_users_today']}  "
+                      f"[b]Posts[/b] {s['posts_today']}  [b]Mail[/b] {s['email_today']}  "
+                      f"[b]Up[/b] {s['uploads_today_files']}  [b]Dn[/b] {s['downloads_today']}",
+                      lambda v: self.query_one('#statline', Static).update(Text.from_markup(v)))
+            self._put('calls-graph', tuple(hourly),
+                      lambda v: setattr(self.query_one('#calls-graph', Sparkline), 'data', list(v)))
+            peak = max(hourly) if hourly else 0
+            self._put('graph-caption', f'{sum(hourly)} calls · peak {peak}/hour · '
+                                       f"{data.fmt_hms(s['time_today'])} online today",
+                      lambda v: self.query_one('#graph-caption', Label).update(v))
+        self._apply_nodes(snap['nodes'])
 
+    def _apply_nodes(self, nodes):
+        """Changes only the cells that changed. Rebuilds the table only
+        when the set of slots changes (BBS_NODES edited)."""
         table = self.query_one('#nodes', DataTable)
-        row_idx = table.cursor_row
-        table.clear()
-        self._c_nodes = snap['nodes']
-        for n in self._c_nodes:
-            style = STATE_STYLE.get(n.state, '')
+        self._c_nodes = nodes
+        rows = {}
+        for n in nodes:
             if n.username:
-                cells = [str(n.slot), n.username, n.protocol, n.peer, n.doing,
-                         n.online_for, n.idle]
+                cells = (str(n.slot), n.username, n.protocol, n.peer, n.doing,
+                         n.online_for, n.idle)
             else:
-                cells = [str(n.slot), 'waiting for call', '', '', '', '', '']
-            table.add_row(*[Text(c, style=style, overflow='ellipsis', no_wrap=True)
-                            for c in cells], key=str(n.slot))
-        if self._c_nodes:
-            table.move_cursor(row=min(row_idx, len(self._c_nodes) - 1))
+                cells = (str(n.slot), 'waiting for call', '', '', '', '', '')
+            rows[str(n.slot)] = (STATE_STYLE.get(n.state, ''), cells)
+        cell = lambda style, c: Text(c, style=style, overflow='ellipsis', no_wrap=True)
+        if list(rows) != list(self._c_rows):
+            row_idx = table.cursor_row
+            table.clear()
+            for key, (style, cells) in rows.items():
+                table.add_row(*[cell(style, c) for c in cells], key=key)
+            if rows:
+                table.move_cursor(row=min(row_idx, len(rows) - 1))
+        else:
+            for key, (style, cells) in rows.items():
+                old_style, old_cells = self._c_rows[key]
+                for col, c, old in zip(self._c_cols, cells, old_cells):
+                    if c != old or style != old_style:
+                        table.update_cell(key, col, cell(style, c))
+        self._c_rows = rows
 
     def add_log_lines(self, lines):
         log = self.query_one('#recent-log', RichLog)
@@ -528,6 +563,10 @@ class ConsoleApp(App):
     ]
 
     DASH_REFRESH = 2.0
+    # The tiles' totals count whole tables (every caller, post and
+    # message ever): far too costly to rerun every couple of seconds on
+    # a big board, and they barely move. Node lists stay on DASH_REFRESH.
+    STATS_REFRESH = 30.0
     LOG_POLL = 1.0
     SERVICES_REFRESH = 5.0
 
@@ -536,6 +575,7 @@ class ConsoleApp(App):
         self.flask_app = flask_app
         self.settings = load_settings(flask_app.config)
         self.follower = None
+        self._stats_at = float('-inf')
 
     # Database calls always run here: a fresh app context per call, in
     # whatever worker thread invoked it.
@@ -631,14 +671,21 @@ class ConsoleApp(App):
     # dashboard
     def _dash_tick(self):
         if self._current() == 'dashboard' and not self.screen.is_modal:
-            self.refresh_dashboard()
+            self.refresh_dashboard(stats=False)
 
-    def refresh_dashboard(self):
-        self.run_worker(self._dash_worker, thread=True, exclusive=True, group='dash')
+    def refresh_dashboard(self, stats=True):
+        """stats=False refreshes only the node list, unless the totals
+        are older than STATS_REFRESH."""
+        now = time.monotonic()
+        if stats or now - self._stats_at >= self.STATS_REFRESH:
+            self._stats_at = now
+            stats = True
+        self.run_worker(lambda: self._dash_worker(stats), thread=True,
+                        exclusive=True, group='dash')
 
-    def _dash_worker(self):
+    def _dash_worker(self, stats=True):
         try:
-            snap = self.db(data.dashboard_snapshot)
+            snap = self.db(data.dashboard_snapshot, stats=stats)
         except Exception as exc:
             self.call_from_thread(self.notify, f'Database error: {exc}',
                                   severity='error', timeout=6)
