@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import os
+import weakref
 import re
 import textwrap
 import zlib
@@ -336,6 +337,20 @@ GMCP = bytes([201])  # Generic MUD Communication Protocol
 # bound how much an unterminated/malicious one can cost before it's
 # abandoned.
 _MAX_SB_PAYLOAD_BYTES = 2048
+
+
+_AUTH_SLOTS = weakref.WeakKeyDictionary()
+
+
+def _auth_slots():
+    """Semaphore limiting password checks running at once (see
+    BBSSession._authenticate), one per event loop."""
+    loop = asyncio.get_running_loop()
+    sem = _AUTH_SLOTS.get(loop)
+    if sem is None:
+        sem = _AUTH_SLOTS[loop] = asyncio.Semaphore(
+            max(1, min(4, os.cpu_count() or 1)))
+    return sem
 
 class BBSSession:
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
@@ -2896,10 +2911,15 @@ class BBSSession:
         for that long, and a burst of logins stacked up until SSH
         handshakes timed out. hashlib releases the GIL while hashing,
         so the thread really runs on another core.
+
+        The default hash (scrypt) needs about 32 MB per check, so at
+        most one check per CPU core runs at a time (up to 4). A login
+        rush on a 1 GB Pi would otherwise briefly use 250 MB or more.
         """
-        return await asyncio.to_thread(
-            self.user_manager.authenticate, username, password,
-            ip=self._client_ip())
+        ip = self._client_ip()
+        async with _auth_slots():
+            return await asyncio.to_thread(
+                self.user_manager.authenticate, username, password, ip=ip)
 
     async def init_session(self):
         """Initialize the session with proper telnet negotiation"""
