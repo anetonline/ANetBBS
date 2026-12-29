@@ -123,7 +123,9 @@ class UserManager:
         import ipaddress as _ipa
         from anetbbs.models import db, IpBan, IpWhitelist, AutoBanConfig
         from anetbbs.features.bbs_ui import _app
-        from anetbbs.features.rate_limit import _check as _rl_check
+        # Counted in the database: terminal callers from one address
+        # may be served by different worker processes.
+        from anetbbs.features.rate_limit import shared_check as _rl_check
 
         def _cidr_match(ip_str, cidr_list):
             try:
@@ -375,8 +377,8 @@ class UserManager:
             s.commit()
             if ip:
                 # Only failed logins count toward the auto-ban.
-                from anetbbs.features.rate_limit import _refund
-                _refund(f'terminal_login:{ip}')
+                from anetbbs.features.rate_limit import shared_refund
+                shared_refund(f'terminal_login:{ip}')
             return self._user_to_dict(user)
 
     def authenticate_by_public_key(self, username: str, fingerprint: str,
@@ -429,8 +431,8 @@ class UserManager:
             s.commit()
             if ip:
                 # Only failed logins count toward the auto-ban.
-                from anetbbs.features.rate_limit import _refund
-                _refund(f'terminal_login:{ip}')
+                from anetbbs.features.rate_limit import shared_refund
+                shared_refund(f'terminal_login:{ip}')
             return self._user_to_dict(user)
 
     def save_security_answers(self, user_id: int, qa_pairs: list) -> None:

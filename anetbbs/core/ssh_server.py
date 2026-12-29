@@ -388,13 +388,19 @@ async def start_ssh_server(host, port, key_file, bbs_config):
     Returns:
         The asyncssh server object.
     """
+    server = await asyncssh.create_server(
+        _BBSSshServer, host=host, port=port,
+        **ssh_server_options(key_file, bbs_config))
+    logger.info('SSH server started on %s:%d', host, port)
+    return server
+
+
+def ssh_server_options(key_file, bbs_config):
+    """The asyncssh settings for every BBS SSH connection, shared by the
+    listener above and by terminal workers (start_ssh_on_socket)."""
     key_path = _ensure_host_key(key_file)
     ed25519_key_path = _ensure_ed25519_host_key(key_file)
-
-    server = await asyncssh.create_server(
-        _BBSSshServer,
-        host=host,
-        port=port,
+    return dict(
         server_host_keys=[key_path, ed25519_key_path],
         process_factory=_make_process_handler(bbs_config),
         encoding=None,
@@ -423,5 +429,19 @@ async def start_ssh_server(host, port, key_file, bbs_config):
         keepalive_interval=SSH_KEEPALIVE_INTERVAL_SECONDS,
         keepalive_count_max=SSH_KEEPALIVE_COUNT_MAX,
     )
-    logger.info('SSH server started on %s:%d', host, port)
-    return server
+
+
+def worker_ssh_options(key_file, bbs_config):
+    """The same settings, built once per terminal worker (host keys read
+    once, not for every caller)."""
+    return asyncssh.SSHServerConnectionOptions(
+        server_factory=_BBSSshServer,
+        **ssh_server_options(key_file, bbs_config))
+
+
+async def start_ssh_on_socket(sock, options):
+    """Run the BBS SSH server on one already-accepted connection (a
+    terminal worker's caller). The key exchange runs on this worker's
+    own CPU core. Returns when the caller has logged in; the session
+    carries on in its own tasks. `options` is from worker_ssh_options."""
+    return await asyncssh.run_server(sock, options=options)

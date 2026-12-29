@@ -70,6 +70,12 @@ class TerminalLoginRateLimitTests(unittest.TestCase):
         # one test's attempts don't bleed into another's bucket.
         from anetbbs.features.rate_limit import _buckets
         _buckets.clear()
+        # Terminal login attempts are counted in the database (shared
+        # by every terminal process); clear those too.
+        from anetbbs.models import db, RateLimitHit
+        with self.app.app_context():
+            RateLimitHit.query.delete()
+            db.session.commit()
 
     def _clear_ip_state(self):
         from anetbbs.models import db, IpBan, AutoBanConfig
@@ -148,6 +154,25 @@ class TerminalLoginRateLimitTests(unittest.TestCase):
             'termratelimituser', 'correcthorsebatterystaple', ip=ip))
         self.assertIsNone(um.authenticate('termratelimituser', 'bad', ip=ip))
         self.assertIsNone(um.authenticate('termratelimituser', 'bad', ip=ip))
+        with self.app.app_context():
+            self.assertIsNotNone(IpBan.query.filter_by(cidr=ip).first())
+
+    def test_failures_in_another_worker_process_count_too(self):
+        """With TERMINAL_WORKERS, one address's callers can land on
+        different worker processes. Their failed attempts are counted in
+        the database, so another worker's failures trip the ban here."""
+        from anetbbs.features.rate_limit import _buckets
+        from anetbbs.models import db, IpBan, RateLimitHit
+        self._clear_ip_state()          # limit 3 per window
+        ip = '192.0.2.79'
+        with self.app.app_context():
+            for _ in range(3):          # failed in another worker
+                db.session.add(RateLimitHit(key=f'terminal_login:{ip}'))
+            db.session.commit()
+        _buckets.clear()                # this process counted none
+        um = self.um_mod.UserManager()
+        self.assertIsNone(um.authenticate(
+            'termratelimituser', 'correcthorsebatterystaple', ip=ip))
         with self.app.app_context():
             self.assertIsNotNone(IpBan.query.filter_by(cidr=ip).first())
 

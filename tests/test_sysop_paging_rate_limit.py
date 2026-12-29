@@ -70,8 +70,17 @@ class SysopPagingRateLimitTests(unittest.TestCase):
         self._used_keys = set()
 
     def tearDown(self):
+        from anetbbs.models import db, RateLimitHit
         for k in self._used_keys:
             self._rl_mod._buckets.pop(k, None)
+        # The page limit is counted in the database (shared by every
+        # terminal process); clear this test's counts too.
+        with self.app.app_context():
+            if self._used_keys:
+                RateLimitHit.query.filter(
+                    RateLimitHit.key.in_(self._used_keys)).delete(
+                        synchronize_session=False)
+                db.session.commit()
 
     def _page(self, user_id, text='help'):
         from anetbbs.features import sysop_paging

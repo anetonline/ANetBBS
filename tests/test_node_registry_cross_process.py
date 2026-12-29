@@ -238,5 +238,32 @@ class NodeRegistryCrossProcessTests(unittest.TestCase):
         asyncio.run(main())
 
 
+    # -- login limits shared by every process ----------------------------
+
+    def test_login_attempts_counted_by_another_process_count_here(self):
+        """Terminal callers from one address can be served by different
+        worker processes; the auto-ban limit must count all of them."""
+        from anetbbs.features import rate_limit
+        from anetbbs.models import db, RateLimitHit
+        key = 'terminal_login:203.0.113.9'
+        with self.app.app_context():
+            RateLimitHit.query.filter_by(key=key).delete()
+            for _ in range(3):              # three tries in another worker
+                db.session.add(RateLimitHit(key=key))
+            db.session.commit()
+        rate_limit._buckets.clear()         # this process saw none of them
+        self.assertFalse(rate_limit.shared_check(key, 3, 300))
+
+    def test_a_successful_login_refunds_only_its_own_attempt(self):
+        from anetbbs.features import rate_limit
+        from anetbbs.models import RateLimitHit
+        key = 'terminal_login:203.0.113.10'
+        self.assertTrue(rate_limit.shared_check(key, 3, 300))   # failure
+        self.assertTrue(rate_limit.shared_check(key, 3, 300))   # success...
+        rate_limit.shared_refund(key)                           # ...refunded
+        with self.app.app_context():
+            self.assertEqual(RateLimitHit.query.filter_by(key=key).count(), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

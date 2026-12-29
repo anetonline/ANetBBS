@@ -45,8 +45,10 @@ def _rate_limited(user_id: int) -> bool:
     from a plain terminal session with no Flask request context, same
     reasoning as core/user_manager.py's own direct _check() call for
     the terminal login path."""
-    from .rate_limit import _check as _rl_check
-    return not _rl_check(f'sysop_page:{user_id}', limit=3, window=300)
+    # Shared by every process: a user's sessions may be in different
+    # terminal workers.
+    from .rate_limit import shared_check
+    return not shared_check(f'sysop_page:{user_id}', limit=3, window=300)
 
 
 def page_sysop(user_id: int, message: str, service: str = 'telnet') -> int:

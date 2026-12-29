@@ -91,6 +91,72 @@ def _refund(name_key):
             bucket.pop()
 
 
+_SHARED_KEEP_SECONDS = 3600
+
+
+def _with_db(fn):
+    """Run fn(session) with its own database session (never the
+    caller's, so its pending changes aren't committed here)."""
+    from flask import has_app_context
+    from sqlalchemy.orm import Session
+    from ..models import db
+
+    def run():
+        with Session(db.engine) as s:
+            return fn(s)
+    if has_app_context():
+        return run()
+    from .bbs_ui import _app
+    with _app().app_context():
+        return run()
+
+
+def shared_check(name_key, limit, window):
+    """_check() counted in the database, so every process shares one
+    count (terminal callers can be spread over several worker
+    processes). True if allowed (and counted). Falls back to this
+    process's own count if the database can't be used."""
+    from datetime import datetime, timedelta
+    from ..models import RateLimitHit
+
+    def check(s):
+        now = datetime.utcnow()
+        used = (s.query(RateLimitHit.id)
+                .filter(RateLimitHit.key == name_key,
+                        RateLimitHit.at >= now - timedelta(seconds=window))
+                .count())
+        if used >= limit:
+            return False
+        s.add(RateLimitHit(key=name_key, at=now))
+        if random.randint(1, _SWEEP_PROBABILITY) == 1:
+            s.query(RateLimitHit).filter(
+                RateLimitHit.at < now - timedelta(seconds=_SHARED_KEEP_SECONDS)
+            ).delete(synchronize_session=False)
+        s.commit()
+        return True
+    try:
+        return _with_db(check)
+    except Exception:
+        return _check(name_key, limit, window)
+
+
+def shared_refund(name_key):
+    """_refund() for shared_check(): take back the newest attempt."""
+    from ..models import RateLimitHit
+
+    def refund(s):
+        newest = (s.query(RateLimitHit.id).filter(RateLimitHit.key == name_key)
+                  .order_by(RateLimitHit.id.desc()).first())
+        if newest is not None:
+            s.query(RateLimitHit).filter(RateLimitHit.id == newest.id).delete(
+                synchronize_session=False)
+            s.commit()
+    try:
+        _with_db(refund)
+    except Exception:
+        _refund(name_key)
+
+
 def rate_limit(name, limit, window, key_fn=None, on_block=None, on_exceed=None):
     """Decorator. `name` is a unique identifier for the route. `limit`
     is the maximum allowed requests in `window` seconds. Either can also

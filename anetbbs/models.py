@@ -3450,6 +3450,20 @@ class NodeActivity(db.Model):
 
 
 
+class RateLimitHit(db.Model):
+    """One counted attempt for a rate limit every process shares
+    (features/rate_limit.py shared_check): terminal login attempts per
+    address, sysop pages per user. Terminal callers can be spread over
+    several worker processes, so an in-memory count would let each
+    process allow the full limit. Rows older than an hour are pruned."""
+    __tablename__ = 'rate_limit_hits'
+
+    id = db.Column(db.Integer, primary_key=True)
+    key = db.Column(db.String(160), nullable=False, index=True)
+    at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow,
+                   index=True)
+
+
 class NodeMessage(db.Model):
     """A message between terminal nodes that may live in different
     processes: node chat lines, whispers, join/part notices (kind

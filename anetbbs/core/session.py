@@ -349,9 +349,22 @@ def _auth_slots():
     loop = asyncio.get_running_loop()
     sem = _AUTH_SLOTS.get(loop)
     if sem is None:
-        sem = _AUTH_SLOTS[loop] = asyncio.Semaphore(
-            max(1, min(4, os.cpu_count() or 1)))
+        sem = _AUTH_SLOTS[loop] = asyncio.Semaphore(_auth_slot_count())
     return sem
+
+
+def _auth_slot_count():
+    """At most one password check per CPU core, and never more than 4
+    (each scrypt check needs about 32 MB). Terminal workers share the
+    cores, so the supervisor gives each worker its share in
+    ANETBBS_AUTH_SLOTS."""
+    try:
+        share = int(os.environ.get('ANETBBS_AUTH_SLOTS', '0'))
+    except ValueError:
+        share = 0
+    if share > 0:
+        return min(4, share)
+    return max(1, min(4, os.cpu_count() or 1))
 
 class BBSSession:
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
