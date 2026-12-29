@@ -43,13 +43,32 @@ MAX_WORKERS = 16
 KINDS = ('telnet', 'ssh', 'rlogin', 'petscii40', 'petscii80')
 
 
+def usable_cpus():
+    """CPUs this process may actually use: the cores it is allowed to
+    run on (taskset, Docker --cpuset-cpus) and the cgroup v2 CPU limit
+    (Docker --cpus, systemd CPUQuota=), not every core on the host."""
+    try:
+        n = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        n = os.cpu_count() or 1
+    try:
+        with open('/sys/fs/cgroup/cpu.max') as f:
+            quota, period = f.read().split()[:2]
+        if quota != 'max':
+            limit = -(-int(quota) // int(period))      # round up
+            n = min(n, max(1, limit))
+    except (OSError, ValueError):
+        pass
+    return max(1, n)
+
+
 def workers_wanted(value=None):
     """TERMINAL_WORKERS as a number of worker processes; 1 means the
-    single process. 'auto' means one per CPU core (up to 8)."""
+    single process. 'auto' means one per usable CPU core (up to 8)."""
     raw = (os.environ.get('TERMINAL_WORKERS', '1') if value is None
            else str(value)).strip().lower()
     if raw == 'auto':
-        n = min(8, os.cpu_count() or 1)
+        n = min(8, usable_cpus())
     else:
         try:
             n = int(raw or '1')
@@ -128,7 +147,7 @@ class WorkerPool:
         env.update(self.env_extra)
         env['ANETBBS_WORKER_ID'] = str(w.index)
         env['ANETBBS_WORKER_FD'] = str(child.fileno())
-        cores = os.cpu_count() or 1
+        cores = usable_cpus()
         env.setdefault('ANETBBS_AUTH_SLOTS', str(max(1, cores // self.count)))
         try:
             w.proc = subprocess.Popen(self.command, env=env,

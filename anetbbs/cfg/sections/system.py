@@ -75,6 +75,8 @@ GROUPS = [
         {"key": "SYSOP_EMAIL", "label": "Sysop Notification Email", "kind": "text"},
         {"key": "BBS_LOCATION", "label": "Location", "kind": "text"},
         {"key": "BBS_NODES", "label": "Concurrent Nodes (1-100)", "kind": "int"},
+        {"key": "TERMINAL_WORKERS", "label": "Terminal Worker Processes (1, 2-16 or auto)", "kind": "choice",
+         "choices": ["1", "2", "3", "4", "6", "8", "auto"], "default": "1"},
         {"key": "IDLE_TIMEOUT_SECONDS", "label": "Idle Kick (seconds, 0=never)", "kind": "int"},
         {"key": "AFK_WARNING_SECONDS", "label": "AFK Warning (seconds, 0=off)", "kind": "int"},
         {"key": "BOT_GATE_TIMEOUT", "label": "Bot-Gate Timeout (seconds, pre-login challenge)", "kind": "int", "default": 30},

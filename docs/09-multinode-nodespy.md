@@ -9,45 +9,12 @@ slot 1..N at login. When all slots are full, new connections see
 
 ## Using every CPU core (`TERMINAL_WORKERS`)
 
-By default every telnet, SSH, rlogin and PETSCII caller is served by one
-process, which can use only one CPU core. On a busy board that core
-fills up and every caller waits. Set `TERMINAL_WORKERS` in `.env` and
-restart the `anetbbs` service to spread callers over several worker
-processes:
-
-| Value | Means |
-| --- | --- |
-| `1` (default) | one process, as before |
-| `2`, `3`, ... | that many worker processes (up to 16) |
-| `auto` | one per CPU core, up to 8 |
-
-How it works:
-- The `anetbbs` service keeps the listening ports.
-- It hands each new caller to the worker with the fewest callers.
-- If a worker stops, its callers are disconnected and the worker is
-  restarted.
-- Node numbers, node chat, whispers, sysop page replies and the
-  per-address login limits are shared through the database, so they
-  work across workers.
-- FTP and the Enhanced Client listener stay in the main process.
-
-Each worker needs about 150 MB of memory once it has callers. Suggested
-settings:
-- **1 GB Raspberry Pi 3:** `2`.
-- **2 GB or more:** `auto`.
-
-Measured on a Raspberry Pi 3 with 40 test callers each pressing a key
-every 0.5 to 2 seconds, nonstop:
-
-| `TERMINAL_WORKERS` | Key response, median / 95th | Free memory, lowest |
-| --- | --- | --- |
-| 1 | 0.74 s / 1.10 s | — |
-| 2 | 0.35 s / 0.74 s | 252 MB |
-| 4 | 0.14 s / 0.48 s | 82 MB |
-
-Workers need Linux, FreeBSD or macOS. On Windows the setting is ignored.
-`RLOGIN_MAX_CONNECTIONS` and `RLOGIN_MAX_CONNECTIONS_PER_IP` apply to
-each worker separately.
+By default all terminal callers share one process, which can use only
+one CPU core. On a busy board, `TERMINAL_WORKERS` spreads them over
+several worker processes. Node numbers, node chat, NodeSpy and kick work
+the same across workers. It is off by default; see
+[46 — Terminal workers](46-terminal-workers.md) for what it does, which
+value to pick and how to turn it on.
 
 ## Multinode chat
 

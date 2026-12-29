@@ -577,6 +577,8 @@ DEFAULT_TRANSLATIONS = {
         'admin.settings.option.bbs_location': 'Ubicación de la BBS (ciudad, provincia o región y país)',
         'admin.settings.option.bbs_name': 'Nombre de la BBS',
         'admin.settings.option.bbs_nodes': 'Número de nodos (1–100)',
+        'admin.settings.option.terminal_workers': 'Procesos de trabajo del terminal — 1 = un solo proceso (predeterminado), 2-16 o auto (ver la documentación: Terminal workers)',
+        'admin.settings.terminal_workers.invalid': 'Los procesos de trabajo del terminal deben ser un número del 1 al 16, o auto.',
         'admin.settings.option.blocked_countries': 'Países bloqueados (códigos ISO separados por comas, p. ej., CN,RU,KP). En blanco para desactivar. Usa ip-api.com sin registro.',
         'admin.settings.option.bot_gate_timeout': 'Tiempo para responder a la comprobación antibots antes de iniciar sesión (s)',
         'admin.settings.option.casino_blackjack_start': 'Blackjack: saldo inicial semanal (500 por defecto)',

@@ -1230,6 +1230,7 @@ EDITABLE_SETTINGS = [
     ('BBS_LOCATION', 'Location (city, state/region, country)', 'text', False),
     ('BBS_DOMAIN', 'Public domain (e.g. bbs.example.com)', 'text', False),
     ('BBS_NODES', 'Number of nodes (1-100)', 'text', True),
+    ('TERMINAL_WORKERS', 'Terminal worker processes — 1 = one process (default), 2-16, or auto (see the docs: Terminal workers)', 'text', True),
     ('PERSONAL_PAGES_ENABLED', 'Personal Web Pages (true/false)', 'text', True),
     ('PUBLIC_WATCH_ENABLED', 'Public "Watch It Live" page — no login required to view (true/false)', 'text', False),
     ('SOCIAL_POSTING_ENABLED', 'Auto-social-posting queue — queues Bluesky/Mastodon drafts for sysop approval (true/false)', 'text', False),
@@ -1420,6 +1421,13 @@ def settings():
         if ('WEB_TERMINAL_MODE' in request.form
                 and request.form['WEB_TERMINAL_MODE'] not in MODES):
             flash(translate('terminal.mode.invalid', 'Choose a valid ANetTerm mode.'), 'danger')
+            return redirect(url_for('admin.settings'))
+        workers = request.form.get('TERMINAL_WORKERS', '').strip().lower()
+        if workers and not (workers == 'auto' or
+                            (workers.isdigit() and 1 <= int(workers) <= 16)):
+            flash(translate('admin.settings.terminal_workers.invalid',
+                            'Terminal worker processes must be a number '
+                            'from 1 to 16, or auto.'), 'danger')
             return redirect(url_for('admin.settings'))
         for key, _, _, restart_flag in EDITABLE_SETTINGS:
             new_val = request.form.get(key, '')

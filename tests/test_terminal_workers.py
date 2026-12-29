@@ -184,7 +184,7 @@ class TerminalWorkerPoolTests(unittest.TestCase):
     def test_each_worker_gets_its_share_of_password_checks(self):
         async def body(pool, port):
             return [w.proc for w in pool.workers]
-        with patch.object(tw.os, 'cpu_count', return_value=4), \
+        with patch.object(tw, 'usable_cpus', return_value=4), \
                 patch.dict(os.environ, {}, clear=False):
             os.environ.pop('ANETBBS_AUTH_SLOTS', None)
             seen = {}
@@ -200,7 +200,7 @@ class TerminalWorkerPoolTests(unittest.TestCase):
 
 class WorkersWantedTests(unittest.TestCase):
     def test_values(self):
-        with patch.object(tw.os, 'cpu_count', return_value=4):
+        with patch.object(tw, 'usable_cpus', return_value=4):
             self.assertEqual(tw.workers_wanted('1'), 1)
             self.assertEqual(tw.workers_wanted(''), 1)
             self.assertEqual(tw.workers_wanted('0'), 1)
@@ -210,6 +210,27 @@ class WorkersWantedTests(unittest.TestCase):
             if hasattr(socket, 'send_fds') and os.name == 'posix':
                 self.assertEqual(tw.workers_wanted('auto'), 4)
                 self.assertEqual(tw.workers_wanted('3'), 3)
+
+    def test_auto_counts_only_usable_cpus(self):
+        """In a container limited to 2 CPUs on an 8-core host, auto must
+        start 2 workers, not 8."""
+        from unittest.mock import mock_open
+        with patch.object(tw.os, 'sched_getaffinity', create=True,
+                          return_value=set(range(8))), \
+                patch('builtins.open', mock_open(read_data='200000 100000\n')):
+            self.assertEqual(tw.usable_cpus(), 2)
+        with patch.object(tw.os, 'sched_getaffinity', create=True,
+                          return_value={0, 1, 2}), \
+                patch('builtins.open', mock_open(read_data='max 100000\n')):
+            self.assertEqual(tw.usable_cpus(), 3)     # pinned to 3 cores
+        with patch.object(tw.os, 'sched_getaffinity', create=True,
+                          return_value=set(range(4))), \
+                patch('builtins.open', side_effect=OSError):
+            self.assertEqual(tw.usable_cpus(), 4)     # no cgroup file
+        with patch.object(tw.os, 'sched_getaffinity', create=True,
+                          return_value=set(range(8))), \
+                patch('builtins.open', mock_open(read_data='50000 100000\n')):
+            self.assertEqual(tw.usable_cpus(), 1)     # half a CPU
 
     def test_unset_means_one_process(self):
         with patch.dict(os.environ, {}, clear=False):

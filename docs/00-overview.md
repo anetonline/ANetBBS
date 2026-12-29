@@ -135,6 +135,7 @@ once.
 - [43 — Web Terminal (ANetTerm modes, fixed local Telnet destination, restart boundary and browser graphics)](43-web-terminal.md)
 - [44 — Graceful HTTP and SMTP shutdown (opt-in)](44-graceful-shutdown.md)
 - [45 — File intake and moderation queue](45-file-upload-moderation.md)
+- [46 — Terminal workers (use every CPU core on a busy board, opt-in)](46-terminal-workers.md)
 - [Tagline localization (Spanish stock taglines)](tagline-localization.md)
 
 ### Reference

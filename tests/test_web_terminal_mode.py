@@ -280,3 +280,21 @@ def test_normal_account_cannot_save_or_view_policy(admin_app):
     assert member.get('/admin/settings').status_code == 403
     assert member.post('/admin/settings', data={'WEB_TERMINAL_MODE': 'external'}).status_code == 403
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize('value', ['lots', '0', '17', '-2', '2.5'])
+def test_invalid_terminal_workers_rejects_whole_settings_write(admin_app, value):
+    """TERMINAL_WORKERS (docs/46-terminal-workers.md) takes 1-16 or auto;
+    anything else is refused, so a typo is never saved to .env."""
+    _, sysop, _, path = admin_app
+    before = path.read_bytes()
+    response = sysop.post('/admin/settings', data={'TERMINAL_WORKERS': value, 'BBS_NAME': 'changed'})
+    assert response.status_code == 302 and path.read_bytes() == before
+
+
+@pytest.mark.parametrize('value', ['1', '2', '16', 'auto'])
+def test_valid_terminal_workers_is_saved(admin_app, value):
+    _, sysop, _, path = admin_app
+    response = sysop.post('/admin/settings', data={'TERMINAL_WORKERS': value})
+    assert response.status_code in (200, 302)
+    assert f'TERMINAL_WORKERS={value}\n' in path.read_text()
