@@ -111,29 +111,71 @@ def page_sysop(user_id: int, message: str, service: str = 'telnet') -> int:
 
 
 # -----------------------------------------------------------------
-# In-process notification queue: web-side admin can drop a one-line
-# message in here and the next telnet/SSH/rlogin menu loop fetches +
-# renders it. Process-local because telnet sessions and the Flask web
-# process run in the SAME process (eventlet).
+# Messages for a user's next telnet/SSH/rlogin menu: sysop page replies
+# (sent from the web admin, a different process from the callers'
+# sessions) and node messages. Stored as NodeMessage rows (kind 'page')
+# so any process can send them; each terminal process's poller
+# (features/node_registry.py) moves its own callers' messages into the
+# local inbox below, which the menu loop reads.
 # -----------------------------------------------------------------
 
 import collections
+import logging
 import threading
 
+_log = logging.getLogger(__name__)
 _inbox_lock = threading.Lock()
 _inbox = collections.defaultdict(collections.deque)
 
 
-def push_message(user_id: int, sender: str, text: str) -> None:
-    """Drop a message for a logged-in user — picked up on their next menu loop."""
-    if user_id is None:
-        return
+def deliver_local(user_id, sender, text):
     with _inbox_lock:
         _inbox[user_id].append({'sender': sender, 'text': text})
 
 
+def push_message(user_id: int, sender: str, text: str) -> None:
+    """Leave a message for a user — shown on their next menu, in
+    whichever terminal process their session runs (or when they next
+    log in, if they're offline)."""
+    if user_id is None:
+        return
+    from . import node_registry
+    try:
+        node_registry.post('page', text, sender=sender, target_user_id=user_id)
+    except Exception as exc:
+        _log.warning('page message kept in this process only: %s', exc)
+        deliver_local(user_id, sender, text)
+
+
+def _fetch_pending(user_id):
+    """Without a running poller (no terminal loop in this process):
+    collect the user's waiting messages from the database directly."""
+    from datetime import datetime
+    from ..models import NodeMessage, db
+    from . import node_registry
+    with node_registry._app().app_context():
+        rows = (NodeMessage.query
+                .filter(NodeMessage.kind == 'page',
+                        NodeMessage.delivered_at.is_(None),
+                        NodeMessage.target_user_id == user_id)
+                .order_by(NodeMessage.id).all())
+        if rows:
+            now = datetime.utcnow()
+            for r in rows:
+                r.delivered_at = now
+            db.session.commit()
+        return [(r.sender, r.text) for r in rows]
+
+
 def pop_messages(user_id: int):
     """Return + clear pending messages for `user_id`."""
+    from . import node_registry
+    if user_id is not None and not node_registry.poller_running():
+        try:
+            for sender, text in _fetch_pending(user_id):
+                deliver_local(user_id, sender, text)
+        except Exception as exc:
+            _log.debug('page messages not read: %s', exc)
     with _inbox_lock:
         d = _inbox.get(user_id)
         if not d:

@@ -69,6 +69,8 @@ class KickWatchdogKeepsLastSeenFreshTests(unittest.TestCase):
         from anetbbs.models import db, NodeActivity
         with self.app.app_context():
             old = datetime.utcnow() - timedelta(minutes=stale_minutes)
+            # One live session per node number (unique index).
+            NodeActivity.query.filter_by(slot=1).delete()
             row = NodeActivity(slot=1, user_id=self.alice_id, username='alice',
                                 protocol='ssh', peer='1.2.3.4:1', page='boards',
                                 action='Reading msg #1',

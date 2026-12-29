@@ -91,6 +91,9 @@ class NodeSpyScreenMirrorTests(unittest.TestCase):
     def _make_session_with_node_activity(self, slot=1, forced_term_mode=None):
         from anetbbs.core.session import BBSSession
         from anetbbs.models import db, NodeActivity
+        # One live session per node number (unique index): clear any
+        # row an earlier test left at this node.
+        NodeActivity.query.filter_by(slot=slot).delete()
         row = NodeActivity(slot=slot, user_id=None, username='spytest',
                             protocol='telnet', peer='1.2.3.4')
         db.session.add(row)

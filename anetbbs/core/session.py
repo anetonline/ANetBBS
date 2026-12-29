@@ -1694,7 +1694,15 @@ class BBSSession:
         """Insert a NodeActivity row so the sysop's NodeSpy can see this
         session. Updated by `_heartbeat_node()` and torn down on logoff.
         Best-effort — silently ignored on DB errors.
+
+        When the node number was claimed through the database
+        (features/node_registry.py), that claim already inserted this
+        row: adopt it instead of adding a second one.
         """
+        claimed = getattr(self._node_entry, 'node_activity_id', None)
+        if claimed:
+            self._node_activity_id = claimed
+            return
         try:
             from ..models import NodeActivity, db as _db
             from ..features.bbs_ui import _app

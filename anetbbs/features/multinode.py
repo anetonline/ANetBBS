@@ -4,10 +4,11 @@ Multinode chat — concurrent telnet/SSH/rlogin terminal sessions can
 broadcast lines to each other in real time, like Synchronet's
 multinode chat / Mystic's interbbs chat.
 
-The registry is process-local: a single anetbbs daemon process holds
-all of its terminal sessions in `_NODES` and pushes broadcasts to each
-asyncio Queue. Web users don't appear here — they have IRC / MRC /
-shoutbox.
+`_NODES` holds this process's own sessions. Node numbers and messages
+for callers in other terminal processes go through the database
+(features/node_registry.py), so node chat, whispers and /list work
+across every process. Web users don't appear here — they have IRC /
+MRC / shoutbox.
 """
 import asyncio
 import logging
@@ -64,16 +65,38 @@ class NodeEntry:
         # the disconnect; this just lets us print "you've been kicked"
         # first).
         self.kick_reason = None
+        # The NodeActivity row that holds this node number, when the
+        # number was claimed through the database (node_registry).
+        self.node_activity_id = None
 
 
 def acquire_slot(user, protocol, peer, max_nodes, session=None):
-    """Find the first free slot 1..max_nodes and register a NodeEntry there.
+    """Claim the lowest free node number 1..max_nodes, across every
+    terminal process, and register a NodeEntry for it here.
 
     Returns the NodeEntry on success, or None if all slots are taken.
+    If the database can't be used, numbers are handed out from this
+    process alone, as before.
 
     Pass `session` (the BBSSession) so the sysop's NodeSpy kick action
     has a handle to disconnect this user.
     """
+    from . import node_registry
+    try:
+        claimed = node_registry.claim_slot(max_nodes, user, protocol, peer)
+    except Exception as exc:
+        logger.warning('node number from the database failed (%s); '
+                       'using this process only', exc)
+        claimed = False
+    if claimed is None:
+        return None
+    if claimed:
+        slot, row_id = claimed
+        entry = NodeEntry(slot, user, protocol, peer, session=session)
+        entry.node_activity_id = row_id
+        _NODES[slot] = entry
+        node_registry.start_poller()
+        return entry
     for slot in range(1, max_nodes + 1):
         if slot not in _NODES:
             entry = NodeEntry(slot, user, protocol, peer, session=session)
@@ -88,9 +111,76 @@ def release_slot(entry):
     _NODES.pop(entry.slot, None)
 
 
+class _NodeInfo:
+    __slots__ = ('slot', 'username', 'protocol', 'connected_at')
+
+    def __init__(self, slot, username, protocol, connected_at):
+        self.slot = slot
+        self.username = username or '?'
+        self.protocol = protocol or ''
+        self.connected_at = connected_at or datetime.utcnow()
+
+
 def list_nodes():
-    """Return a snapshot list of NodeEntry's, ordered by slot."""
-    return [_NODES[s] for s in sorted(_NODES.keys())]
+    """Every live node, in this process and the others, ordered by slot.
+    Items have .slot, .username, .protocol and .connected_at."""
+    from . import node_registry
+    try:
+        rows = node_registry.live_nodes()
+    except Exception:
+        rows = None
+    if rows is None:
+        return [_NODES[s] for s in sorted(_NODES.keys())]
+    seen = {r[0] for r in rows}
+    out = [_NodeInfo(*r) for r in rows]
+    out += [_NODES[s] for s in _NODES if s not in seen]  # local, no row
+    return sorted(out, key=lambda n: n.slot)
+
+
+def local_user_ids():
+    """User ids with a session in this process."""
+    return {e.user.get('id') for e in list(_NODES.values())
+            if e.user and e.user.get('id') is not None}
+
+
+def deliver_local(kind, sender, text, sender_slot=None, target_slot=None,
+                  when=None):
+    """Queue a message for this process's own callers: one node
+    (target_slot), or every node (sender excluded for chat lines)."""
+    payload = {
+        'kind': kind,
+        'from': sender,
+        'text': text or '',
+        'when': (when or datetime.utcnow()).isoformat(),
+    }
+    if target_slot is not None:
+        targets = [_NODES[target_slot]] if target_slot in _NODES else []
+    else:
+        targets = []
+        for slot, entry in list(_NODES.items()):
+            if kind == 'msg':
+                if sender_slot is not None:
+                    if slot == sender_slot:
+                        continue
+                elif entry.username == sender:
+                    continue
+            targets.append(entry)
+    for entry in targets:
+        try:
+            entry.queue.put_nowait(payload)
+        except asyncio.QueueFull:
+            pass
+    return len(targets)
+
+
+def _post(kind, text, sender, sender_slot=None, target_slot=None):
+    """Pass a message on to the other terminal processes. Best-effort."""
+    from . import node_registry
+    try:
+        node_registry.post(kind, text, sender=sender, sender_slot=sender_slot,
+                           target_slot=target_slot)
+    except Exception as exc:
+        logger.debug('node message not shared with other processes: %s', exc)
 
 
 def broadcast(sender_username, text, kind='msg', sender_slot=None):
@@ -108,23 +198,9 @@ def broadcast(sender_username, text, kind='msg', sender_slot=None):
     terminals). `sender_slot` identifies the one specific node that
     sent it instead.
     """
-    payload = {
-        'kind': kind,                # 'msg' / 'join' / 'part' / 'sysop'
-        'from': sender_username,
-        'text': text or '',
-        'when': datetime.utcnow().isoformat(),
-    }
-    for slot, entry in list(_NODES.items()):
-        if kind == 'msg':
-            if sender_slot is not None:
-                if slot == sender_slot:
-                    continue
-            elif entry.username == sender_username:
-                continue
-        try:
-            entry.queue.put_nowait(payload)
-        except asyncio.QueueFull:
-            pass
+    # kind: 'msg' / 'join' / 'part' / 'sysop'
+    deliver_local(kind, sender_username, text, sender_slot=sender_slot)
+    _post(kind, text, sender_username, sender_slot=sender_slot)
 
     try:
         from .bbs_ui import _app
@@ -136,20 +212,28 @@ def broadcast(sender_username, text, kind='msg', sender_slot=None):
 
 
 def whisper(target_slot, sender_username, text):
-    """Direct private message to a single node. Returns True on hit."""
+    """Direct private message to a single node, in this process or
+    another. Returns True when the node is online."""
     entry = _NODES.get(target_slot)
-    if not entry:
-        return False
-    payload = {
-        'kind': 'whisper',
-        'from': sender_username,
-        'text': text or '',
-        'when': datetime.utcnow().isoformat(),
-    }
+    if entry is not None:
+        try:
+            entry.queue.put_nowait({
+                'kind': 'whisper',
+                'from': sender_username,
+                'text': text or '',
+                'when': datetime.utcnow().isoformat(),
+            })
+            return True
+        except asyncio.QueueFull:
+            return False
+    from . import node_registry
     try:
-        entry.queue.put_nowait(payload)
+        if not node_registry.slot_is_live(target_slot):
+            return False
+        node_registry.post('whisper', text, sender=sender_username,
+                           target_slot=target_slot)
         return True
-    except asyncio.QueueFull:
+    except Exception:
         return False
 
 

@@ -3439,8 +3439,39 @@ class NodeActivity(db.Model):
                                 index=True)
     kick_reason = db.Column(db.String(200))
 
+    # One live row per node number, across every terminal process
+    # (features/node_registry.py claims a node by inserting this row).
+    # Named, so web_app.py can add it to databases created before it.
+    __table_args__ = (
+        db.Index('ux_node_activity_slot', 'slot', unique=True),
+    )
+
     user = db.relationship('User')
 
+
+
+class NodeMessage(db.Model):
+    """A message between terminal nodes that may live in different
+    processes: node chat lines, whispers, join/part notices (kind
+    'msg'/'whisper'/'join'/'part'/'sysop'), and one-line messages for a
+    user's next menu (kind 'page': sysop page replies, node messages).
+
+    Each terminal process reads new rows once a second and hands them to
+    its own callers (features/node_registry.py). target_slot None means
+    every node. Page rows wait for their user (delivered_at) instead."""
+    __tablename__ = 'node_messages'
+
+    id = db.Column(db.Integer, primary_key=True)
+    kind = db.Column(db.String(16), nullable=False)
+    sender = db.Column(db.String(80))
+    sender_slot = db.Column(db.Integer)
+    target_slot = db.Column(db.Integer)
+    target_user_id = db.Column(db.Integer, index=True)
+    text = db.Column(db.Text, nullable=False, default='')
+    origin = db.Column(db.String(48))      # process that wrote it
+    created_at = db.Column(db.DateTime, default=datetime.utcnow,
+                           nullable=False, index=True)
+    delivered_at = db.Column(db.DateTime)
 
 class PresenceEvent(db.Model):
     """A login/logout event, for real-time "X just logged in/out" alerts
