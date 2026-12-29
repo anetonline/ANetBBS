@@ -291,17 +291,19 @@ class BBSMenuUI:
         from anetbbs.models import UserSession, User
         with _app().app_context():
             five_min_ago = datetime.utcnow() - timedelta(minutes=5)
-            sessions = (UserSession.query
+            # One joined query; looking each user up separately was about
+            # 10% of the terminal server's CPU with 40 callers.
+            from anetbbs.models import db
+            sessions = (db.session.query(User.username, UserSession.page,
+                                         UserSession.last_seen)
+                        .join(User, User.id == UserSession.user_id)
                         .filter(UserSession.last_seen >= five_min_ago)
                         .order_by(UserSession.last_seen.desc())
                         .all())
             rows = []
-            for s in sessions:
-                u = User.query.get(s.user_id)
-                if not u:
-                    continue
+            for username, s_page, s_last_seen in sessions:
                 # page field is "[telnet] chat" or "/boards/" etc — encodes protocol
-                page = (s.page or '').strip()
+                page = (s_page or '').strip()
                 if page.startswith('['):
                     proto, _, where = page.partition(']')
                     proto = proto.lstrip('[')
@@ -309,7 +311,7 @@ class BBSMenuUI:
                 else:
                     proto = 'web'
                     where = page or '-'
-                rows.append((u.username, proto, where, s.last_seen))
+                rows.append((username, proto, where, s_last_seen))
 
         from .ansi_ui import banner, footer, FG, RESET, BOLD, ui_width
         _w = ui_width(self.session)
@@ -368,13 +370,19 @@ class BBSMenuUI:
             # filter for order by date." 'A' toggles between the
             # sysop-configured manual order and most-recent-post-first.
             last_activity = {}
+            post_counts = {}
             if board_ids:
-                last_activity = dict(
-                    db.session.query(Post.board_id, func.max(Post.created_at))
-                    .filter(Post.board_id.in_(board_ids))
-                    .group_by(Post.board_id).all())
+                # Post count and latest post for every board in one query
+                # (b.posts.count() was one more query per board).
+                for bid, n, last in (
+                        db.session.query(Post.board_id, func.count(Post.id),
+                                         func.max(Post.created_at))
+                        .filter(Post.board_id.in_(board_ids))
+                        .group_by(Post.board_id).all()):
+                    post_counts[bid] = n
+                    last_activity[bid] = last
             board_list_default = [
-                (b.id, b.name, b.description or '', b.posts.count(),
+                (b.id, b.name, b.description or '', post_counts.get(b.id, 0),
                  last_activity.get(b.id))
                 for b in boards]
 

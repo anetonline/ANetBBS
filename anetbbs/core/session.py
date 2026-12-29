@@ -1759,6 +1759,8 @@ class BBSSession:
 
     # False for transports that are not telnet (set by ssh_server.py).
     _telnet_negotiation = True
+    # (page, action, node id) as last written by _heartbeat_node().
+    _hb_written = None
 
     # A node counts as watched for this long after a viewer's last poll.
     _SPY_WATCH_WINDOW = 30  # seconds
@@ -1952,6 +1954,15 @@ class BBSSession:
         action."""
         if not getattr(self, '_node_activity_id', None):
             return
+        # Menus call this on every redraw. When neither page nor action
+        # changed, skip the database write: the kick watchdog already
+        # keeps last_seen fresh every 5 seconds.
+        last = self._hb_written
+        state = (page if page is not None else (last[0] if last else None),
+                 action if action is not None else (last[1] if last else None))
+        if (screen is None and last is not None and state == last[:2]
+                and last[2] == self._node_activity_id):
+            return
         try:
             from ..models import NodeActivity, db as _db
             from ..features.bbs_ui import _app
@@ -1967,6 +1978,7 @@ class BBSSession:
                     row.last_screen = screen[-4000:]  # trim
                 row.last_seen = datetime.utcnow()
                 _db.session.commit()
+                self._hb_written = (row.page, row.action, self._node_activity_id)
         except Exception:
             pass
 

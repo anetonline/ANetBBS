@@ -391,6 +391,12 @@ def main():
             await asyncio.gather(*tasks, return_exceptions=True)
 
     try:
+        from anetbbs.core.loop_monitor import LoopStallMonitor
+        LoopStallMonitor(loop).start()
+    except Exception as e:
+        logger.warning(f"Event-loop stall monitor not started: {e}")
+
+    try:
         loop.run_until_complete(run_all())
     except KeyboardInterrupt:
         logger.info("Keyboard interrupt received")
