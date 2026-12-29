@@ -2977,9 +2977,20 @@ fi
 # ═══════════════════════════════════════════════════════════════════════════════
 step "Running health checks"
 
-sleep 2
-
-HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 "http://127.0.0.1:${WEB_PORT}/" 2>/dev/null || echo "000")
+# The web service can take 20 s or more to answer its first request on a
+# Raspberry Pi 3 (a 2 s wait reported a healthy install as failed), so
+# keep trying for up to a minute, as update.sh does.
+HTTP_CODE="000"
+for _web_try in $(seq 1 30); do
+    # curl prints 000 itself when nothing answers; "|| true" keeps that
+    # (an "|| echo 000" fallback printed "000000").
+    HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 "http://127.0.0.1:${WEB_PORT}/" 2>/dev/null || true)
+    [[ "$HTTP_CODE" =~ ^[0-9]{3}$ ]] || HTTP_CODE="000"
+    if [[ "$HTTP_CODE" -ge 200 ]] && [[ "$HTTP_CODE" -lt 500 ]]; then
+        break
+    fi
+    sleep 2
+done
 if [[ "$HTTP_CODE" -ge 200 ]] && [[ "$HTTP_CODE" -lt 500 ]]; then
     ok "Web server responding on port $WEB_PORT (HTTP $HTTP_CODE)"
     STATUS[web_health]="ok"
