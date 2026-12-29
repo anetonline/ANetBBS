@@ -37,8 +37,21 @@ class LoopStallMonitorTests(unittest.TestCase):
         mon, logged = self._run(body)
         self.assertEqual(mon.stalls, 1)
         self.assertEqual(len(logged), 1, logged)
-        self.assertIn('blocked for 0.', logged[0])
+        self.assertIn('unresponsive for 0.', logged[0])
         self.assertIn('blocking_database_call', logged[0])
+
+    def test_library_frames_under_an_anetbbs_named_folder_are_not_ours(self):
+        lib = '/opt/anetbbs/venv/lib/python3.13/site-packages/sqlalchemy/engine/base.py'
+        ours = os.path.join(loop_monitor._PKG_DIR, 'features', 'bbs_ui.py')
+        code = compile('def list_boards():\n    return f()\n', ours, 'exec')
+        lib_code = compile('def f():\n    import sys\n    return sys._getframe()\n',
+                           lib, 'exec')
+        ns = {}
+        exec(lib_code, ns)
+        exec(code, ns)
+        where = loop_monitor._where(ns['list_boards']())
+        self.assertIn('list_boards', where)
+        self.assertNotIn('site-packages', where)
 
     def test_busy_but_responsive_loop_is_not_reported(self):
         async def body():

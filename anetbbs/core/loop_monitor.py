@@ -3,7 +3,9 @@
 Every telnet, SSH, rlogin and PETSCII caller shares one asyncio loop.
 Anything that blocks it (a slow database call, a blocking network call,
 a CPU-heavy loop) freezes every caller at once, and several past live
-incidents were exactly that. This monitor makes such stalls visible:
+incidents were exactly that. A loop with more work queued than one CPU
+core can do shows up the same way: then the code named is just what
+happened to be running. This monitor makes such stalls visible:
 
 - the loop stamps a heartbeat every 100 ms;
 - a daemon thread notices when the stamp is older than the threshold,
@@ -25,6 +27,9 @@ import traceback
 logger = logging.getLogger(__name__)
 
 DEFAULT_THRESHOLD_MS = 500
+# The anetbbs package folder. A substring test on "/anetbbs/" is not
+# enough: installs often live in a folder of that name, venv included.
+_PKG_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep
 
 
 def threshold_from_env():
@@ -41,14 +46,14 @@ def _where(frame, limit=4):
     if frame is None:
         return '(unknown)'
     stack = traceback.extract_stack(frame)
-    ours = [f for f in stack if os.sep + 'anetbbs' + os.sep in f.filename
+    ours = [f for f in stack if os.path.abspath(f.filename).startswith(_PKG_DIR)
             and 'loop_monitor' not in f.filename]
     picked = ours[-limit:] or stack[-limit:]
     parts = []
     for f in picked:
-        path = f.filename
-        i = path.rfind(os.sep + 'anetbbs' + os.sep)
-        short = path[i + 1:] if i >= 0 else os.path.basename(path)
+        path = os.path.abspath(f.filename)
+        short = ('anetbbs' + os.sep + path[len(_PKG_DIR):]
+                 if path.startswith(_PKG_DIR) else os.path.basename(path))
         parts.append(f'{short}:{f.lineno} {f.name}')
     return ' > '.join(parts)
 
@@ -116,7 +121,8 @@ class LoopStallMonitor:
             return
         extra = (f' ({self._suppressed} more stalls in the last minute)'
                  if self._suppressed else '')
-        self.log('Event loop blocked for %.2fs; every caller froze meanwhile. '
-                 'Running: %s%s', seconds, self._stall_where, extra)
+        self.log('Event loop unresponsive for %.2fs (every caller waited that '
+                 'long). Running when it started: %s%s',
+                 seconds, self._stall_where, extra)
         self._last_log = now
         self._suppressed = 0
