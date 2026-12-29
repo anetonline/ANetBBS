@@ -97,15 +97,17 @@ def calls_per_hour(hours=24, now=None):
     return buckets
 
 
-def dashboard_snapshot():
+def dashboard_snapshot(stats=True):
+    """The dashboard's data. stats=False skips the totals and the 24-hour
+    graph ('stats' and 'hourly' are None): those count whole tables."""
     from anetbbs.monitor.app import fetch_stats
     nodes = node_rows()
     return {
         'nodes': nodes,
         'online': sum(1 for n in nodes if n.username),
         'total_slots': len(nodes),
-        'stats': fetch_stats(),
-        'hourly': calls_per_hour(),
+        'stats': fetch_stats() if stats else None,
+        'hourly': calls_per_hour() if stats else None,
     }
 
 

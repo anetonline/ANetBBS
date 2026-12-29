@@ -3035,6 +3035,28 @@ if [[ "$ENABLE_MRC" == "y" ]]; then
     fi
 fi
 
+# nginx_pkg_has_fix CVE-ID: true when the installed nginx package's own
+# changelog names CVE-ID (a distro backport). Sets NGINX_PKG_FIX_SOURCE.
+# NGINX_DOC_ROOT can point elsewhere for tests.
+nginx_pkg_has_fix() {
+    local cve="$1" f
+    NGINX_PKG_FIX_SOURCE=""
+    for f in "${NGINX_DOC_ROOT:-/usr/share/doc}"/nginx*/changelog.Debian.gz; do
+        [[ -f "$f" ]] || continue
+        if zcat -- "$f" 2>/dev/null | grep -F -- "$cve" >/dev/null; then
+            NGINX_PKG_FIX_SOURCE="$(basename "$(dirname "$f")") package changelog"
+            return 0
+        fi
+    done
+    if command -v rpm >/dev/null 2>&1 && rpm -q nginx >/dev/null 2>&1; then
+        if rpm -q --changelog nginx 2>/dev/null | grep -F -- "$cve" >/dev/null; then
+            NGINX_PKG_FIX_SOURCE="nginx RPM changelog"
+            return 0
+        fi
+    fi
+    return 1
+}
+
 # ─── nginx CVE check ──────────────────────────────────────────────────────────
 # CVE-2026-42945 ("NGINX Rift") is a confirmed, real, CVSS 9.2 unauthenticated
 # heap-overflow RCE affecting nginx 0.6.27 through 1.30.0, patched upstream in
@@ -3066,12 +3088,27 @@ if [[ "$ENABLE_NGINX" == "y" ]] && command -v nginx &>/dev/null; then
         if (( NG_MAJ == 1 && NG_MIN < 30 )); then vulnerable=1; fi
         if (( NG_MAJ == 1 && NG_MIN == 30 && NG_PAT == 0 )); then vulnerable=1; fi
 
+        # Distros backport security fixes without changing the upstream
+        # version (Debian's 1.26.3-3+deb13u12 carries this fix), so a
+        # version in the range isn't proof. Trust the package's own
+        # changelog when it names the CVE.
+        NGINX_BACKPORT=""
+        if (( vulnerable )); then
+            if nginx_pkg_has_fix CVE-2026-42945; then
+                vulnerable=0
+                NGINX_BACKPORT="$NGINX_PKG_FIX_SOURCE"
+            fi
+        fi
+
         if (( vulnerable )); then
             bad "nginx $NGINX_VER is in the CVE-2026-42945 range (0.6.27-1.30.0)"
             bad "— unauthenticated RCE, CVSS 9.2. Upgrade nginx immediately:"
             bad "  sudo apt update && sudo apt upgrade nginx"
             bad "(need 1.30.1+ or 1.31.0+ mainline)."
             STATUS[nginx_cve]="fail"
+        elif [[ -n "$NGINX_BACKPORT" ]]; then
+            ok "nginx $NGINX_VER carries the distro's fix for CVE-2026-42945 ($NGINX_BACKPORT)"
+            STATUS[nginx_cve]="backport"
         else
             ok "nginx $NGINX_VER is outside the CVE-2026-42945 range"
             STATUS[nginx_cve]="ok"
@@ -3131,6 +3168,8 @@ show_status "anetbbs-mrc-bridge" "MRC bridge service"
 show_status "web_health"      "Web health check"
 if [[ "${STATUS[nginx_cve]:-}" == "fail" ]]; then
     echo -e "  ${RED}❌${NC} nginx CVE-2026-42945 — version is vulnerable (0.6.27-1.30.0): patch nginx NOW"
+elif [[ "${STATUS[nginx_cve]:-}" == "backport" ]]; then
+    echo -e "  ${GREEN}✅${NC} nginx CVE-2026-42945 check (fixed by the distro package)"
 elif [[ "${STATUS[nginx_cve]:-}" == "ok" ]]; then
     echo -e "  ${GREEN}✅${NC} nginx CVE-2026-42945 check (version not in vulnerable range)"
 fi
