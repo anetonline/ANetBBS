@@ -10,8 +10,18 @@ from anetbbs.core import loop_monitor
 from anetbbs.core.loop_monitor import LoopStallMonitor
 
 
+def _real_sleep(seconds):
+    """time.sleep that really blocks, even if an earlier test imported
+    anetbbs.web_app (eventlet.monkey_patch() makes time.sleep yield)."""
+    import sys
+    patcher = sys.modules.get('eventlet.patcher')
+    if patcher is not None and patcher.is_monkey_patched('time'):
+        return patcher.original('time').sleep(seconds)
+    return time.sleep(seconds)
+
+
 def blocking_database_call():
-    time.sleep(0.6)
+    _real_sleep(0.6)
 
 
 class LoopStallMonitorTests(unittest.TestCase):
@@ -56,7 +66,7 @@ class LoopStallMonitorTests(unittest.TestCase):
     def test_busy_but_responsive_loop_is_not_reported(self):
         async def body():
             for _ in range(20):
-                time.sleep(0.02)
+                _real_sleep(0.02)
                 await asyncio.sleep(0)
         mon, logged = self._run(body)
         self.assertEqual(mon.stalls, 0)
@@ -65,7 +75,7 @@ class LoopStallMonitorTests(unittest.TestCase):
     def test_repeated_stalls_are_rate_limited(self):
         async def body():
             for _ in range(3):
-                time.sleep(0.4)
+                _real_sleep(0.4)
                 await asyncio.sleep(0.2)
         mon, logged = self._run(body)
         self.assertEqual(mon.stalls, 3)
