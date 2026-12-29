@@ -400,6 +400,13 @@ class BBSSession:
         # (ansi/ascii/petscii/wide/enhanced alike), not just 'enhanced'.
         self._spy_vt_state = None
         self._spy_last_persist = None
+        # NodeSpy mirror runs only while a sysop is watching this node
+        # (NodeActivity.spy_watched_at, refreshed by every viewer's poll
+        # and read by the kick watchdog). Until then, output waits here
+        # unprocessed -- see _spy_buffer().
+        self._spy_watched = False
+        self._spy_pending = []
+        self._spy_pending_len = 0
         # Where _spy_visible() stopped in the last write.
         self._spy_state = self._SPY_TEXT
         # True from the moment a structured 'menu' overlay message is
@@ -1391,6 +1398,7 @@ class BBSSession:
                     kicked = False
                     auth_revoked = False
                     reason = ''
+                    spy_watched = None
                     with _app().app_context():
                         uid = (getattr(self, 'user', None) or {}).get('id')
                         u = User.query.get(uid) if uid else None
@@ -1420,11 +1428,22 @@ class BBSSession:
                             except Exception:
                                 _db.session.rollback()
                         elif row:
-                            row.last_seen = datetime.utcnow()
+                            now = datetime.utcnow()
+                            row.last_seen = now
+                            seen = getattr(row, 'spy_watched_at', None)
+                            spy_watched = bool(
+                                seen and (now - seen).total_seconds()
+                                < self._SPY_WATCH_WINDOW)
+                            if not spy_watched and self._spy_watched:
+                                # Don't leave a stale picture behind for
+                                # the next viewer to see before a fresh one.
+                                row.last_screen = None
                             try:
                                 _db.session.commit()
                             except Exception:
                                 _db.session.rollback()
+                    if spy_watched is not None and not kicked:
+                        self._spy_set_watched(spy_watched)
                     if kicked:
                         try:
                             message = (
@@ -1707,12 +1726,11 @@ class BBSSession:
         if not text:
             return
         try:
-            text = self._spy_visible(text)
-            if not text:
+            if not self._spy_watched:
+                self._spy_buffer(text)
                 return
-            from ..features.ansi_html import _run_vt
-            cells, max_row, new_state = _run_vt(text, state=self._spy_vt_state)
-            self._spy_vt_state = new_state
+            self._spy_catch_up()
+            cells, max_row = self._spy_feed(text)
             if max_row < 0:
                 return
             now = datetime.utcnow()
@@ -1723,6 +1741,76 @@ class BBSSession:
             self._persist_spy_screen(cells, max_row)
         except Exception:
             pass
+
+    # False for transports that are not telnet (set by ssh_server.py).
+    _telnet_negotiation = True
+
+    # A node counts as watched for this long after a viewer's last poll.
+    _SPY_WATCH_WINDOW = 30  # seconds
+    # Class defaults, for sessions built without __init__ (tests).
+    _spy_watched = False
+    _spy_pending = None
+    _spy_pending_len = 0
+    # Unwatched output kept for the first frame once someone watches.
+    _SPY_PENDING_MAX = 64 * 1024
+
+    def _spy_feed(self, text):
+        """Run text through the shadow VT state; return (cells, max_row)."""
+        text = self._spy_visible(text)
+        if not text:
+            return {}, -1
+        from ..features.ansi_html import _run_vt
+        cells, max_row, new_state = _run_vt(text, state=self._spy_vt_state)
+        self._spy_vt_state = new_state
+        return cells, max_row
+
+    def _spy_buffer(self, text):
+        """Keep output for an unwatched node, without emulating it.
+
+        Emulating every caller's screen all the time cost about a third
+        of the terminal server's CPU in load tests, nearly always for
+        nobody. A clear-screen (ESC[2J, which also homes the cursor in
+        _run_vt) makes everything before it irrelevant, so the buffer
+        restarts there. Past _SPY_PENDING_MAX without one, the oldest
+        half is dropped: the first frame shown may then miss a little
+        of what is still on the caller's screen, until it is redrawn.
+        """
+        i = text.rfind('\x1b[2J')
+        if i >= 0:
+            text = text[i:]
+            self._spy_pending = []
+            self._spy_pending_len = 0
+            self._spy_vt_state = None
+            self._spy_state = self._SPY_TEXT
+        if self._spy_pending is None:
+            self._spy_pending = []
+        self._spy_pending.append(text)
+        self._spy_pending_len += len(text)
+        if self._spy_pending_len > self._SPY_PENDING_MAX:
+            keep = ''.join(self._spy_pending)[-(self._SPY_PENDING_MAX // 2):]
+            self._spy_pending = [keep]
+            self._spy_pending_len = len(keep)
+            self._spy_vt_state = None
+            self._spy_state = self._SPY_TEXT
+
+    def _spy_catch_up(self):
+        """Emulate output buffered while nobody was watching."""
+        if not self._spy_pending:
+            return
+        text = ''.join(self._spy_pending)
+        self._spy_pending = []
+        self._spy_pending_len = 0
+        self._spy_feed(text)
+
+    def _spy_set_watched(self, watched):
+        """Start or stop the NodeSpy mirror (called by the kick watchdog)."""
+        if watched == self._spy_watched:
+            return
+        self._spy_watched = watched
+        if watched:
+            self._spy_flush()
+        else:
+            self._spy_last_persist = None
 
     # States of _spy_visible(): plain text, an ESC that may open a string,
     # inside DCS/SOS/PM/APC, inside OSC, and an ESC inside either string
@@ -1828,9 +1916,12 @@ class BBSSession:
         at the one moment that actually matters: right before the user
         starts looking at it.
         """
-        if self._spy_vt_state is None:
+        if not self._spy_watched:
             return
         try:
+            self._spy_catch_up()
+            if self._spy_vt_state is None:
+                return
             cells = self._spy_vt_state.get('cells') or {}
             max_row = max((r for r, _ in cells), default=-1)
             if max_row < 0:
@@ -2493,9 +2584,8 @@ class BBSSession:
             # silently and skip the prompt entirely.
             if self._prefill_password:
                 try:
-                    user = self.user_manager.authenticate(
-                        self._prefill_username, self._prefill_password,
-                        ip=self._client_ip())
+                    user = await self._authenticate(
+                        self._prefill_username, self._prefill_password)
                 except Exception:
                     user = None
                 if user:
@@ -2513,8 +2603,7 @@ class BBSSession:
             await self.write(f"\r\n=== Login as {self._prefill_username} ===\r\n\r\n")
             password = await self.read_password(f"Password for {self._prefill_username}: ")
             if password:
-                user = self.user_manager.authenticate(
-                    self._prefill_username, password, ip=self._client_ip())
+                user = await self._authenticate(self._prefill_username, password)
                 if user:
                     self.user = user
                     await self.write(f"\r\nWelcome back, {self._prefill_username}!\r\n")
@@ -2625,7 +2714,7 @@ class BBSSession:
         if not password:
             return False
 
-        user = self.user_manager.authenticate(username, password, ip=self._client_ip())
+        user = await self._authenticate(username, password)
         if user:
             self.user = user
             await self.write(f"\r\nWelcome back, {username}!\r\n")
@@ -2771,8 +2860,7 @@ class BBSSession:
             if result == 'ok_pending':
                 self.user = self.user_manager.get_user_dict_by_username(username)
             else:
-                self.user = self.user_manager.authenticate(
-                    username, password, ip=self._client_ip())
+                self.user = await self._authenticate(username, password)
             # Password-recovery security questions (same as web registration).
             try:
                 await self._collect_security_questions()
@@ -2800,6 +2888,19 @@ class BBSSession:
             await self.write("\r\nUsername already exists.\r\n")
             return False
 
+    async def _authenticate(self, username, password):
+        """UserManager.authenticate() in a worker thread.
+
+        The password hash check takes about half a second on a
+        Raspberry Pi 3. On the event loop it froze every other caller
+        for that long, and a burst of logins stacked up until SSH
+        handshakes timed out. hashlib releases the GIL while hashing,
+        so the thread really runs on another core.
+        """
+        return await asyncio.to_thread(
+            self.user_manager.authenticate, username, password,
+            ip=self._client_ip())
+
     async def init_session(self):
         """Initialize the session with proper telnet negotiation"""
         if self._forced_term_mode == 'enhanced':
@@ -2808,6 +2909,12 @@ class BBSSession:
             # negotiation bytes written directly via self.writer.write()
             # below would corrupt the JSON-text protocol the Enhanced
             # Client WebSocket actually speaks.
+            return
+        if not self._telnet_negotiation:
+            # SSH carries the window size and terminal type in its own
+            # pty request. Telnet commands would reach the caller's
+            # screen as stray bytes, and the read below would swallow
+            # whatever they typed in the first moment.
             return
         # Send initial telnet negotiations
         await self.send_telnet_command(WILL + ECHO)

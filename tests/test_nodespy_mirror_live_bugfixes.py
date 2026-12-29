@@ -124,6 +124,7 @@ class _DbBackedNodeSpyTestCase(unittest.TestCase):
         session = BBSSession(
             reader, writer, {'server': {'host': '127.0.0.1', 'port': 0}}, **kwargs)
         session._node_activity_id = row.id
+        session._spy_watched = True  # a sysop is watching this node
         return session, row.id
 
 

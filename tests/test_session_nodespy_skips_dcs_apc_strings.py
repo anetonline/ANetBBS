@@ -17,6 +17,9 @@ def _spy():
     spy._spy_state = BBSSession._SPY_TEXT
     spy._spy_vt_state = None
     spy._spy_last_persist = None
+    spy._spy_watched = True
+    spy._spy_pending = []
+    spy._spy_pending_len = 0
     return spy
 
 

@@ -624,6 +624,10 @@ def login():
             return redirect(url_for('auth.login'))
 
         login_user(user, remember=True)
+        # Only failed logins count toward the auto-ban (same bucket key
+        # as the rate_limit decorator on _check_login_rate_limit).
+        from ..features.rate_limit import _refund
+        _refund(f"login:{request.remote_addr or 'unknown'}")
         flask_session['language'] = user.language or 'en'
         # Caller log row — best effort, never block the login. Created
         # BEFORE _log_activity('login') and its id stashed in

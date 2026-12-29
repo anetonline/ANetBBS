@@ -94,7 +94,8 @@ class SshPublicKeyAuthE2ETests(unittest.TestCase):
         server = await start_ssh_server('127.0.0.1', SSH_PORT, key_file, bbs_config)
         return server
 
-    async def _connect_and_read_banner(self, client_key, username='e2ekeytest'):
+    async def _connect_and_read_banner(self, client_key, username='e2ekeytest',
+                                       raw=False):
         # encoding=None matches the server's own create_server(encoding=
         # None) -- the BBS speaks raw CP437 bytes over the wire (real
         # box-drawing/high-bit bytes like 0xFF), not UTF-8 text. A
@@ -133,7 +134,7 @@ class SshPublicKeyAuthE2ETests(unittest.TestCase):
                 process.close()
             except Exception:
                 pass
-            return banner.decode('utf-8', errors='replace')
+            return banner if raw else banner.decode('utf-8', errors='replace')
 
     def test_registered_key_logs_in_with_no_password_prompt(self):
         async def scenario():
@@ -151,6 +152,23 @@ class SshPublicKeyAuthE2ETests(unittest.TestCase):
                       'banner should say the login was via SSH key, not password')
         self.assertNotIn('Password for', banner,
                          'a registered key must never trigger a password prompt')
+
+    def test_ssh_session_gets_no_telnet_negotiation_bytes(self):
+        """SSH is not telnet: IAC (0xFF) commands would show up on the
+        caller's screen as junk before the first real output."""
+        async def scenario():
+            server = await self._start_server()
+            try:
+                return await self._connect_and_read_banner(self.client_key, raw=True)
+            finally:
+                server.close()
+                await server.wait_closed()
+
+        banner = self._run(scenario())
+        self.assertIn(b'e2ekeytest', banner)
+        self.assertNotIn(b'\xff\xfb\x01', banner)   # IAC WILL ECHO
+        self.assertNotIn(b'\xff\xfd\x18', banner)   # IAC DO TTYPE
+        self.assertFalse(banner.startswith(b'\xff'), banner[:20])
 
     def test_unregistered_key_does_not_grant_pubkey_access(self):
         """An unregistered key must not authenticate via public-key --

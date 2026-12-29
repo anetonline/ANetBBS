@@ -917,6 +917,17 @@ def nodespy_json():
     return jsonify(out)
 
 
+def _mark_spy_watched(rows):
+    """Tell these nodes' sessions a sysop is looking, so they mirror
+    their screens (BBSSession only does that while watched)."""
+    from ..models import db
+    try:
+        if any([r.mark_spy_watched() for r in rows]):
+            db.session.commit()
+    except Exception:
+        db.session.rollback()
+
+
 @control_bp.route('/nodespy/<int:slot>')
 @login_required
 def nodespy_view(slot):
@@ -929,6 +940,7 @@ def nodespy_view(slot):
            .first())
     if row is None:
         abort(404)
+    _mark_spy_watched([row])
     return render_template('admin/nodespy.html', node=row)
 
 
@@ -946,6 +958,8 @@ def nodespy_screen_json(slot):
            .filter(NodeActivity.slot == slot)
            .filter(NodeActivity.last_seen >= cutoff)
            .first())
+    if row is not None:
+        _mark_spy_watched([row])
     if row is None or not row.last_screen:
         resp = jsonify({'ok': False})
     else:
@@ -1165,7 +1179,10 @@ def local_live_json():
     screens = {}
     try:
         cutoff = now - timedelta(minutes=5)
-        for row in NodeActivity.query.filter(NodeActivity.last_seen >= cutoff).all():
+        rows = NodeActivity.query.filter(NodeActivity.last_seen >= cutoff).all()
+        if request.args.get('screens') == '1':
+            _mark_spy_watched(rows)
+        for row in rows:
             screens[row.slot] = {'html': row.last_screen or '', 'peer': row.peer or '',
                                  'bank': _time_bank(row.user_id)}
     except Exception:

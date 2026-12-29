@@ -123,6 +123,34 @@ class TerminalLoginRateLimitTests(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertEqual(result['username'], 'termratelimituser')
 
+    def test_successful_logins_do_not_count_toward_the_ban(self):
+        """Several people behind one router each log in normally. Only
+        failures count, so they are never banned for it."""
+        from anetbbs.models import IpBan
+        self._clear_ip_state()          # limit 3 per window
+        um = self.um_mod.UserManager()
+        for _ in range(10):
+            self.assertIsNotNone(um.authenticate(
+                'termratelimituser', 'correcthorsebatterystaple', ip='192.0.2.77'))
+        with self.app.app_context():
+            self.assertIsNone(IpBan.query.filter_by(cidr='192.0.2.77').first())
+
+    def test_success_does_not_erase_earlier_failures(self):
+        """A valid login must not reset the count, or one good account
+        would let an attacker keep guessing at others forever."""
+        from anetbbs.models import IpBan
+        self._clear_ip_state()          # limit 3 per window
+        um = self.um_mod.UserManager()
+        ip = '192.0.2.78'
+        for _ in range(2):
+            self.assertIsNone(um.authenticate('termratelimituser', 'bad', ip=ip))
+        self.assertIsNotNone(um.authenticate(
+            'termratelimituser', 'correcthorsebatterystaple', ip=ip))
+        self.assertIsNone(um.authenticate('termratelimituser', 'bad', ip=ip))
+        self.assertIsNone(um.authenticate('termratelimituser', 'bad', ip=ip))
+        with self.app.app_context():
+            self.assertIsNotNone(IpBan.query.filter_by(cidr=ip).first())
+
     def test_auto_ban_disabled_never_blocks(self):
         from anetbbs.models import db, AutoBanConfig, IpBan
         with self.app.app_context():

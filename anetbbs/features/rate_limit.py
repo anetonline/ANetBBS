@@ -75,6 +75,22 @@ def _check(name_key, limit, window):
         return True
 
 
+def _refund(name_key):
+    """Take back the most recent charge on a bucket.
+
+    Login limits call this after a successful login, so only failed
+    attempts count toward the auto-ban. Charging every attempt banned
+    people who share one address (a household, a club) just for logging
+    in normally. Earlier failures stay counted: Synchronet clears an
+    address's whole record on success, but then one valid account would
+    let an attacker reset the counter between guesses at other accounts.
+    """
+    with _lock:
+        bucket = _buckets.get(name_key)
+        if bucket:
+            bucket.pop()
+
+
 def rate_limit(name, limit, window, key_fn=None, on_block=None, on_exceed=None):
     """Decorator. `name` is a unique identifier for the route. `limit`
     is the maximum allowed requests in `window` seconds. Either can also

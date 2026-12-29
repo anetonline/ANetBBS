@@ -68,7 +68,10 @@ class Backend:
         from . import scm
         return scm.query_state()
 
-    def state(self):
+    def state(self, screens=False):
+        # screens: the Control Center page is open and shows node screens,
+        # so the BBS should mirror them. The tray's own 5 s refresh only
+        # needs the node list.
         from .client import call, SupervisorUnavailable
         out = {'service': self.service_state(), 'programs': [], 'board': None, 'live': None,
                'web_admin': WEB_ADMIN, 'error': None, 'firewall': None}
@@ -80,7 +83,7 @@ class Backend:
             except SupervisorUnavailable as exc:
                 out['error'] = str(exc)
             if out['board']:
-                out['live'] = self._live(out['board']['web_port'])
+                out['live'] = self._live(out['board']['web_port'], screens)
                 out['firewall'] = self.firewall_check(out['board'].get('firewall'))
         with self._lock:
             self.last = out
@@ -150,13 +153,14 @@ class Backend:
         return compare_firewall(wanted, have)
 
     @staticmethod
-    def _live(web_port):
+    def _live(web_port, screens=False):
         from .client import _endpoint, SupervisorUnavailable
         try:
             _, token = _endpoint()
         except SupervisorUnavailable:
             return None
-        req = urllib.request.Request(f'http://127.0.0.1:{int(web_port)}/admin/control/local/live.json',
+        req = urllib.request.Request(f'http://127.0.0.1:{int(web_port)}/admin/control/local/live.json'
+                                     + ('?screens=1' if screens else ''),
                                      headers={'Authorization': f'Bearer {token}'})
         try:
             with urllib.request.urlopen(req, timeout=5) as r:  # nosec B310 -- fixed http://127.0.0.1 URL
@@ -322,7 +326,7 @@ class ControlServer:
                     return self._send(403, b'Open the Control Center from the ANetBBS tray icon.',
                                       'text/plain; charset=utf-8')
                 if url.path == '/api/state':
-                    return self._json(server.backend.state())
+                    return self._json(server.backend.state(screens=True))
                 if url.path == '/api/log':
                     q = parse_qs(url.query)
                     lines = int((q.get('lines') or ['200'])[0] or 200)

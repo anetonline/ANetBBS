@@ -107,9 +107,9 @@ class FakeBackend:
     def __init__(self):
         self.actions = []
         self.last = {'board': {'web_port': 5000}}
-    def state(self):
+    def state(self, screens=False):
         return {'service': 'RUNNING', 'programs': [], 'board': None, 'live': None,
-                'actions': self.actions}
+                'actions': self.actions, 'screens': screens}
     def action(self, name, program=None):
         self.actions.append([name, program])
         return True, 'Done'
@@ -174,7 +174,11 @@ class TrayServerTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn(b'Control Center', body)
         self.assertIn("default-src 'self'", headers['Content-Security-Policy'])
-        self.assertEqual(json.loads(self._req('/api/state')[2])['service'], 'RUNNING')
+        state = json.loads(self._req('/api/state')[2])
+        self.assertEqual(state['service'], 'RUNNING')
+        # The open Control Center shows node screens, so it asks the BBS
+        # to mirror them; the tray's own background refresh does not.
+        self.assertIs(state['screens'], True)
         self.assertEqual(json.loads(self._req('/api/log?name=web&lines=99999')[2])['text'], 'log of web (2000)')
 
     def test_post_needs_cookie_and_header(self):

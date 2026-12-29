@@ -168,8 +168,8 @@ def _app():
     between calls correctly get a fresh app (with the previous one's
     engine disposed, so cache-invalidation itself can't leak either).
 
-    Re-syncs the cached app's config from the config class on every
-    call, even on a cache *hit* -- found via
+    Under FLASK_ENV=testing, re-syncs the cached app's config from the
+    config class on every call, even on a cache *hit* -- found via
     tests/test_chat_mrc_toggle.py, which patches
     TestingConfig.MRC_BRIDGE_ENABLED (not the DB URI) between test
     methods and expects chat.py's `current_app.config.get(...)` read
@@ -197,7 +197,10 @@ def _app():
         db.init_app(app)
         _cached_app = app
         _cached_app_key = key
-    else:
+    elif env == 'testing':
+        # Outside tests the config class never changes while the process
+        # runs, and copying every setting on each call cost about 3% of
+        # the terminal server's CPU under load.
         _cached_app.config.from_object(cfg)
     return _cached_app
 
@@ -5920,15 +5923,24 @@ async def _list_threads_v2(self, board_id, board_name):
                         user_id=user_id, board_id=board_id)
                     db.session.add(last_read)
                 last_read.last_read_at = datetime.utcnow()
-            threads = (Post.query
-                       .filter_by(board_id=board_id, parent_id=None)
+            # One query for the whole list. Fetching each thread's author
+            # and reply count separately was 101 queries per screen, about
+            # a third of the terminal server's CPU in load tests.
+            from sqlalchemy.orm import aliased
+            _reply = aliased(Post)
+            _n_replies = (db.select(db.func.count(_reply.id))
+                          .where(_reply.parent_id == Post.id)
+                          .correlate(Post).scalar_subquery())
+            threads = (db.session.query(Post.id, Post.subject, Post.created_at,
+                                        User.username, _n_replies)
+                       .outerjoin(User, User.id == Post.author_id)
+                       .filter(Post.board_id == board_id, Post.parent_id.is_(None))
                        .order_by(Post.created_at.desc())
                        .limit(50).all())
             if user_id:
                 db.session.commit()
             t_list = []
-            for t in threads:
-                author = User.query.get(t.author_id)
+            for t_id, t_subject, t_created, t_author, t_replies in threads:
                 # Real gap found in a follow-up audit: Post.subject is
                 # local-user-authored free text with no charset
                 # restriction when composed via the web UI (web/boards.py
@@ -5938,9 +5950,8 @@ async def _list_threads_v2(self, board_id, board_name):
                 # elsewhere in this file. author.username needs no
                 # stripping -- usernames are already charset-restricted
                 # at registration (see web/auth.py's RegisterForm).
-                t_list.append((t.id, _strip_untrusted(t.subject),
-                               author.username if author else '?',
-                               t.created_at, t.replies.count()))
+                t_list.append((t_id, _strip_untrusted(t_subject),
+                               t_author or '?', t_created, t_replies))
 
         _w = ui_width(self.session)
         _subj_w = max(35, _w - 40)

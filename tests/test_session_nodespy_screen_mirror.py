@@ -101,6 +101,7 @@ class NodeSpyScreenMirrorTests(unittest.TestCase):
             reader, writer, {'server': {'host': '127.0.0.1', 'port': 0}},
             forced_term_mode=forced_term_mode)
         session._node_activity_id = row.id
+        session._spy_watched = True  # a sysop is watching this node
         return session, row.id
 
     def test_spy_tee_persists_rendered_html_to_last_screen(self):

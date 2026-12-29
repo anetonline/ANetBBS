@@ -194,6 +194,7 @@ def _make_process_handler(bbs_config):
             session = BBSSession(reader, writer, bbs_config,
                                  prefill_username=ssh_user,
                                  prefill_password=ssh_pass)
+        session._telnet_negotiation = False
         # Populate terminal info from the SSH PTY request so term_mode works.
         # SSH uses its own pty-req channel; telnet NAWS/TTYPE don't apply here.
         try:

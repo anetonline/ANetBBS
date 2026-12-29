@@ -11,8 +11,24 @@ from sqlalchemy import event, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import object_session
 from werkzeug.security import generate_password_hash, check_password_hash
+from flask_sqlalchemy.query import Query as _FlaskQuery
+from sqlalchemy.orm import Query as _OrmQuery
 
-db = SQLAlchemy()
+# Query.get() is legacy in SQLAlchemy 2, which warns on every call. The
+# warning's stack walk alone was about 5% of the terminal server's CPU
+# under load (this codebase has 200+ Model.query.get() calls). The
+# decorator keeps the original method as __wrapped__; calling it does
+# exactly what Query.get() does, minus the warning.
+_QUERY_GET = getattr(_OrmQuery.get, '__wrapped__', None)
+
+
+class _Query(_FlaskQuery):
+    if _QUERY_GET is not None:
+        def get(self, ident):
+            return _QUERY_GET(self, ident)
+
+
+db = SQLAlchemy(query_class=_Query)
 
 
 @event.listens_for(Engine, "connect")
@@ -3390,6 +3406,20 @@ class NodeActivity(db.Model):
     page = db.Column(db.String(80))                    # current menu/area
     action = db.Column(db.String(120))                 # last action label
     last_screen = db.Column(db.Text)                   # snapshot of last screen
+    # Last time a sysop viewer (web NodeSpy, Console, Windows tray) asked
+    # for this node's screen. The session only mirrors its screen into
+    # last_screen while this is recent -- see BBSSession._spy_buffer().
+    spy_watched_at = db.Column(db.DateTime)
+    SPY_WATCH_REFRESH = 10  # seconds between viewer timestamp writes
+
+    def mark_spy_watched(self, now=None):
+        """Record a viewer; True if the row changed (caller commits)."""
+        now = now or datetime.utcnow()
+        seen = self.spy_watched_at
+        if seen is not None and (now - seen).total_seconds() < self.SPY_WATCH_REFRESH:
+            return False
+        self.spy_watched_at = now
+        return True
     started_at = db.Column(db.DateTime, default=datetime.utcnow,
                            nullable=False)
     last_seen = db.Column(db.DateTime, default=datetime.utcnow,

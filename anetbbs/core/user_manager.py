@@ -11,6 +11,7 @@ Werkzeug password hash format the web app uses, so accounts are unified.
 The public dict shape returned by `authenticate()` is preserved for compatibility
 with `core/session.py`.
 """
+import threading
 import os
 from datetime import datetime, timedelta
 from typing import Optional, Dict
@@ -51,10 +52,17 @@ def _resolve_db_uri() -> str:
 # rebuild when the URI actually changes.
 _cached_engine = None
 _cached_sessionmaker = None
+_sessionmaker_lock = threading.Lock()
 _cached_engine_uri = None
 
 
 def _get_sessionmaker():
+    # Logins call this from worker threads (BBSSession._authenticate).
+    with _sessionmaker_lock:
+        return _get_sessionmaker_locked()
+
+
+def _get_sessionmaker_locked():
     global _cached_engine, _cached_sessionmaker, _cached_engine_uri
     uri = _resolve_db_uri()
     if _cached_sessionmaker is None or uri != _cached_engine_uri:
@@ -365,6 +373,10 @@ class UserManager:
             user.last_login = datetime.utcnow()
             user.login_count = (user.login_count or 0) + 1
             s.commit()
+            if ip:
+                # Only failed logins count toward the auto-ban.
+                from anetbbs.features.rate_limit import _refund
+                _refund(f'terminal_login:{ip}')
             return self._user_to_dict(user)
 
     def authenticate_by_public_key(self, username: str, fingerprint: str,
@@ -415,6 +427,10 @@ class UserManager:
             user.last_login = datetime.utcnow()
             user.login_count = (user.login_count or 0) + 1
             s.commit()
+            if ip:
+                # Only failed logins count toward the auto-ban.
+                from anetbbs.features.rate_limit import _refund
+                _refund(f'terminal_login:{ip}')
             return self._user_to_dict(user)
 
     def save_security_answers(self, user_id: int, qa_pairs: list) -> None:

@@ -297,3 +297,23 @@ def test_each_validated_submission_uses_the_current_sysop_limit(app):
     assert _bans(app) == []
     assert _post(client, password='wrong-password').status_code == 429
     assert len(_bans(app)) == 1
+
+
+def test_successful_web_logins_do_not_count_toward_the_ban(app):
+    """Only failed logins count: a good login refunds its own charge."""
+    for _ in range(4):
+        client = _client(app)
+        response = _post(client)
+        assert response.status_code == 302
+        assert response.location != '/auth/login'
+        assert len(_buckets().get(BUCKET, ())) == 0
+    assert _bans(app) == []
+
+
+def test_web_success_keeps_earlier_failures_counted(app):
+    client = _client(app)
+    _post(client, password='wrong-password')
+    assert len(_buckets()[BUCKET]) == 1
+    response = _post(_client(app))
+    assert response.status_code == 302 and response.location != '/auth/login'
+    assert len(_buckets()[BUCKET]) == 1

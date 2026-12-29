@@ -130,13 +130,19 @@ def recent_callers(limit=300):
 def node_screen_html(slot):
     """The admin NodeSpy screen snapshot for a live slot (HTML written
     by core/session.py's _spy_tee), or None."""
-    from anetbbs.models import NodeActivity
+    from anetbbs.models import NodeActivity, db
     from anetbbs.monitor.app import ONLINE_CUTOFF_MINUTES
     cutoff = datetime.utcnow() - timedelta(minutes=ONLINE_CUTOFF_MINUTES)
     row = (NodeActivity.query.filter(NodeActivity.slot == slot)
            .filter(NodeActivity.last_seen >= cutoff).first())
     if row is None:
         return None
+    # The session mirrors its screen only while someone is watching.
+    try:
+        if row.mark_spy_watched():
+            db.session.commit()
+    except Exception:
+        db.session.rollback()
     return row.last_screen or ''
 
 
