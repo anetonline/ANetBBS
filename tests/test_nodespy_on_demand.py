@@ -186,7 +186,11 @@ class ViewerMarksWatchedTests(_DbCase):
         self.assertEqual(self._row(nid).spy_watched_at, recent)
 
     def test_console_screen_fetch_marks_the_node_watched(self):
-        from anetbbs.addons.console import data
+        # The Console add-on ships separately; the Docker image leaves it out.
+        try:
+            from anetbbs.addons.console import data
+        except ImportError:
+            self.skipTest('Console add-on not present')
         nid = self._node()
         with self.app.app_context():
             data.node_screen_html(5)
