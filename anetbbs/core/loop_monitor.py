@@ -41,6 +41,19 @@ def threshold_from_env():
     return max(0, ms) / 1000.0
 
 
+def _real_threading():
+    """The OS-thread threading module, even after eventlet.monkey_patch().
+
+    anetbbs.web_app monkey-patches threading when imported. A green
+    "thread" cannot run while the loop is blocked, and its ident is not a
+    key of sys._current_frames(), so the monitor needs the real module.
+    """
+    patcher = sys.modules.get('eventlet.patcher')
+    if patcher is not None and patcher.is_monkey_patched('thread'):
+        return patcher.original('threading')
+    return threading
+
+
 def _where(frame, limit=4):
     """The innermost ANetBBS frames of a stack, innermost last."""
     if frame is None:
@@ -69,7 +82,8 @@ class LoopStallMonitor:
         self.clock = clock
         self._beat = clock()
         self._thread_id = None
-        self._stop = threading.Event()
+        self._threading = _real_threading()
+        self._stop = self._threading.Event()
         self._stall_start = None
         self._stall_where = None
         self._last_log = None
@@ -80,15 +94,15 @@ class LoopStallMonitor:
         if self.threshold <= 0:
             return False
         self.loop.call_soon_threadsafe(self._first_tick)
-        threading.Thread(target=self._watch, name='loop-stall-monitor',
-                         daemon=True).start()
+        self._threading.Thread(target=self._watch, name='loop-stall-monitor',
+                               daemon=True).start()
         return True
 
     def stop(self):
         self._stop.set()
 
     def _first_tick(self):
-        self._thread_id = threading.get_ident()
+        self._thread_id = self._threading.get_ident()
         self._tick()
 
     def _tick(self):

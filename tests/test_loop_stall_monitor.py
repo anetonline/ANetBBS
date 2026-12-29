@@ -83,5 +83,32 @@ class LoopStallMonitorTests(unittest.TestCase):
             self.assertEqual(loop_monitor.threshold_from_env(), 0.5)
 
 
+    def test_still_works_after_eventlet_monkey_patching(self):
+        """anetbbs.web_app calls eventlet.monkey_patch() on import; a test
+        run (or any process) that imported it must not blind the monitor."""
+        import subprocess
+        import sys
+        code = (
+            "import eventlet; eventlet.monkey_patch()\n"
+            "import asyncio, time\n"
+            "from anetbbs.core.loop_monitor import LoopStallMonitor\n"
+            "def blocking_database_call():\n"
+            "    import eventlet.patcher as p\n"
+            "    p.original('time').sleep(0.6)\n"
+            "out = []\n"
+            "async def main():\n"
+            "    m = LoopStallMonitor(asyncio.get_running_loop(), threshold=0.25,\n"
+            "                         log=lambda msg, *a: out.append(msg % a))\n"
+            "    m.start(); await asyncio.sleep(0.3)\n"
+            "    blocking_database_call(); await asyncio.sleep(0.4); m.stop()\n"
+            "asyncio.run(main())\n"
+            "print(out)\n")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        res = subprocess.run([sys.executable, '-c', code], capture_output=True,
+                             text=True, timeout=60, cwd=root)
+        self.assertEqual(res.returncode, 0, res.stderr[-2000:])
+        self.assertIn('blocking_database_call', res.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()
