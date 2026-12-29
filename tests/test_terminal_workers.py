@@ -43,10 +43,47 @@ FAKE_WORKER = textwrap.dedent('''
 ''')
 
 
+def _eventlet_patched():
+    """True if an earlier test loaded the web app in this process: its
+    eventlet monkey-patching replaces socket/select, which asyncio and
+    fd passing can't run on. The terminal service never loads it."""
+    mod = sys.modules.get('eventlet.patcher')
+    return bool(mod and mod.is_monkey_patched('socket'))
+
+
+def _real_subprocess():
+    if _eventlet_patched():
+        return sys.modules['eventlet.patcher'].original('subprocess')
+    import subprocess
+    return subprocess
+
+
+@unittest.skipUnless(hasattr(socket, 'send_fds') and os.name == 'posix',
+                     'needs socket.send_fds')
+class CleanInterpreterRun(unittest.TestCase):
+    """When this process has been eventlet-patched, run the pool tests
+    below in a fresh interpreter instead (they skip themselves here)."""
+
+    def test_pool_tests_pass_in_a_clean_interpreter(self):
+        if not _eventlet_patched():
+            self.skipTest('not eventlet-patched; the pool tests run directly')
+        env = dict(os.environ, ANETBBS_POOL_TESTS_CHILD='1')
+        root = str(Path(__file__).resolve().parents[1])
+        out = _real_subprocess().run(
+            [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
+             '-p', 'no:warnings', str(Path(__file__).resolve()),
+             '-k', 'TerminalWorkerPoolTests'],
+            cwd=root, env=env, capture_output=True, text=True, timeout=300)
+        self.assertEqual(out.returncode, 0, out.stdout[-3000:] + out.stderr[-2000:])
+        self.assertIn('6 passed', out.stdout)
+
+
 @unittest.skipUnless(hasattr(socket, 'send_fds') and os.name == 'posix',
                      'needs socket.send_fds')
 class TerminalWorkerPoolTests(unittest.TestCase):
     def setUp(self):
+        if _eventlet_patched():
+            self.skipTest('eventlet-patched process: run by CleanInterpreterRun')
         fd, self.script = tempfile.mkstemp(suffix='.py')
         with os.fdopen(fd, 'w') as f:
             f.write(FAKE_WORKER)
