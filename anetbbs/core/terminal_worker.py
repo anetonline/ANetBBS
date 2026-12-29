@@ -163,6 +163,13 @@ def main():
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.remove_signal_handler(sig)
             signal.signal(sig, signal.SIG_IGN)
+        # End the background tasks (node-message poller, kick watchdogs)
+        # so none is reported as destroyed while still pending.
+        pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
+        for t in pending:
+            t.cancel()
+        if pending:
+            loop.run_until_complete(asyncio.wait(pending, timeout=5))
         loop.run_until_complete(loop.shutdown_asyncgens())
         loop.close()
         logger.info('Terminal worker %s stopped', worker_id)
