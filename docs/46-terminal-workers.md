@@ -91,12 +91,14 @@ board's callers are much less busy than this.
 | `TERMINAL_WORKERS` | Half of key presses answered within | 95% answered within | Lowest free memory |
 |---|---|---|---|
 | 1 | 0.74 s | 1.10 s | not measured |
-| 2 | 0.35 s | 0.74 s | 252 MB |
+| 2 | 0.28 to 0.35 s | 0.69 to 0.74 s | 114 to 252 MB |
 | 4 | 0.14 s | 0.48 s | 82 MB |
 
-Four workers were fastest, but left only 82 MB of memory free on the
-1 GB Pi, which is too little to be safe. That's why `2` is suggested
-for 1 GB machines.
+The `2` row shows the range over two runs. The lower memory figure is
+from a standard install that also runs the web, mail, MRC and BinkP
+services. Four workers were fastest, but left only 82 MB of memory free
+on the 1 GB Pi, which is too little to be safe. That's why `2` is
+suggested for 1 GB machines.
 
 ## Turning it on
 
