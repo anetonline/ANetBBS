@@ -15,7 +15,9 @@ context required), via a module-level SQLAlchemy engine.
 """
 import os
 import logging
+import asyncio
 import threading
+import time
 import uuid
 from datetime import datetime
 from sqlalchemy import create_engine, delete, update
@@ -85,8 +87,14 @@ class SessionPresence:
         except Exception as exc:
             logger.debug('presence event record (%s) failed: %s', kind, exc)
 
+    # Seconds between UserSession writes from set_page(); see there.
+    PAGE_MIN_INTERVAL = 2.0
+    _written_at = float('-inf')
+    _page_timer = None
+
     def heartbeat(self):
         """Refresh last_seen — call periodically (e.g. on each menu loop)."""
+        self._written_at = time.monotonic()
         try:
             from anetbbs.models import UserSession
         except Exception as exc:
@@ -128,9 +136,33 @@ class SessionPresence:
             logger.debug('presence heartbeat failed: %s', exc)
 
     def set_page(self, page: str):
-        """Update what the user is currently doing (e.g. 'chat', 'games:lord')."""
-        self.page = f'[{self.protocol}] {page}'
+        """Update what the user is currently doing (e.g. 'chat', 'games:lord').
+
+        Menus call this on every action. Within PAGE_MIN_INTERVAL of the
+        last write the new page is written once when the interval ends,
+        instead of a database write per keypress (part of the terminal
+        server's CPU cost with many callers).
+        """
+        page = f'[{self.protocol}] {page}'
+        if page == self.page and self._row_id is not None:
+            return
+        self.page = page
+        wait = self.PAGE_MIN_INTERVAL - (time.monotonic() - self._written_at)
+        if wait > 0 and self._row_id is not None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is not None:
+                if self._page_timer is None:
+                    self._page_timer = loop.call_later(wait, self._flush_page)
+                return
         self.heartbeat()
+
+    def _flush_page(self):
+        self._page_timer = None
+        if self._row_id is not None:
+            self.heartbeat()
 
     def disconnect(self):
         """Remove this connection's row entirely.
@@ -147,6 +179,9 @@ class SessionPresence:
         clean disconnect -- dropped carrier, killed process -- are
         caught by the events.handlers.cleanup_stale_sessions backstop
         instead.)"""
+        if self._page_timer is not None:
+            self._page_timer.cancel()
+            self._page_timer = None
         try:
             from anetbbs.models import UserSession
             with _Session() as s:

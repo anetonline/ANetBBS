@@ -2486,7 +2486,10 @@ class BBSMenuUI:
                     # web); no per-area NAS check on the event loop.
                     if a.storage_path:
                         from anetbbs.web.file_areas import _area_file_stats
-                        cnt, _size = _area_file_stats(a, user=actor)
+                        # actor was reloaded fresh just above, once for
+                        # the whole list (not once per area).
+                        cnt, _size = _area_file_stats(a, user=actor,
+                                                      actor_is_fresh=True)
                     else:
                         up_cnt = FileUpload.query.filter(
                             FileUpload.file_area_id == a.id,

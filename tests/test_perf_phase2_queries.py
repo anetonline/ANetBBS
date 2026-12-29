@@ -164,5 +164,79 @@ class PerfPhase2QueryTests(unittest.TestCase):
         self.assertTrue(any('UPDATE' in q.upper() for q in writes))
 
 
+    def test_rapid_heartbeat_changes_are_coalesced(self):
+        """A burst of keypresses writes the row at most twice, and the
+        last page/action is what ends up stored."""
+        from anetbbs.models import db, NodeActivity
+        s = self._session()
+        s._HB_MIN_INTERVAL = 0.3
+
+        async def burst():
+            for i in range(10):
+                s._heartbeat_node(page='Main', action=f'menu: step {i}')
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.5)
+        writes = self._count(lambda: asyncio.run(burst()))
+        updates = [q for q in writes if q.lstrip().upper().startswith('UPDATE')]
+        self.assertLessEqual(len(updates), 2, updates)
+        with self.app.app_context():
+            row = db.session.get(NodeActivity, self.node_id)
+            self.assertEqual((row.page, row.action), ('Main', 'menu: step 9'))
+
+    def test_presence_page_changes_are_coalesced(self):
+        from anetbbs.core import presence as presence_mod
+        from anetbbs.models import db, UserSession
+        from sqlalchemy.orm import sessionmaker
+        with self.app.app_context():
+            engine = db.engine
+        with patch.object(presence_mod, '_Session',
+                          sessionmaker(bind=engine, future=True, expire_on_commit=False)):
+            p = presence_mod.SessionPresence(self.reader_id, 'telnet', '1.2.3.4', 'p2reader')
+            p.PAGE_MIN_INTERVAL = 0.3
+
+            async def burst():
+                for i in range(10):
+                    p.set_page(f'boards {i}')
+                    await asyncio.sleep(0.01)
+                await asyncio.sleep(0.5)
+            writes = self._count(lambda: asyncio.run(burst()))
+            updates = [q for q in writes if q.lstrip().upper().startswith('UPDATE')]
+            self.assertLessEqual(len(updates), 2, updates)
+            with self.app.app_context():
+                row = db.session.get(UserSession, p._row_id)
+                self.assertEqual(row.page, '[telnet] boards 9')
+            p.disconnect()
+
+
+    def test_file_area_check_reuses_a_fresh_user(self):
+        """The terminal file list reloads the user once; the per-area check
+        must not reload it again, and must still refuse a locked user."""
+        from anetbbs.models import db, User, FileArea
+        from anetbbs.web.file_areas import _area_reader_allowed
+        with self.app.app_context():
+            area = FileArea(tag='P2AREA', name='P2 Area', is_active=True,
+                            min_access_level=0)
+            db.session.add(area)
+            db.session.commit()
+            actor = db.session.get(User, self.reader_id, populate_existing=True)
+            statements = []
+            engine = db.engine
+
+            def on_exec(conn, cursor, statement, params, context, executemany):
+                statements.append(statement)
+            event.listen(engine, 'before_cursor_execute', on_exec)
+            try:
+                allowed = _area_reader_allowed(area, actor, actor_is_fresh=True)
+            finally:
+                event.remove(engine, 'before_cursor_execute', on_exec)
+            self.assertTrue(allowed)
+            self.assertFalse([q for q in statements if 'FROM users' in q], statements)
+            actor.is_locked = True
+            self.assertFalse(_area_reader_allowed(area, actor, actor_is_fresh=True))
+            db.session.rollback()
+            db.session.delete(db.session.get(FileArea, area.id))
+            db.session.commit()
+
+
 if __name__ == '__main__':
     unittest.main()

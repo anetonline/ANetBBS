@@ -334,12 +334,19 @@ def _refresh_file_reader():
             abort(403)
 
 
-def _area_reader_allowed(area, user):
-    uid = user.get('id') if isinstance(user, dict) else getattr(user, 'id', None)
-    actor = db.session.get(User, uid, populate_existing=True) if uid is not None else None
+def _area_reader_allowed(area, user, actor_is_fresh=False):
+    """actor_is_fresh: `user` is a User the caller just reloaded with
+    populate_existing in this same session (the terminal file list does,
+    once, before checking every area), so it needn't be reloaded again."""
+    if actor_is_fresh and isinstance(user, User):
+        actor = user
+    else:
+        uid = user.get('id') if isinstance(user, dict) else getattr(user, 'id', None)
+        actor = db.session.get(User, uid, populate_existing=True) if uid is not None else None
     if actor is None or not actor.is_active or actor.is_locked:
         return False
-    db.session.expire(actor, ['access_flags'])
+    if not actor_is_fresh:
+        db.session.expire(actor, ['access_flags'])
     return (not (actor.access_flags and actor.access_flags.no_files)
             and (actor.is_admin or area.is_active)
             and evaluate_access(actor, area.min_access_level,
@@ -461,9 +468,10 @@ def _invalidate_listing(area, rescan=False):
         current_app.logger.exception('Cannot invalidate file listing for %s', area.tag)
 
 
-def _area_file_stats(area, user=None):
+def _area_file_stats(area, user=None, actor_is_fresh=False):
     """Use the same filtered NAS snapshot for terminal summary counts."""
-    if not area.storage_path or (user is not None and not _area_reader_allowed(area, user)):
+    if not area.storage_path or (user is not None and not _area_reader_allowed(
+            area, user, actor_is_fresh=actor_is_fresh)):
         return 0, 0
     files, _state = _cached_area(area)
     return len(files), sum(row['size'] for row in files)

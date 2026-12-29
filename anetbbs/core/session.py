@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import os
+import time
 import weakref
 import re
 import textwrap
@@ -1761,6 +1762,9 @@ class BBSSession:
     _telnet_negotiation = True
     # (page, action, node id) as last written by _heartbeat_node().
     _hb_written = None
+    _hb_pending = None
+    _hb_timer = None
+    _hb_at = float('-inf')
 
     # A node counts as watched for this long after a viewer's last poll.
     _SPY_WATCH_WINDOW = 30  # seconds
@@ -1948,21 +1952,56 @@ class BBSSession:
         except Exception:
             pass
 
+    _HB_MIN_INTERVAL = 2.0  # seconds between NodeActivity writes per node
+
     def _heartbeat_node(self, page=None, action=None, screen=None):
         """Update the NodeActivity row with current page/action.
         Called from menu_engine after each menu render and after each
-        action."""
-        if not getattr(self, '_node_activity_id', None):
+        action.
+
+        Writes are coalesced: menus report a page on every redraw and an
+        action on every keypress, and writing each one was over 10% of
+        the terminal server's CPU with 40 callers. An unchanged
+        page/action is not written at all (the kick watchdog keeps
+        last_seen fresh), and changes within _HB_MIN_INTERVAL of the
+        last write are merged and written once when the interval ends.
+        NodeSpy screens (screen=...) are written at once.
+        """
+        nid = getattr(self, '_node_activity_id', None)
+        if not nid:
             return
-        # Menus call this on every redraw. When neither page nor action
-        # changed, skip the database write: the kick watchdog already
-        # keeps last_seen fresh every 5 seconds.
+        pend = dict(self._hb_pending or {})
+        for key, value in (('page', page), ('action', action), ('screen', screen)):
+            if value is not None:
+                pend[key] = value
         last = self._hb_written
-        state = (page if page is not None else (last[0] if last else None),
-                 action if action is not None else (last[1] if last else None))
-        if (screen is None and last is not None and state == last[:2]
-                and last[2] == self._node_activity_id):
+        if ('screen' not in pend and last is not None and last[2] == nid
+                and pend.get('page', last[0]) == last[0]
+                and pend.get('action', last[1]) == last[1]):
+            self._hb_pending = None
             return
+        wait = self._HB_MIN_INTERVAL - (time.monotonic() - self._hb_at)
+        if wait > 0 and 'screen' not in pend:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is not None:
+                self._hb_pending = pend
+                if self._hb_timer is None:
+                    self._hb_timer = loop.call_later(wait, self._hb_flush)
+                return
+        self._hb_pending = None
+        self._hb_write(**pend)
+
+    def _hb_flush(self):
+        self._hb_timer = None
+        pend, self._hb_pending = self._hb_pending, None
+        if pend:
+            self._hb_write(**pend)
+
+    def _hb_write(self, page=None, action=None, screen=None):
+        self._hb_at = time.monotonic()
         try:
             from ..models import NodeActivity, db as _db
             from ..features.bbs_ui import _app
@@ -2012,6 +2051,10 @@ class BBSSession:
 
     def _close_node_activity(self):
         """Delete the NodeActivity row for this session."""
+        if self._hb_timer is not None:
+            self._hb_timer.cancel()
+            self._hb_timer = None
+            self._hb_pending = None
         if not getattr(self, '_node_activity_id', None):
             return
         try:
