@@ -559,8 +559,9 @@ aarch64 Raspberry Pi) with no sysop action needed. FreeBSD amd64 gets
 its own native build, `anetdraw-freebsd-x64`; there is no FreeBSD
 arm64 build yet. On macOS the Linux builds can't run, so macOS gets
 ANetDRAW's own macOS build, `anetdraw-macos`: one universal program
-that runs natively on Apple silicon and Intel Macs. ANetSIMS ships only as a Linux program, so
-it is not added on FreeBSD, macOS (or Windows). Just open `/games/`
+that runs natively on Apple silicon and Intel Macs. ANetSIMS ships only as Linux
+programs (x86-64, and arm64 for a 64-bit Raspberry Pi), so it is not
+added on 32-bit ARM, FreeBSD, macOS or Windows. Just open `/games/`
 → **ANetDRAW** to draw — text/font/line/box/fill/shading tools, mouse
 support, TheDraw fonts, block ops, image import, ZMODEM, a gallery and
 a live shared wall.

@@ -10,7 +10,7 @@
   your back.
 
   Pure CP437 ANSI, Door32.sys, double-buffered differential renderer.
-  Windows 32-bit and Linux 64-bit binaries included.
+  Linux 64-bit binaries included (x86-64 and arm64).
 ===============================================================================
 
 -------------------------------------------------------------------------------

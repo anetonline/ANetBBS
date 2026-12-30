@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -26,7 +27,7 @@ BINARY = REPO / 'vendor' / 'games' / 'anetsims' / 'anetsims'
 OLD_PATH = str(REPO / 'vendor' / 'games' / 'anetsims' / 'door32.sys')
 
 
-@unittest.skipUnless(BINARY.is_file() and os.name != 'nt',
+@unittest.skipUnless(BINARY.is_file() and sys.platform.startswith('linux'),
                      'bundled ANetSIMS binary not present')
 class AnetsimsSeedTests(unittest.TestCase):
     def setUp(self):
@@ -72,6 +73,48 @@ class AnetsimsSeedTests(unittest.TestCase):
                          (OLD_PATH, '--dropfile=/srv/x/door32.sys'))
         self._set(app, '/srv/sims/door32.sys', '')
         self.assertEqual(self._row(self._app()), ('/srv/sims/door32.sys', ''))
+
+    def _on(self, machine):
+        return patch.multiple('anetbbs.web_app.platform', machine=lambda: machine)
+
+    def _exe(self, app):
+        from anetbbs.models import Game
+        with app.app_context():
+            g = Game.query.filter_by(slug='anetsims').first()
+            return (os.path.basename(g.executable_path), g.is_active) if g else None
+
+    def test_program_for_this_cpu(self):
+        for machine, want in (('x86_64', ('anetsims', True)),
+                              ('aarch64', ('anetsims-arm64', True)),
+                              ('armv7l', None)):
+            with self.subTest(machine), self._on(machine):
+                if os.path.exists(self.db):
+                    os.remove(self.db)
+                self.assertEqual(self._exe(self._app()), want)
+
+    def test_old_row_naming_the_x86_program_is_corrected(self):
+        for machine, want in (('aarch64', ('anetsims-arm64', True)),
+                              ('armv7l', ('anetsims', False))):
+            with self.subTest(machine):
+                if os.path.exists(self.db):
+                    os.remove(self.db)
+                with self._on('x86_64'):
+                    self._app()
+                with self._on(machine):
+                    self.assertEqual(self._exe(self._app()), want)
+
+    def test_a_sysop_program_is_kept(self):
+        from anetbbs.models import db, Game
+        with self._on('x86_64'):
+            app = self._app()
+        with app.app_context():
+            Game.query.filter_by(slug='anetsims').first().executable_path = '/srv/sims/anetsims'
+            db.session.commit()
+        with self._on('aarch64'):
+            app = self._app()
+        with app.app_context():
+            g = Game.query.filter_by(slug='anetsims').first()
+            self.assertEqual((g.executable_path, g.is_active), ('/srv/sims/anetsims', True))
 
 
 if __name__ == '__main__':

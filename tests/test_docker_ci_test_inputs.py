@@ -107,6 +107,8 @@ INTENTIONALLY_ABSENT = {
         'test_anetdraw_bundled_door_seed skips when it is absent',
     'vendor/games/anetsims/anetsims': 'bare-metal bundled door binary; '
         'test_vendored_door_exec_bit needs the git checkout and skips in the image',
+    'vendor/games/anetsims/anetsims-arm64': 'bare-metal bundled door binary; '
+        'test_vendored_door_exec_bit needs the git checkout and skips in the image',
 }
 
 

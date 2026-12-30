@@ -1875,6 +1875,19 @@ def _anetdraw_binary_name():
     return 'anetdraw-x64'
 
 
+def _anetsims_binary_name():
+    """Which of vendor/games/anetsims/'s Linux programs runs here.
+    There is none for other CPUs (32-bit ARM, say): that name matches no
+    file, so the door isn't seeded. Other systems are skipped by
+    _bundled_door_runs_here()."""
+    machine = platform.machine().lower()
+    if not sys.platform.startswith('linux') or machine in ('x86_64', 'amd64'):
+        return 'anetsims'
+    if machine in ('aarch64', 'arm64'):
+        return 'anetsims-arm64'
+    return 'anetsims-' + machine
+
+
 _ELFOSABI_FREEBSD = 9
 
 
@@ -2676,7 +2689,7 @@ def _create_default_data():
             'icon': 'bi-joystick',
             'game_type': 'door_native',
             'executable_path':
-                os.path.join(vendor_dir, 'anetsims', 'anetsims'),
+                os.path.join(vendor_dir, 'anetsims', _anetsims_binary_name()),
             'working_directory':
                 os.path.join(vendor_dir, 'anetsims'),
             'drop_file_type': 'door32.sys',
@@ -2688,7 +2701,8 @@ def _create_default_data():
             'drop_file_path': '%P',
             'command_line_args': '%f',
             'sort_order': 60,
-            'must_exist': os.path.join(vendor_dir, 'anetsims', 'anetsims'),
+            'must_exist':
+                os.path.join(vendor_dir, 'anetsims', _anetsims_binary_name()),
         },
         {
             # ANetDRAW -- a separate project (github.com/anetonline/
@@ -3913,6 +3927,20 @@ def _create_default_data():
             _sims.drop_file_path = '%P'
             _sims.command_line_args = '%f'
             db.session.commit()
+
+    # Before v1.2.14 the row named the x86-64 program on every Linux
+    # machine. Where that can't run, use this machine's own build, or
+    # switch the door off if there is none. A sysop's own path is kept.
+    _sims_name = _anetsims_binary_name()
+    if (_sims is not None and _sims_name != 'anetsims'
+            and os.path.normpath(_sims.executable_path or '')
+            == os.path.join(vendor_dir, 'anetsims', 'anetsims')):
+        _sims_path = os.path.join(vendor_dir, 'anetsims', _sims_name)
+        if os.path.isfile(_sims_path):
+            _sims.executable_path = _sims_path
+        else:
+            _sims.is_active = False
+        db.session.commit()
 
     _df_term = Game.query.filter_by(slug='darkforces-term').first()
     if _df_term is not None and _df_term.is_active:

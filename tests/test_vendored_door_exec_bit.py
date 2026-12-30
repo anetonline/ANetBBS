@@ -39,7 +39,8 @@ class VendoredDoorExecBitTests(unittest.TestCase):
 
     def test_the_bundled_doors_are_covered(self):
         paths = {p for _, p in self._modes()}
-        for p in ('vendor/games/anetdraw/anetdraw-x64', 'vendor/games/anetsims/anetsims'):
+        for p in ('vendor/games/anetdraw/anetdraw-x64', 'vendor/games/anetsims/anetsims',
+                  'vendor/games/anetsims/anetsims-arm64'):
             self.assertIn(p, paths)
 
 
