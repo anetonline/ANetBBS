@@ -1,6 +1,6 @@
 # ANetBBS
 
-**Status: private test candidate** (`v1.2.11`, December 2026)
+**Status: private test candidate** (`v1.2.12`, December 2026)
 
 A modern multi-node BBS for the classic FidoNet world. Web, telnet, SSH,
 rlogin, **FTP, and PETSCII (C64/128)** front-ends; FidoNet binkp + DOVE-Net
@@ -31,8 +31,8 @@ pick **test** mode at the prompt if you're behind NAT or just kicking
 the tires (web admin runs on `http://localhost:8080`).
 
 ```
-tar xzf ANetBBS-v1.2.11.tar.gz
-cd ANetBBS-v1.2.11
+tar xzf ANetBBS-v1.2.12.tar.gz
+cd ANetBBS-v1.2.12
 sudo bash install.sh
 ```
 
@@ -52,8 +52,8 @@ and run `update.sh` from inside it (backs up `.env`/database/systemd units
 first, then syncs files and restarts services):
 
 ```
-tar xzf ANetBBS-v1.2.11.tar.gz
-cd ANetBBS-v1.2.11
+tar xzf ANetBBS-v1.2.12.tar.gz
+cd ANetBBS-v1.2.12
 sudo bash update.sh
 ```
 
@@ -88,7 +88,7 @@ docker compose -f docker/compose/docker-compose.yml up -d
 ```
 
 `.env` already points at `ghcr.io/anetonline/anetbbs:latest` by
-default — pin a specific version instead with `ANETBBS_IMAGE_TAG=v1.2.11`
+default — pin a specific version instead with `ANETBBS_IMAGE_TAG=v1.2.12`
 (or whatever release you want). Testing a local change instead of a
 published image? `docker build -f docker/Dockerfile -t anetbbs:local .`,
 then set `ANETBBS_IMAGE=anetbbs` / `ANETBBS_IMAGE_TAG=local` in `.env`.
@@ -321,6 +321,7 @@ what each command actually does, and troubleshooting).
 - [`docs/36-ansi-editor.md`](docs/36-ansi-editor.md) — web ANSI editor's file browser, extra export formats, TheDraw font picker
 - [`docs/44-graceful-shutdown.md`](docs/44-graceful-shutdown.md) — opt-in HTTP and SMTP shutdown behavior and limits
 - [`docs/45-file-upload-moderation.md`](docs/45-file-upload-moderation.md) — common file intake, private moderation queue and SQLite upgrade recovery
+- [`docs/46-terminal-workers.md`](docs/46-terminal-workers.md) — `TERMINAL_WORKERS`: spread terminal callers over several CPU cores (opt-in)
 
 ## License
 
