@@ -2403,7 +2403,8 @@ class BBSSession:
                             if _i + _chunk < len(data):
                                 await asyncio.sleep(_delay)
                     else:
-                        self.writer.write(data)
+                        if not self._peer_gone():
+                            self.writer.write(data)
                         await self._drain_protected()
                     # data is the real raw CP437 bytes (recovered via
                     # the latin-1 encode above) -- decode as cp437, not
@@ -3049,6 +3050,8 @@ class BBSSession:
         """Send a telnet command. Broken pipes during the initial greeting
         are normal (SCC port probes, scanners) and not worth logging —
         any *unexpected* error still hits the logger so real bugs surface."""
+        if self._peer_gone():
+            return
         try:
             self.writer.write(IAC + command)
         except (BrokenPipeError, ConnectionResetError,
@@ -3480,6 +3483,11 @@ class BBSSession:
                           else text.decode('latin-1', errors='replace'))
         except Exception:
             pass
+        if self._peer_gone():
+            # Still through drain, which ends the session on a stored
+            # connection error.
+            await self._drain_protected()
+            return
         if self.term_mode == 'enhanced':
             # Its own branch, not woven into the str/bytes dispatch
             # below -- unlike every other mode, 'enhanced' output isn't
@@ -3597,13 +3605,21 @@ class BBSSession:
         """CarrierLost once the connection is closing or closed, for
         loops that pace their own writes (baud-rate screens, animation)
         and would otherwise keep writing to a caller who hung up."""
-        closing = getattr(self.writer, 'is_closing', None)
-        try:
-            gone = bool(closing()) if closing is not None else False
-        except Exception:
-            gone = False
-        if gone:
+        if self._peer_gone():
             raise CarrierLost('connection closed during output')
+
+    def _peer_gone(self):
+        """True once the connection is closing or closed. Output to it is
+        dropped: asyncio logs every write to a lost connection as
+        "socket.send() raised exception." write() doesn't raise for it,
+        because code that runs after a hang-up still writes: a door saving
+        its game needs its output read, and clean-up prints a line or two.
+        The session ends at its next read."""
+        closing = getattr(getattr(self, 'writer', None), 'is_closing', None)
+        try:
+            return closing is not None and closing() is True
+        except Exception:
+            return False
 
     async def _drain_protected(self):
         """Timeout-protected drain() -- the exact same protection every

@@ -123,6 +123,43 @@ class PacedOutputPeerGoneTests(unittest.TestCase):
         # A writer without is_closing is never treated as gone.
         BBSSession(object(), object(), config={})._raise_if_peer_gone()
 
+    def _write_after_hang_up(self, term_mode='ansi'):
+        async def run():
+            server, session, writer = await _hung_up_session()
+            try:
+                for _ in range(50):
+                    await session.write('hello\r\n')   # never raises
+                    await session.send_telnet_command(b'\xfb\x01')
+            finally:
+                writer.close()
+                server.close()
+        with patch.object(BBSSession, 'term_mode', term_mode):
+            asyncio.run(run())
+
+    def test_ordinary_writes_after_a_hang_up_are_dropped_quietly(self):
+        for mode in ('ansi', 'petscii', 'ascii', 'enhanced'):
+            with self.subTest(mode):
+                self.count.n = 0
+                self._write_after_hang_up(mode)
+                self.assertEqual(self.count.n, 0)
+
+    def test_writes_reach_a_connected_caller(self):
+        async def run():
+            got = asyncio.get_running_loop().create_future()
+
+            async def on_conn(reader, writer):
+                await BBSSession(reader, writer, config={}).write('hello')
+                writer.close()
+                got.set_result(None)
+            server = await asyncio.start_server(on_conn, '127.0.0.1', 0)
+            r, w = await asyncio.open_connection(*server.sockets[0].getsockname())
+            data = await asyncio.wait_for(r.read(), 10)
+            await got
+            w.close()
+            server.close()
+            return data
+        self.assertIn(b'hello', asyncio.run(run()))
+
 
 if __name__ == '__main__':
     unittest.main()

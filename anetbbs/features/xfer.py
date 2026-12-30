@@ -77,6 +77,12 @@ _SEXYZ = {
     'xmodem': ('sx', 'rx', []),
 }
 
+
+def _peer_gone(session):
+    check = getattr(session, '_peer_gone', None)
+    return check is not None and check() is True
+
+
 def _missing_hint(platform=None):
     """Why no protocol is offered, for callers: the install command for
     this system."""
@@ -422,7 +428,10 @@ async def send_file(session, filepath: str, protocol: str = 'zmodem') -> bool:
                     break
                 if watch and nudge is None:
                     end_block.feed(chunk)
-                session.writer.write(_telnet_escape(chunk) if is_telnet else chunk)
+                # A caller who hung up: keep reading the program's output so
+                # it can finish, but send nothing.
+                if not _peer_gone(session):
+                    session.writer.write(_telnet_escape(chunk) if is_telnet else chunk)
                 await session._drain_protected()
                 if watch and nudge is None and end_block.seen:
                     nudge = asyncio.ensure_future(_ack_end_block())
@@ -585,7 +594,10 @@ async def recv_file(session, protocol: str = 'zmodem', filename: str = '') -> li
                 if not chunk:
                     break
                 our_zfin.feed(chunk)
-                session.writer.write(_telnet_escape(chunk) if is_telnet else chunk)
+                # A caller who hung up: keep reading the program's output so
+                # it can finish, but send nothing.
+                if not _peer_gone(session):
+                    session.writer.write(_telnet_escape(chunk) if is_telnet else chunk)
                 await session._drain_protected()
         except Exception as exc:
             logger.debug("xfer recv proc→session: %s", exc)
