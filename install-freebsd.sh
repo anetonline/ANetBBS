@@ -174,8 +174,8 @@ printf '%s\n' "$NC"
 OS_PRETTY="FreeBSD $(freebsd-version -u 2>/dev/null || uname -r) $(uname -m)"
 info "Detected: $OS_PRETTY"
 case "$(uname -m):$(freebsd-version -u 2>/dev/null)" in
-    amd64:15.*) ;;
-    *) warn "Tested on FreeBSD 15.1 amd64. Other versions and arm64 are not tested yet." ;;
+    amd64:15.*|arm64:15.*) ;;
+    *) warn "Tested on FreeBSD 15 (amd64, and arm64 on a Raspberry Pi). Other versions are not tested yet." ;;
 esac
 if [ "$(sysctl -n security.jail.jailed 2>/dev/null)" = 1 ]; then
     warn "Running in a jail: ports below 1024 can only be granted on the host (mac_portacl)."
@@ -343,9 +343,14 @@ pkg_install() {   # pkg_install NAME... ; 0 if all are installed afterwards
 # ---------------------------------------------------------------- 2. required
 
 step "Step 2/9: Installing required packages"
-# Pillow and cryptography have no FreeBSD wheels: pip builds them, which
-# needs the image libraries and rust present first.
-REQUIRED_PKGS="python312 py312-sqlite3 git rsync lrzsz sudo rust libffi jpeg-turbo freetype2 webp"
+# PyPI has no FreeBSD wheels. cryptography and bcrypt (Rust) come from pkg
+# instead, and the venv can see them (--system-site-packages below):
+# building cryptography needs more memory than a 1 GB board has, and on a
+# Raspberry Pi 3 the compiler was killed after about two hours. pip still
+# builds what pkg doesn't cover (Pillow, greenlet ...), so rust and the
+# image libraries stay. requirements.txt only sets floors, so pip keeps
+# pkg's copies when they are new enough and installs newer ones if not.
+REQUIRED_PKGS="python312 py312-sqlite3 py312-cryptography py312-bcrypt git rsync lrzsz sudo rust libffi jpeg-turbo freetype2 webp"
 REQUIRED_FAILED=""
 for p in $REQUIRED_PKGS; do
     if pkg_install "$p"; then ok "$p"; else bad "$p -- FAILED"; REQUIRED_FAILED="$REQUIRED_FAILED $p"; fi
@@ -472,7 +477,7 @@ set_status files ok
 step "Step 6/9: Setting up Python environment"
 VENV_DIR="$INSTALL_DIR/venv"
 if [ ! -d "$VENV_DIR" ]; then
-    as_service "$PYTHON" -m venv "$VENV_DIR" || { fail "Could not create the Python virtual environment."; exit 1; }
+    as_service "$PYTHON" -m venv --system-site-packages "$VENV_DIR" || { fail "Could not create the Python virtual environment."; exit 1; }
     ok "Virtual environment created"
 else
     info "Virtual environment already exists."
@@ -1034,9 +1039,12 @@ fi
 [ "$ENABLE_TELNET" = y ] && echo "    Telnet:  telnet $DOMAIN $TELNET_PORT"
 [ "$ENABLE_SSH" = y ]    && echo "    SSH:     ssh -p $SSH_PORT $DOMAIN"
 echo ""
+
 echo "  Admin Login:"
 echo "    Username:  $ADMIN_USER"
-if $ADMIN_PRESERVED; then
+if [ "$(get_status python)" != ok ]; then
+    echo "    Password:  (no account yet -- it is made when the install finishes)"
+elif $ADMIN_PRESERVED; then
     echo "    Password:  (unchanged -- an existing account with this username was kept)"
 elif $ADMIN_PASS_GENERATED; then
     echo "    Password:  $ADMIN_PASS   (save this -- it won't be shown again!)"
@@ -1055,5 +1063,16 @@ echo "    service anetbbs_web status        (also anetbbs, anetbbs_mrc_bridge, .
 echo "    tail -f /var/log/anetbbs/anetbbs-web.log"
 echo "    sh $SOURCE_DIR/install-freebsd.sh --uninstall"
 echo ""
+# Without its Python environment nothing runs, and no sysop account was
+# made: say so plainly instead of "ready".
+if [ "$(get_status python)" != ok ]; then
+    printf '%s%s  The install did not finish: the Python environment failed (see above).%s\n' "$RED" "$BOLD" "$NC"
+    printf '%s%s  Fix the cause, then run install-freebsd.sh again.%s\n\n' "$RED" "$BOLD" "$NC"
+    exit 1
+fi
+if [ "$(get_status web_health)" = fail ]; then
+    printf '%s  The web server had not answered yet. On a slow machine it can take a%s\n' "$YELLOW" "$NC"
+    printf '%s  while: check  service anetbbs_web status  and its log in a minute.%s\n\n' "$YELLOW" "$NC"
+fi
 printf '%s%s  Your BBS is ready! Log in to the web admin panel to configure%s\n' "$GREEN" "$BOLD" "$NC"
 printf '%s%s  message boards, games, echomail, themes, and more.%s\n\n' "$GREEN" "$BOLD" "$NC"

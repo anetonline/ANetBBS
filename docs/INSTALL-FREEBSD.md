@@ -6,8 +6,9 @@ rc.d scripts run by `daemon(8)`, settings go through `sysrc`, logs are
 rotated by `newsyslog`, and `mac_portacl(4)` lets the BBS use ports below
 1024 without running as root. The BBS program never runs as root.
 
-**Tested on:** FreeBSD 15.1-RELEASE, amd64. Other FreeBSD versions and
-arm64 have not been tested yet; the installer says so and carries on.
+**Tested on:** FreeBSD 15.1-RELEASE (amd64) and 15.2-RELEASE (arm64, on a
+Raspberry Pi 3 with 1 GB of memory). Other FreeBSD versions have not been
+tested yet; the installer says so and carries on.
 
 **Prefer not to run a script as root?**
 [FreeBSD: installing by hand](INSTALL-FREEBSD-MANUAL.md) lists every

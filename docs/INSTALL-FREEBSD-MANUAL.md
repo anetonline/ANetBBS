@@ -11,7 +11,7 @@ It has three parts:
 - [Install it by hand](#install-it-by-hand): the same result as the
   script, one command at a time. Skip any part you don't want.
 
-Tested on FreeBSD 15.1-RELEASE, amd64.
+Tested on FreeBSD 15.1-RELEASE (amd64) and 15.2-RELEASE (arm64, Raspberry Pi 3).
 
 ---
 
@@ -74,12 +74,15 @@ above 1024. Root is needed once, for packages:
 
 ```sh
 # as root
-pkg install python312 py312-sqlite3 rust libffi jpeg-turbo freetype2 webp
+pkg install python312 py312-sqlite3 py312-cryptography py312-bcrypt rust libffi jpeg-turbo freetype2 webp
 ```
 
-`rust` and the libraries are there because PyPI has no ready-made FreeBSD
-versions of some Python packages, so `pip` compiles them: `cryptography`
-and `bcrypt` need Rust, `Pillow` needs the image libraries.
+PyPI has no ready-made FreeBSD versions of some Python packages.
+`cryptography` and `bcrypt` come from `pkg` instead, and the virtual
+environment below is made with `--system-site-packages` so `pip` uses
+them: compiling `cryptography` needs more memory than a 1 GB board such
+as a Raspberry Pi 3 has. `pip` still compiles the rest, so `rust` and the
+image libraries (for `Pillow`) are needed too.
 
 Then, as yourself, [download and check a release](#step-2-download-and-check-the-release)
 and unpack it:
@@ -87,7 +90,7 @@ and unpack it:
 ```sh
 tar xzf ANetBBS-vX.Y.Z.tar.gz      # the version you downloaded
 cd ANetBBS-vX.Y.Z
-python3.12 -m venv venv
+python3.12 -m venv --system-site-packages venv
 env CPPFLAGS=-I/usr/local/include LDFLAGS=-L/usr/local/lib \
     venv/bin/pip install --prefer-binary -e .
 mkdir -p data logs
@@ -153,13 +156,14 @@ name are the script's defaults. Keep them and a later
 As root:
 
 ```sh
-pkg install python312 py312-sqlite3 rust libffi jpeg-turbo freetype2 webp
+pkg install python312 py312-sqlite3 py312-cryptography py312-bcrypt rust libffi jpeg-turbo freetype2 webp
 ```
 
 | Package | For | Can be left out? |
 |---|---|---|
 | `python312`, `py312-sqlite3` | the BBS itself and its database | no |
-| `rust`, `libffi` | building the Python packages `cryptography` (SSH, TLS) and `bcrypt` (passwords) | no; `rust` can be removed afterwards, until an upgrade has to build it again |
+| `py312-cryptography`, `py312-bcrypt` | SSH and TLS, and passwords: ready-made, so `pip` doesn't compile them (on a 1 GB board it runs out of memory trying) | no |
+| `rust`, `libffi` | building the other Python packages that have Rust or C parts | no; `rust` can be removed afterwards, until an upgrade has to build it again |
 | `jpeg-turbo`, `freetype2`, `webp` | `Pillow` (avatars, galleries) | no |
 | `lrzsz` | ZMODEM transfers over telnet and SSH | yes |
 | `node`, `npm` | JavaScript door games, including LORD | yes |
@@ -228,7 +232,7 @@ Everything from here to the end of step 5 is typed in that shell:
 export HOME=/usr/local/anetbbs
 cd /usr/local/anetbbs
 umask 022
-python3.12 -m venv venv
+python3.12 -m venv --system-site-packages venv
 env CPPFLAGS=-I/usr/local/include LDFLAGS=-L/usr/local/lib \
     venv/bin/pip install --prefer-binary -e .
 mkdir -p data/uploads data/avatars data/games data/dos-games data/echomail \

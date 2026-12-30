@@ -3252,9 +3252,12 @@ fi
 [[ "$ENABLE_SSH" == "y" ]]    && echo -e "  SSH:     ${CYAN}ssh -p ${SSH_PORT} ${DOMAIN}${NC}"
 
 echo ""
+
 echo -e "${BOLD}  Admin Login:${NC}"
 echo -e "  Username:  ${CYAN}${ADMIN_USER}${NC}"
-if $ADMIN_PRESERVED; then
+if [[ "${STATUS[python]:-}" != "ok" ]]; then
+    echo -e "  Password:  ${DIM}(no account yet — it is made when the install finishes)${NC}"
+elif $ADMIN_PRESERVED; then
     echo -e "  Password:  ${DIM}(unchanged — an existing account with this username was preserved)${NC}"
 elif $ADMIN_PASS_GENERATED; then
     echo -e "  Password:  ${CYAN}${ADMIN_PASS}${NC}  ${YELLOW}(save this — it won't be shown again!)${NC}"
@@ -3276,6 +3279,19 @@ echo -e "  ${DIM}sudo journalctl -u anetbbs-web -f${NC}"
 echo -e "  ${DIM}sudo bash ${INSTALL_DIR}/install.sh --uninstall${NC}"
 
 echo ""
+# Without its Python environment nothing runs, and no sysop account was
+# made: say so plainly instead of "ready".
+if [[ "${STATUS[python]:-}" != "ok" ]]; then
+    echo -e "${RED}${BOLD}  The install did not finish: the Python environment failed (see above).${NC}"
+    echo -e "${RED}${BOLD}  Fix the cause, then run install.sh again.${NC}"
+    echo ""
+    exit 1
+fi
+if [[ "${STATUS[web_health]:-}" == "fail" ]]; then
+    echo -e "${YELLOW}  The web server had not answered yet. On a slow machine it can take a${NC}"
+    echo -e "${YELLOW}  while: check  sudo systemctl status anetbbs-web  in a minute.${NC}"
+    echo ""
+fi
 echo -e "${GREEN}${BOLD}  Your BBS is ready! Log in to the web admin panel to configure${NC}"
 echo -e "${GREEN}${BOLD}  message boards, games, echomail, themes, and more.${NC}"
 echo ""
