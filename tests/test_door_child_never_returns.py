@@ -114,5 +114,29 @@ class DoorChildNeverReturnsTests(unittest.TestCase):
         self.assertIn(b'Exec format error', log)
 
 
+class ReaderNotStartedYetTests(unittest.TestCase):
+    """A door that exits at once can be cleaned up between the launcher
+    adding a reader thread and starting it. Joining a thread that hasn't
+    started raises, which skipped closing the PTY. FreeBSD forks fast
+    enough to hit this on every launch of a door that can't start."""
+
+    def test_clean_up_waits_for_a_reader_that_is_about_to_start(self):
+        master, slave = os.openpty()
+        os.close(slave)
+        ds = door_runner.DoorSession(1, master, 0)
+        ds.exit_grace = 0
+        ds.proc_gone.set()
+        ds._gone = lambda: True
+        reader = threading.Thread(target=lambda: None, daemon=True)
+        ds.readers.append(reader)
+        threading.Timer(0.2, reader.start).start()
+        with self.assertNoLogs(door_runner.logger, level='ERROR'):
+            ds._finish_close()
+        self.assertTrue(ds.exited.is_set())
+        self.assertIsNone(ds.master_fd, 'the PTY was left open')
+        with self.assertRaises(OSError):
+            os.fstat(master)
+
+
 if __name__ == '__main__':
     unittest.main()

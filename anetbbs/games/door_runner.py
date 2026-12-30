@@ -266,8 +266,16 @@ class DoorSession:
             # closed; only then are the fds closed, so a reader can never
             # read (or a later close hit) a reused fd number. Something the
             # door started may still hold the PTY open: don't wait forever.
-            for t in self.readers:
-                t.join(timeout=3)
+            for t in list(self.readers):
+                # The launcher adds a reader just before starting it, and
+                # a door that exits at once can end up here in between
+                # (joining a thread that hasn't started raises, which
+                # skipped closing the PTY below). Give it a moment to start.
+                started_by = time.monotonic() + 2
+                while t.ident is None and time.monotonic() < started_by:
+                    time.sleep(0.01)
+                if t.ident is not None:
+                    t.join(timeout=3)
             with self._fd_lock:
                 for name in ('master_fd', 'com1_w'):
                     fd = getattr(self, name)
@@ -2378,8 +2386,13 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
             os.execvp(cmd[0], cmd)
         except BaseException as exc:
             try:
-                os.write(2, (f'\r\nThis door could not start: {exc}\r\n'
-                             ).encode(errors='replace'))
+                # A plain file object, not os.write: in the web service
+                # eventlet's green os.write needs the parent's kqueue,
+                # which a forked child doesn't inherit on FreeBSD and
+                # macOS, so the message was silently lost there.
+                with open(2, 'wb', buffering=0, closefd=False) as _err:
+                    _err.write((f'\r\nThis door could not start: {exc}\r\n'
+                                ).encode(errors='replace'))
             except BaseException:
                 pass
         finally:
@@ -2525,7 +2538,6 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         target=_waitpid_watcher, daemon=True,
         name=f'waitpid-watcher-{gs.id}')
     door_session.has_watcher = True
-    waitpid_thread.start()
 
     if dos_bridge is not None:
         # door_dos: I/O flows through the TCP nullmodem bridge, NOT through
@@ -2626,6 +2638,10 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         )
         door_session.readers.append(te)
         te.start()
+
+    # Started after the readers, so a door that exits at once is cleaned
+    # up with every reader already running.
+    waitpid_thread.start()
 
     # door_dosemu: clean up temp conf file after dosemu2 has had time to read
     # it (it's read at init, before FreeDOS boots, so 3s is more than enough).
