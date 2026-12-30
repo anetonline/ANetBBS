@@ -40,6 +40,8 @@ import subprocess
 import sys
 import time
 
+from ..features import node_registry
+
 logger = logging.getLogger(__name__)
 
 MAX_WORKERS = 16
@@ -198,7 +200,8 @@ class WorkerPool:
         w.chan = None
 
     def _on_report(self, w):
-        """A worker reports b'done' when one of its calls ends."""
+        """A worker reports b'done' when one of its calls ends, and
+        b'wake' when it stored a node message for the others."""
         while w.chan is not None:
             try:
                 msg = w.chan.recv(64)
@@ -208,6 +211,19 @@ class WorkerPool:
                 return
             if msg == b'done':
                 w.active = max(0, w.active - 1)
+            elif msg == b'wake':
+                self.wake_workers(but=w)
+                node_registry.wake()        # Enhanced Client callers are here
+
+    def wake_workers(self, but=None):
+        """Have the workers read new node messages now. A lost wake-up
+        only means the message waits for the next poll."""
+        for w in self.workers:
+            if w is not but and w.chan is not None:
+                try:
+                    w.chan.send(b'wake')
+                except OSError:
+                    pass
 
     def start_workers(self):
         for w in self.workers:
@@ -311,6 +327,9 @@ class WorkerPool:
             fs.on_started = self._forked_started
             fs.loop = self._loop
             self._loop.add_reader(fs.sock.fileno(), fs.on_readable)
+        loop = self._loop
+        node_registry.set_notifier(
+            lambda: loop.call_soon_threadsafe(self.wake_workers))
         self.start_workers()
         self._tasks = [asyncio.ensure_future(self._accept(s, k))
                        for s, k in self.listeners]
@@ -322,6 +341,7 @@ class WorkerPool:
 
     async def stop(self, grace=10.0):
         self.stopping = True
+        node_registry.set_notifier(None)
         for t in self._tasks:
             t.cancel()
         for s, _k in self.listeners:

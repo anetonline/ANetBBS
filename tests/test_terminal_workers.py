@@ -40,12 +40,18 @@ FAKE_WORKER = textwrap.dedent('''
         for s in r:
             if s is chan:
                 msg, fds, _f, _a = socket.recv_fds(chan, 64, 4)
+                if msg == b'wake':
+                    for c in conns:
+                        c.sendall(b'woken\\n')
                 for fd in fds:
                     c = socket.socket(fileno=fd)
                     c.sendall(msg + b' ' + me + b'\\n')
                     conns[c] = True
             else:
-                if not s.recv(64):
+                data = s.recv(64)
+                if data:
+                    chan.send(data)
+                else:
                     del conns[s]
                     s.close()
                     chan.send(b'done')
@@ -77,11 +83,18 @@ def fake_worker_main():
         for s in r:
             if s is chan:
                 msg, fds, _f, _a = socket.recv_fds(chan, 64, 4)
+                if msg == b'wake':
+                    for c in conns:
+                        c.sendall(b'woken\n')
                 for fd in fds:
                     c = socket.socket(fileno=fd)
                     c.sendall(msg + b' ' + me + b'\n')
                     conns[c] = True
-            elif not s.recv(64):
+                continue
+            data = s.recv(64)
+            if data:
+                chan.send(data)
+            else:
                 del conns[s]
                 s.close()
                 chan.send(b'done')
@@ -190,6 +203,27 @@ class TerminalWorkerPoolTests(unittest.TestCase):
         first, second, third, _ = self._run(2, body)
         self.assertNotEqual(first, second)
         self.assertEqual(third, first)      # the one that became free
+
+    def test_a_wake_up_reaches_the_other_workers_only(self):
+        async def body(pool, port):
+            conns = [await asyncio.open_connection('127.0.0.1', port)
+                     for _ in range(3)]
+            for r, _w in conns:
+                await asyncio.wait_for(r.readline(), 10)
+            conns[0][1].write(b'wake')      # its worker passes this on
+            got = []
+            for r, _w in conns:
+                try:
+                    got.append(await asyncio.wait_for(r.readline(), 1))
+                except asyncio.TimeoutError:
+                    got.append(b'')
+            active = [w.active for w in pool.workers]
+            for _r, w in conns:
+                w.close()
+            return got, active
+        got, active = self._run(3, body)
+        self.assertEqual(got, [b'', b'woken\n', b'woken\n'])
+        self.assertEqual(active, [1, 1, 1])
 
     def test_a_worker_that_dies_is_restarted(self):
         async def body(pool, port):

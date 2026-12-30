@@ -17,6 +17,10 @@ processes. Both now go through the database:
   (start_poller) that reads new rows once a second and hands them to
   its own callers. Messages between callers of the same process are
   delivered at once by the caller and skipped by the poller (origin).
+  With terminal workers, posting a message also wakes the other
+  processes' pollers over the supervisor's sockets (set_notifier), so
+  it arrives at once; the poll each second is the fallback, and what
+  picks up messages from the web service.
 """
 import asyncio
 import logging
@@ -29,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 STALE_SECONDS = 60
 POLL_SECONDS = 1.0
+WAKE_GAP = 0.05         # at most one woken poll per this many seconds
 CHAT_KEEP = timedelta(hours=1)
 PAGE_KEEP = timedelta(days=30)
 PRUNE_EVERY = 600  # seconds
@@ -170,6 +175,11 @@ def post(kind, text, sender=None, sender_slot=None, target_slot=None,
     else:
         with _app().app_context():
             write()
+    if _notify is not None:
+        try:
+            _notify()
+        except Exception as exc:
+            logger.debug('other terminal processes not woken: %s', exc)
 
 
 class _Poller:
@@ -177,6 +187,7 @@ class _Poller:
 
     def __init__(self):
         self.task = None
+        self.woken = None
         self.last_id = None
         self.last_prune = 0.0
 
@@ -190,15 +201,24 @@ class _Poller:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
+        self.woken = asyncio.Event()
         self.task = loop.create_task(self._run())
 
     async def _run(self):
+        loop = asyncio.get_running_loop()
         while True:
+            last = loop.time()
             try:
                 self.poll_once()
             except Exception as exc:
                 logger.debug('node message poll failed: %s', exc)
-            await asyncio.sleep(POLL_SECONDS)
+            try:
+                await asyncio.wait_for(self.woken.wait(), POLL_SECONDS)
+            except asyncio.TimeoutError:
+                continue
+            # Messages that arrive close together share one poll.
+            await asyncio.sleep(max(0.0, last + WAKE_GAP - loop.time()))
+            self.woken.clear()
 
     def poll_once(self):
         from ..models import NodeMessage, db
@@ -253,10 +273,23 @@ class _Poller:
 
 
 _poller = _Poller()
+_notify = None
 
 
 def start_poller():
     _poller.start()
+
+
+def set_notifier(func):
+    """func() tells the other terminal processes there is a new message."""
+    global _notify
+    _notify = func
+
+
+def wake():
+    """Another process posted a message: read it now. Call on the loop."""
+    if _poller.running():
+        _poller.woken.set()
 
 
 def poller_running():

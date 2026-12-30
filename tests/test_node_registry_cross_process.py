@@ -237,6 +237,38 @@ class NodeRegistryCrossProcessTests(unittest.TestCase):
             node_registry._poller.task.cancel()
         asyncio.run(main())
 
+    def test_a_wake_up_delivers_without_waiting_for_the_poll(self):
+        from anetbbs.features import multinode, node_registry
+
+        async def main():
+            entry = multinode.acquire_slot(self._user(self.alice_id, 'nralice'),
+                                           'telnet', '1.2.3.4', 4)
+            await asyncio.sleep(0.1)
+            got = []
+            for n in range(3):
+                self._other_process_message(kind='msg', sender='nrbob',
+                                            sender_slot=9, text=str(n))
+                node_registry.wake()
+                got.append((await asyncio.wait_for(entry.queue.get(), 5))['text'])
+            node_registry._poller.task.cancel()
+            return got
+        with patch.object(node_registry, 'POLL_SECONDS', 60):
+            self.assertEqual(asyncio.run(main()), ['0', '1', '2'])
+
+    def test_posting_notifies_after_the_message_is_stored(self):
+        from anetbbs.features import node_registry
+        from anetbbs.models import NodeMessage
+        seen = []
+
+        def notified():
+            with self.app.app_context():
+                seen.append(NodeMessage.query.count())
+            raise OSError('a failed wake-up must not lose the message')
+        node_registry.set_notifier(notified)
+        self.addCleanup(node_registry.set_notifier, None)
+        node_registry.post('msg', 'hi', sender='nralice')
+        self.assertEqual(seen, [1])
+
 
     # -- login limits shared by every process ----------------------------
 

@@ -13,6 +13,7 @@ import socket
 
 # Same start-up as the single process: database path, logging.
 from anetbbs import main as _main
+from anetbbs.features import node_registry
 
 logger = logging.getLogger('anetbbs.worker')
 
@@ -132,6 +133,9 @@ class TerminalWorker:
                 logger.error('Supervisor channel failed: %s', exc)
                 self.stop_event.set()
                 return
+            if msg == b'wake':
+                node_registry.wake()
+                continue
             kind = msg.decode(errors='replace')
             for fd in fds:
                 sock = socket.socket(fileno=fd)
@@ -141,6 +145,14 @@ class TerminalWorker:
                 task.add_done_callback(self.tasks.discard)
             if not msg and not fds:
                 return
+
+    def _wake_others(self):
+        """Ask the supervisor to have the other workers read a message
+        this one stored. Lost ones wait for the next poll."""
+        try:
+            self.chan.send(b'wake')
+        except OSError:
+            pass
 
     def _supervisor_alive(self):
         if not self.supervisor or self.supervisor == self.parent:
@@ -168,8 +180,11 @@ class TerminalWorker:
     async def run(self):
         loop = asyncio.get_running_loop()
         loop.add_reader(self.chan.fileno(), self._on_readable)
+        node_registry.set_notifier(
+            lambda: loop.call_soon_threadsafe(self._wake_others))
         watch = asyncio.ensure_future(self._watch_parent())
         await self.stop_event.wait()
+        node_registry.set_notifier(None)
         loop.remove_reader(self.chan.fileno())
         watch.cancel()
         for server in self.servers.values():

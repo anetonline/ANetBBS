@@ -214,8 +214,9 @@ the terminal service the same way. Nothing else needs undoing.
 For callers, nothing looks different. For the sysop:
 
 - **Node chat across workers:** chat lines, whispers and join/leave
-  notices between callers on different workers arrive within about a
-  second.
+  notices between callers on different workers arrive at once, as they
+  do with one process. A sysop's reply sent from the web admin takes up
+  to a second.
 - **rlogin limits:** `RLOGIN_MAX_CONNECTIONS` and
   `RLOGIN_MAX_CONNECTIONS_PER_IP` apply to each worker separately, so
   with 2 workers up to twice as many rlogin connections are possible.
