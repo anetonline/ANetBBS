@@ -158,11 +158,9 @@ def _get_reflow_spellchecker():
     global _reflow_spellchecker, _reflow_spellchecker_tried
     if not _reflow_spellchecker_tried:
         _reflow_spellchecker_tried = True
-        try:
-            from spellchecker import SpellChecker
-            _reflow_spellchecker = SpellChecker()
-        except ImportError:
-            _reflow_spellchecker = None
+        # One dictionary per process, shared with the editor (11 MB).
+        from ..spelling import get_spellchecker
+        _reflow_spellchecker = get_spellchecker()
     return _reflow_spellchecker
 
 

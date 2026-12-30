@@ -34,7 +34,24 @@ PAGE_KEEP = timedelta(days=30)
 PRUNE_EVERY = 600  # seconds
 
 # Identifies this process in NodeMessage.origin.
-ORIGIN = f'{socket.gethostname()[:20]}:{os.getpid()}:{uuid.uuid4().hex[:8]}'
+def _new_origin():
+    return f'{socket.gethostname()[:20]}:{os.getpid()}:{uuid.uuid4().hex[:8]}'
+
+
+ORIGIN = _new_origin()
+
+
+def _after_fork_in_child():
+    # A worker forked from a preloaded process (terminal_forkserver.py)
+    # must not share its parent's ORIGIN: the poller skips rows with its
+    # own ORIGIN, so workers sharing one would never see each other's
+    # node chat.
+    global ORIGIN
+    ORIGIN = _new_origin()
+
+
+if hasattr(os, 'register_at_fork'):
+    os.register_at_fork(after_in_child=_after_fork_in_child)
 
 _index_checked = False
 

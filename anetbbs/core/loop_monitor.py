@@ -58,7 +58,12 @@ def _where(frame, limit=4):
     """The innermost ANetBBS frames of a stack, innermost last."""
     if frame is None:
         return '(unknown)'
-    stack = traceback.extract_stack(frame)
+    # lookup_lines=False: only file names and line numbers are used, and
+    # reading the source lines would keep every file of the stack (the
+    # whole menu module) in linecache for the life of the process.
+    stack = traceback.StackSummary.extract(traceback.walk_stack(frame),
+                                           lookup_lines=False)
+    stack.reverse()                     # outermost first, like extract_stack
     ours = [f for f in stack if os.path.abspath(f.filename).startswith(_PKG_DIR)
             and 'loop_monitor' not in f.filename]
     picked = ours[-limit:] or stack[-limit:]

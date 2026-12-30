@@ -27,6 +27,7 @@ This module:
     message ready for packing into a packet.
 """
 import json
+import os
 import re
 import secrets
 import threading
@@ -174,6 +175,17 @@ def find_kludge(kludges, name):
 _MSGID_LOCK = threading.Lock()
 _MSGID_LAST = [0]
 _MSGID_NIBBLE = secrets.randbelow(16)
+
+
+def _new_msgid_nibble():
+    # Forked processes (terminal_forkserver.py) must not share the nibble,
+    # or two of them could make the same MSGID in the same second.
+    global _MSGID_NIBBLE
+    _MSGID_NIBBLE = secrets.randbelow(16)
+
+
+if hasattr(os, 'register_at_fork'):
+    os.register_at_fork(after_in_child=_new_msgid_nibble)
 
 
 def _next_serial():

@@ -22,6 +22,10 @@ import sys
 
 DEFAULT_QUEUE_SIZE = 10000
 
+# What install() set up, so pause_for_fork() / resume_after_fork() can
+# take the writer thread down and bring it back with the same handlers.
+_state = {}
+
 
 class _QueueHandler(logging.handlers.QueueHandler):
     """Never blocks: a full queue drops the record and counts it."""
@@ -59,13 +63,57 @@ def install(handlers, level=logging.INFO, fmt=None, maxsize=DEFAULT_QUEUE_SIZE):
     for h in handlers:
         if formatter is not None:
             h.setFormatter(formatter)
-    q = queue.Queue(maxsize)
-    listener = logging.handlers.QueueListener(q, *handlers, respect_handler_level=True)
-    listener.start()
-    root.addHandler(_QueueHandler(q))
     root.setLevel(level)
+    _state.update(handlers=list(handlers), maxsize=maxsize)
+    return _start()
+
+
+def _start():
+    root = logging.getLogger()
+    q = queue.Queue(_state['maxsize'])
+    listener = logging.handlers.QueueListener(q, *_state['handlers'],
+                                              respect_handler_level=True)
+    listener.start()
+    qh = _QueueHandler(q)
+    root.addHandler(qh)
+    _state.update(listener=listener, queue_handler=qh)
     atexit.register(_stop, listener)    # write out what is still queued
     return listener
+
+
+def pause_for_fork():
+    """Stop the writer thread so this process can fork safely (a forked
+    child gets no threads, so a queue nobody writes out would only
+    grow). Until resume_after_fork(), log lines are written directly by
+    whoever logs. True if install() had set up the queue here."""
+    listener = _state.get('listener')
+    if listener is None:
+        return False
+    root = logging.getLogger()
+    root.removeHandler(_state['queue_handler'])
+    _stop(listener)
+    _state['listener'] = _state['queue_handler'] = None
+    for h in _state['handlers']:
+        root.addHandler(h)
+    return True
+
+
+def resume_after_fork():
+    """Undo pause_for_fork(), in the parent and in each forked child."""
+    if 'handlers' not in _state or _state.get('listener') is not None:
+        return None
+    root = logging.getLogger()
+    for h in _state['handlers']:
+        root.removeHandler(h)
+    return _start()
+
+
+def flush_and_stop():
+    """Write out what is queued and stop the writer thread. For a forked
+    child about to leave with os._exit(), which skips atexit."""
+    listener = _state.get('listener')
+    if listener is not None:
+        _stop(listener)
 
 
 STOP_WAIT_SECONDS = 5

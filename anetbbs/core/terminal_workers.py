@@ -18,6 +18,9 @@ processes:
   across workers.
 * Workers run sessions exactly as the single process does. SSH key
   exchange happens in the worker, on its own core.
+* Workers are forked from a preloaded fork server where that is safe
+  (terminal_forkserver.py), so they share most of their memory; else
+  each is started as a new process.
 * A worker that exits is restarted (with a growing delay if it keeps
   failing). Its callers are disconnected, as they would be by a crash
   of the single process.
@@ -127,8 +130,9 @@ class _Worker:
 class WorkerPool:
     """The supervisor side: worker processes and the accept loops."""
 
-    def __init__(self, count, env_extra=None, command=None):
+    def __init__(self, count, env_extra=None, command=None, forkserver=None):
         self.count = count
+        self.forkserver = forkserver
         self.workers = [_Worker(i) for i in range(count)]
         self.listeners = []          # (socket, kind)
         self.stopping = False
@@ -141,17 +145,27 @@ class WorkerPool:
 
     # -- processes ----------------------------------------------------
 
+    def _worker_env(self, w):
+        """What a worker gets on top of this process's environment."""
+        env = dict(self.env_extra)
+        env['ANETBBS_WORKER_ID'] = str(w.index)
+        if 'ANETBBS_AUTH_SLOTS' not in os.environ:
+            env.setdefault('ANETBBS_AUTH_SLOTS',
+                           str(max(1, usable_cpus() // self.count)))
+        return env
+
     def _spawn(self, w):
         parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
-        env = os.environ.copy()
-        env.update(self.env_extra)
-        env['ANETBBS_WORKER_ID'] = str(w.index)
-        env['ANETBBS_WORKER_FD'] = str(child.fileno())
-        cores = usable_cpus()
-        env.setdefault('ANETBBS_AUTH_SLOTS', str(max(1, cores // self.count)))
+        fs = self.forkserver
         try:
-            w.proc = subprocess.Popen(self.command, env=env,
-                                      pass_fds=(child.fileno(),))
+            if fs is not None and fs.usable():
+                w.proc = fs.spawn(w.index, self._worker_env(w), child)
+            else:
+                env = os.environ.copy()
+                env.update(self._worker_env(w))
+                env['ANETBBS_WORKER_FD'] = str(child.fileno())
+                w.proc = subprocess.Popen(self.command, env=env,
+                                          pass_fds=(child.fileno(),))
         except Exception:
             parent.close()
             raise
@@ -164,7 +178,12 @@ class WorkerPool:
         w.started = time.monotonic()
         if self._loop is not None:
             self._loop.add_reader(parent.fileno(), self._on_report, w)
-        logger.info('Terminal worker %d started (pid %d)', w.index, w.proc.pid)
+        if w.proc.pid is not None:          # a forked one is logged on its report
+            logger.info('Terminal worker %d started (pid %d)', w.index, w.proc.pid)
+
+    def _forked_started(self, proc):
+        logger.info('Terminal worker %d started (pid %d, forked)',
+                    proc.index, proc.pid)
 
     def _close_chan(self, w):
         if w.chan is None:
@@ -193,7 +212,21 @@ class WorkerPool:
         for w in self.workers:
             self._spawn(w)
 
+    def _check_forkserver(self):
+        fs = self.forkserver
+        if fs is None or fs.state == 'failed' or fs.alive():
+            return
+        logger.warning('Terminal worker fork server stopped (exit %s); '
+                       'workers will be started as new processes', fs.exit_code)
+        if self._loop is not None:
+            try:
+                self._loop.remove_reader(fs.sock.fileno())
+            except Exception:
+                pass
+        fs.fail()
+
     def _check_workers(self):
+        self._check_forkserver()
         now = time.monotonic()
         for w in self.workers:
             if w.proc is None or w.alive():
@@ -204,7 +237,7 @@ class WorkerPool:
                 w.failures = w.failures + 1 if quick else 1
                 delay = min(30.0, 2 ** (w.failures - 1))
                 w.restart_at = now + delay
-                logger.warning('Terminal worker %d (pid %d) exited with %s; '
+                logger.warning('Terminal worker %d (pid %s) exited with %s; '
                                'restarting in %.0fs', w.index, w.proc.pid,
                                code, delay)
             if now >= w.restart_at and not self.stopping:
@@ -276,6 +309,10 @@ class WorkerPool:
     async def run(self, stop_event):
         """Run until stop_event is set, then stop the workers."""
         self._loop = asyncio.get_running_loop()
+        fs = self.forkserver
+        if fs is not None:
+            fs.on_started = self._forked_started
+            self._loop.add_reader(fs.sock.fileno(), fs.on_readable)
         self.start_workers()
         self._tasks = [asyncio.ensure_future(self._accept(s, k))
                        for s, k in self.listeners]
@@ -303,4 +340,11 @@ class WorkerPool:
                                w.index)
                 w.proc.kill()
             self._close_chan(w)
+        fs = self.forkserver
+        if fs is not None and fs.state != 'failed':
+            try:
+                self._loop.remove_reader(fs.sock.fileno())
+            except Exception:
+                pass
+            fs.stop()
         logger.info('Terminal workers stopped')

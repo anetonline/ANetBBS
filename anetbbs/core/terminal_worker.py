@@ -138,6 +138,8 @@ class TerminalWorker:
 def main():
     from anetbbs.config import get_config
     worker_id = os.environ.get('ANETBBS_WORKER_ID', '?')
+    from anetbbs.core.terminal_forkserver import set_process_name
+    set_process_name(f'anetbbs-wrk{worker_id}')
     chan = socket.socket(fileno=int(os.environ['ANETBBS_WORKER_FD']))
     chan.setblocking(False)
     config_class = get_config(os.environ.get('FLASK_ENV', 'development'))

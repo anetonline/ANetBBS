@@ -131,14 +131,12 @@ _spellchecker_tried = False
 
 
 def _get_spellchecker():
+    # One dictionary per process, shared with message reflow (11 MB).
     global _spellchecker, _spellchecker_tried
     if not _spellchecker_tried:
         _spellchecker_tried = True
-        try:
-            from spellchecker import SpellChecker
-            _spellchecker = SpellChecker()
-        except ImportError:
-            _spellchecker = None
+        from ..spelling import get_spellchecker
+        _spellchecker = get_spellchecker()
     return _spellchecker
 
 

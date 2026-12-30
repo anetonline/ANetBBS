@@ -175,10 +175,11 @@ def server_configs(config_class):
     }
 
 
-async def _run_worker_pool(config_class, workers, stop_event, enabled):
+async def _run_worker_pool(config_class, workers, stop_event, enabled,
+                           forkserver=None):
     """TERMINAL_WORKERS > 1: listen here, run sessions in workers."""
     from anetbbs.core.terminal_workers import WorkerPool
-    pool = WorkerPool(workers)
+    pool = WorkerPool(workers, forkserver=forkserver)
     listen = (
         ('telnet', config_class.TELNET_HOST, config_class.TELNET_PORT),
         ('ssh', config_class.SSH_HOST, config_class.SSH_PORT),
@@ -247,6 +248,27 @@ def main():
         logger.info("All BBS servers are disabled. Use 'anetbbs-web' to run the web interface.")
         return
 
+    # Terminal workers (TERMINAL_WORKERS). Decided here because the fork
+    # server they are forked from must be forked before this process
+    # starts any thread of its own (FTP just below, the stall monitor,
+    # asyncio's thread pool): forking is only safe from a single thread.
+    workers = 1
+    forkserver = None
+    if telnet_enabled or ssh_enabled or rlogin_enabled \
+            or petscii40_enabled or petscii80_enabled:
+        try:
+            from anetbbs.core.terminal_workers import workers_wanted
+            workers = workers_wanted()
+        except Exception:
+            logger.exception('TERMINAL_WORKERS not usable; using one process')
+        if workers > 1:
+            try:
+                from anetbbs.core.terminal_forkserver import ForkServer
+                forkserver = ForkServer.start()
+            except Exception:
+                logger.exception('Terminal worker fork server not started; '
+                                 'workers will be started as new processes')
+
     # FTP server runs in a daemon thread alongside the asyncio servers.
     # pyftpdlib has its own selectors-based loop and doesn't natively mix
     # with asyncio; a thread is the cleanest integration. CRITICAL: we
@@ -298,12 +320,6 @@ def main():
     petscii40_cfg = cfgs['petscii40']
     petscii80_cfg = cfgs['petscii80']
     enhanced_cfg = cfgs['enhanced']
-    workers = 1
-    try:
-        from anetbbs.core.terminal_workers import workers_wanted
-        workers = workers_wanted()
-    except Exception:
-        logger.exception('TERMINAL_WORKERS not usable; using one process')
 
     # pyftpdlib uses asyncore; suppress its "socket.send() raised exception"
     # warnings that fire on every SCC health-check probe (connect-and-close).
@@ -335,7 +351,7 @@ def main():
                 config_class, workers, pool_stop, {
                     'telnet': telnet_enabled, 'ssh': ssh_enabled,
                     'rlogin': rlogin_enabled, 'petscii40': petscii40_enabled,
-                    'petscii80': petscii80_enabled})))
+                    'petscii80': petscii80_enabled}, forkserver)))
             # The sessions run in the workers; only the listeners below
             # that aren't terminal callers stay in this process.
             telnet_on, ssh_on, rlogin_on = False, False, False
