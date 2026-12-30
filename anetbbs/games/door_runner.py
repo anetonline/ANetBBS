@@ -2285,91 +2285,105 @@ def launch_door_game(game, user, socketio_emit_fn, bbs_name='ANetBBS',
         return None
 
     if pid == 0:
-        # Child process
-        os.close(master_fd)
-        # For door_dosemu: COM1 RX comes from the pipe, not the PTY slave.
-        # Close the write end — parent keeps it. Read end becomes fd 0 below.
-        if com1_rx_w >= 0:
-            try: os.close(com1_rx_w)
-            except OSError: pass
-        os.setsid()
-        fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
-        # All game types: fd 0/1/2 = PTY slave.
-        # door_dosemu: COM1 uses /dev/tty (= slave_fd, the controlling terminal).
-        os.dup2(slave_fd, 0)
-        os.dup2(slave_fd, 1)
-        os.dup2(slave_fd, 2)
-        os.close(slave_fd)
-        if _err_w >= 0:
-            # stderr goes to the parent, which shows it and logs a copy.
-            os.dup2(_err_w, 2)
-            os.close(_err_w)
-            os.close(_err_r)
-        os.chdir(cwd)
-        # Pass user/session info to the child via env vars so doors can read them.
+        # Child process: a copy of the whole BBS process, sharing its open
+        # sockets and event-loop (epoll) instance. It must end in exec or
+        # os._exit and never return into BBS code. (Without the try below, a
+        # door that can't start -- missing, not executable, built for
+        # another CPU -- made execvp raise; the copy ran on as a second BBS
+        # and, ending, took the real process's sockets off its event loop,
+        # leaving a terminal worker deaf to new callers.)
         try:
-            _apply_door_env(os.environ, game, user, node, minutes_remaining,
-                            bbs_name, drop_path, screen=screen)
-        except Exception:
-            pass
-        # For DOS doors: suppress SDL audio probes (no speakers needed for BBS
-        # doors). Do NOT set SDL_VIDEODRIVER=dummy — dosbox-staging 0.82+ probes
-        # for OpenGL even in headless mode and aborts with "SDL: Could not
-        # initialize video" when the dummy driver can't satisfy it.  xvfb-run
-        # (added to the command in _build_dos_command) provides a real X11
-        # virtual display, so SDL uses x11 and dosbox works correctly.
-        if game.game_type == 'door_dos':
-            os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
-        # For DOS doors: redirect dosbox stdout+stderr to a per-game log file.
-        # The dos_bridge uses the TCP nullmodem for actual door I/O; dosbox's
-        # stdio goes nowhere useful (PTY watcher discards it with a no-op
-        # lambda). Redirecting to a log lets sysops see SDL init failures,
-        # BNU errors, or any other dosbox crash output that would otherwise
-        # be silently lost. Check logs/dosbox_<slug>_nodeN.log after a failure.
-        if game.game_type == 'door_dos':
+            os.close(master_fd)
+            # For door_dosemu: COM1 RX comes from the pipe, not the PTY slave.
+            # Close the write end — parent keeps it. Read end becomes fd 0 below.
+            if com1_rx_w >= 0:
+                try: os.close(com1_rx_w)
+                except OSError: pass
+            os.setsid()
+            fcntl.ioctl(slave_fd, termios.TIOCSCTTY, 0)
+            # All game types: fd 0/1/2 = PTY slave.
+            # door_dosemu: COM1 uses /dev/tty (= slave_fd, the controlling terminal).
+            os.dup2(slave_fd, 0)
+            os.dup2(slave_fd, 1)
+            os.dup2(slave_fd, 2)
+            os.close(slave_fd)
+            if _err_w >= 0:
+                # stderr goes to the parent, which shows it and logs a copy.
+                os.dup2(_err_w, 2)
+                os.close(_err_w)
+                os.close(_err_r)
+            os.chdir(cwd)
+            # Pass user/session info to the child via env vars so doors can read them.
             try:
-                _install_root = _install_root_for_logs()
-                _log_dir = os.path.join(_install_root, 'logs')
-                os.makedirs(_log_dir, exist_ok=True)
-                _slug = (getattr(game, 'slug', None) or 'door').strip() or 'door'
-                _slug = re.sub(r'[^A-Za-z0-9_-]', '', _slug) or 'door'
-                _dlog = os.path.join(_log_dir,
-                                     f'dosbox_{_slug}_node{node}.log')
-                _lfd = os.open(_dlog,
-                               os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
-                os.dup2(_lfd, 1)   # dosbox stdout → log
-                os.dup2(_lfd, 2)   # dosbox stderr → log
-                os.close(_lfd)
-            except OSError:
-                pass
-        # For dosemu2 doors, fd layout after child setup:
-        #   fd 0 → PTY slave   (outer PTY; dosemu2 reads for -td keyboard if -ks)
-        #   fd 1 → PTY slave   (-td INT 10h video → master_fd, used for diagnostics)
-        #   fd 2 → log file    (dosemu2 startup/crash output)
-        # COM1 I/O goes through the pts pair (config file), NOT the outer PTY.
-        # setraw on fd 1 so -td INT 10h video passes through without ONLCR.
-        if game.game_type == 'door_dosemu':
-            try:
-                import tty as _tty
-                _tty.setraw(1)  # raw mode on PTY slave (fd 1)
+                _apply_door_env(os.environ, game, user, node, minutes_remaining,
+                                bbs_name, drop_path, screen=screen)
             except Exception:
                 pass
+            # For DOS doors: suppress SDL audio probes (no speakers needed for BBS
+            # doors). Do NOT set SDL_VIDEODRIVER=dummy — dosbox-staging 0.82+ probes
+            # for OpenGL even in headless mode and aborts with "SDL: Could not
+            # initialize video" when the dummy driver can't satisfy it.  xvfb-run
+            # (added to the command in _build_dos_command) provides a real X11
+            # virtual display, so SDL uses x11 and dosbox works correctly.
+            if game.game_type == 'door_dos':
+                os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
+            # For DOS doors: redirect dosbox stdout+stderr to a per-game log file.
+            # The dos_bridge uses the TCP nullmodem for actual door I/O; dosbox's
+            # stdio goes nowhere useful (PTY watcher discards it with a no-op
+            # lambda). Redirecting to a log lets sysops see SDL init failures,
+            # BNU errors, or any other dosbox crash output that would otherwise
+            # be silently lost. Check logs/dosbox_<slug>_nodeN.log after a failure.
+            if game.game_type == 'door_dos':
+                try:
+                    _install_root = _install_root_for_logs()
+                    _log_dir = os.path.join(_install_root, 'logs')
+                    os.makedirs(_log_dir, exist_ok=True)
+                    _slug = (getattr(game, 'slug', None) or 'door').strip() or 'door'
+                    _slug = re.sub(r'[^A-Za-z0-9_-]', '', _slug) or 'door'
+                    _dlog = os.path.join(_log_dir,
+                                         f'dosbox_{_slug}_node{node}.log')
+                    _lfd = os.open(_dlog,
+                                   os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+                    os.dup2(_lfd, 1)   # dosbox stdout → log
+                    os.dup2(_lfd, 2)   # dosbox stderr → log
+                    os.close(_lfd)
+                except OSError:
+                    pass
+            # For dosemu2 doors, fd layout after child setup:
+            #   fd 0 → PTY slave   (outer PTY; dosemu2 reads for -td keyboard if -ks)
+            #   fd 1 → PTY slave   (-td INT 10h video → master_fd, used for diagnostics)
+            #   fd 2 → log file    (dosemu2 startup/crash output)
+            # COM1 I/O goes through the pts pair (config file), NOT the outer PTY.
+            # setraw on fd 1 so -td INT 10h video passes through without ONLCR.
+            if game.game_type == 'door_dosemu':
+                try:
+                    import tty as _tty
+                    _tty.setraw(1)  # raw mode on PTY slave (fd 1)
+                except Exception:
+                    pass
+                try:
+                    _install_root = _install_root_for_logs()
+                    _log_dir = os.path.join(_install_root, 'logs')
+                    os.makedirs(_log_dir, exist_ok=True)
+                    _slug = (getattr(game, 'slug', None) or 'door').strip() or 'door'
+                    _slug = re.sub(r'[^A-Za-z0-9_-]', '', _slug) or 'door'
+                    _dlog = os.path.join(_log_dir,
+                                         f'dosemu_{_slug}_node{node}.log')
+                    _lfd = os.open(_dlog,
+                                   os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+                    os.dup2(_lfd, 2)   # dosemu2 stderr/errors → log
+                    os.close(_lfd)
+                except OSError:
+                    pass
+            os.execvp(cmd[0], cmd)
+        except BaseException as exc:
             try:
-                _install_root = _install_root_for_logs()
-                _log_dir = os.path.join(_install_root, 'logs')
-                os.makedirs(_log_dir, exist_ok=True)
-                _slug = (getattr(game, 'slug', None) or 'door').strip() or 'door'
-                _slug = re.sub(r'[^A-Za-z0-9_-]', '', _slug) or 'door'
-                _dlog = os.path.join(_log_dir,
-                                     f'dosemu_{_slug}_node{node}.log')
-                _lfd = os.open(_dlog,
-                               os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
-                os.dup2(_lfd, 2)   # dosemu2 stderr/errors → log
-                os.close(_lfd)
-            except OSError:
+                os.write(2, (f'\r\nThis door could not start: {exc}\r\n'
+                             ).encode(errors='replace'))
+            except BaseException:
                 pass
-        os.execvp(cmd[0], cmd)
-        os._exit(1)
+        finally:
+            os._exit(127)
 
     # Parent
     os.close(slave_fd)
