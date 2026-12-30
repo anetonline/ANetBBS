@@ -331,15 +331,6 @@ if ! pkg -N >/dev/null 2>&1; then
 fi
 if pkg update -q; then ok "Package catalogue up to date"; else warn "pkg update failed -- trying with the cached catalogue"; fi
 
-# Installs what is missing and leaves installed packages alone: upgrading
-# the sysop's packages is pkg upgrade's job, not this installer's.
-pkg_install() {   # pkg_install NAME... ; 0 if all are installed afterwards
-    _missing=""
-    for _n in "$@"; do pkg info -e "$_n" || _missing="$_missing $_n"; done
-    [ -z "$_missing" ] && return 0
-    pkg install -y -q $_missing >/dev/null 2>&1
-}
-
 # ---------------------------------------------------------------- 2. required
 
 step "Step 2/9: Installing required packages"

@@ -198,6 +198,22 @@ ok "Backup stored at $BACKUP_DIR"
 as_service sh -c 'ls -1d "$1"/anetbbs-backup-* 2>/dev/null | sort | sed -e :a -e "\$d;N;2,3ba" -e "P;D" |
     while IFS= read -r old; do rm -rf -- "$old" && echo "  pruned old backup: $old"; done' _ "$INSTALL_DIR/data/backups"
 
+# cryptography and bcrypt from pkg, as install-freebsd.sh does: pip would
+# build them with Rust, which a 1 GB board hasn't the memory for. Done
+# while the services still run; step 5 lets the venv use them.
+PKG_CRYPTO=false
+if pkg info -e py312-cryptography && pkg info -e py312-bcrypt; then
+    PKG_CRYPTO=true
+else
+    info "Installing cryptography and bcrypt from pkg..."
+    pkg update -q >/dev/null 2>&1
+    if pkg_install py312-cryptography py312-bcrypt; then
+        PKG_CRYPTO=true; ok "py312-cryptography and py312-bcrypt installed"
+    else
+        warn "Could not install py312-cryptography and py312-bcrypt -- pip will build them if they need updating"
+    fi
+fi
+
 # ---------------------------------------------------------------- 3. stop
 
 step "Step 3/9: Stopping services"
@@ -295,6 +311,19 @@ cd "$INSTALL_DIR" || { fail "Cannot cd to $INSTALL_DIR"; exit 1; }
 if [ ! -d "$VENV_DIR" ]; then
     warn "Virtual environment not found at $VENV_DIR -- skipping pip update"
 else
+    # Not undone by a rollback: the older release works with pkg's copies
+    # too, and might have no others left.
+    if $PKG_CRYPTO; then
+        if _old_crypto=$(cd /tmp && as_service "$VENV_DIR/bin/python" \
+                "$SRC_FOR_SERVICE/deploy/freebsd/venv_pkg_crypto.py" "$VENV_DIR" "$INSTALL_DIR/requirements.txt" 2>/dev/null); then
+            if [ -n "$_old_crypto" ]; then
+                as_service "$VENV_DIR/bin/pip" uninstall -y -q $_old_crypto >/dev/null 2>&1 \
+                    && ok "Now using pkg's copy of: $_old_crypto" || warn "Could not remove the old $_old_crypto from the venv"
+            fi
+        else
+            warn "Could not let the virtual environment use pkg's cryptography and bcrypt"
+        fi
+    fi
     info "Running pip install -e (FreeBSD builds some packages from source)..."
     PIP_LOG=$(mktemp -t anetbbs-pip)
     if as_service env CPPFLAGS=-I/usr/local/include LDFLAGS=-L/usr/local/lib \

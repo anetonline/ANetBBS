@@ -49,6 +49,15 @@ lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 # Run a command as the service user (never as root), with its own HOME.
 as_service() { sudo -u "$SERVICE_USER" -H -- "$@"; }
 
+# Installs what is missing and leaves installed packages alone: upgrading
+# the sysop's packages is pkg upgrade's job, not ANetBBS's.
+pkg_install() {   # pkg_install NAME... ; 0 if all are installed afterwards
+    _missing=""
+    for _n in "$@"; do pkg info -e "$_n" || _missing="$_missing $_n"; done
+    [ -z "$_missing" ] && return 0
+    pkg install -y -q $_missing >/dev/null 2>&1
+}
+
 # rc.conf value, with a default.
 rcvar() { _v=$(sysrc -n "$1" 2>/dev/null); [ -n "$_v" ] && echo "$_v" || echo "$2"; }
 
