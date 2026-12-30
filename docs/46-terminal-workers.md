@@ -35,6 +35,18 @@ that many **worker processes**, and each can run on its own core:
   (waiting longer, up to 30 seconds, if it keeps stopping straight
   away). Callers on the other workers carry on.
 
+On Linux and FreeBSD the workers are **forked** from a small helper
+process, the *fork server*, which loads ANetBBS's code once when the
+service starts. A new worker is then ready almost at once with
+everything already loaded, and the workers share the memory that code
+takes up, so each costs far less memory than a separately started
+process would. On macOS, or with `TERMINAL_WORKER_START=spawn` (see
+[Troubleshooting](#troubleshooting)), each worker is started as a new
+Python process instead; that works the same way but takes more memory,
+and a new worker is slower to serve its first callers. If the fork server ever stops, the workers already running
+carry on with their callers, and any worker started after that is
+started as a new process.
+
 Everything that has to be shared between callers is kept in the
 database, so it works the same whichever worker a caller lands on:
 node numbers, Who's Online, NodeSpy, kicking a caller, node chat and
@@ -61,7 +73,7 @@ Leave it at `1` if:
   ignores this setting.
 
 Workers need Linux, FreeBSD or macOS. They have been load-tested on
-Linux (a Raspberry Pi 3).
+Linux (a Raspberry Pi 3), and checked in the Docker image.
 
 ## Choosing a value
 
@@ -71,8 +83,10 @@ Linux (a Raspberry Pi 3).
 | `2` to `16` | That many worker processes. |
 | `auto` | One worker per CPU core this machine or container may use, up to 8. |
 
-Each worker needs memory of its own: about 50 MB when idle and about
-150 MB once it has callers. Pick by memory first, then by cores:
+Workers need memory. On Linux and FreeBSD the fork server takes about
+75 MB once, and each worker adds about 50 MB once it has callers. On
+macOS (workers started as new processes) each worker adds about
+120 MB. Pick by memory first, then by cores:
 
 | Machine | Suggested value |
 |---|---|
@@ -84,21 +98,30 @@ More workers than CPU cores doesn't help, and costs memory.
 
 ### Measured on a Raspberry Pi 3
 
-A Raspberry Pi 3 (4 cores, 1 GB of memory) with 40 test callers each
-pressing a key every 0.5 to 2 seconds, nonstop, for 4 minutes. A real
-board's callers are much less busy than this.
+A Raspberry Pi 3 (4 cores, 1 GB of memory) running a standard install
+(web, mail, MRC and BinkP services too), with 40 test callers each
+pressing a key every 0.5 to 2 seconds, nonstop, for 3 minutes. A real
+board's callers are much less busy than this. Memory is what the
+`anetbbs` service's processes used together while busy.
 
-| `TERMINAL_WORKERS` | Half of key presses answered within | 95% answered within | Lowest free memory |
-|---|---|---|---|
-| 1 | 0.74 s | 1.10 s | not measured |
-| 2 | 0.28 to 0.35 s | 0.69 to 0.74 s | 114 to 252 MB |
-| 4 | 0.14 s | 0.48 s | 82 MB |
+| `TERMINAL_WORKERS` | Half of key presses answered within | 95% answered within | Memory used | Lowest free memory |
+|---|---|---|---|---|
+| 1 | 0.88 s | 1.32 s | 139 MB | 306 MB |
+| 2 | 0.35 s | 0.71 s | 301 MB | 162 MB |
+| 4 | 0.13 s | 0.42 s | 375 MB | 70 MB |
 
-The `2` row shows the range over two runs. The lower memory figure is
-from a standard install that also runs the web, mail, MRC and BinkP
-services. Four workers were fastest, but left only 82 MB of memory free
-on the 1 GB Pi, which is too little to be safe. That's why `2` is
-suggested for 1 GB machines.
+Two workers answered keys in less than half the time of one process.
+Four workers were fastest, but left only 70 MB of memory free on the
+1 GB Pi, too little to be safe once anything else needs memory. That's
+why `2` is suggested for 1 GB machines.
+
+The same runs with workers started as new processes (the macOS way, or
+`TERMINAL_WORKER_START=spawn`): 2 workers used 330 MB, and 4 workers
+needed more memory than the Pi had, pushing 358 MB out to swap. A
+replacement worker is ready in a few hundredths of a second when forked,
+against about 3 seconds when started as a new process, and a new
+process still has to load most of ANetBBS while its first callers wait:
+with 40 callers logging in at once, logins took about twice as long.
 
 ## Turning it on
 
@@ -159,16 +182,22 @@ You should see lines like:
 
 ```
 Starting 2 terminal workers
-Terminal worker 0 started (pid 12675)
-Terminal worker 1 started (pid 12676)
+Terminal worker fork server ready: 143 modules preloaded in 11.3s
+Terminal worker 0 started (pid 12675, forked)
+Terminal worker 1 started (pid 12676, forked)
 Terminal worker 0 ready (pid 12675)
 Terminal worker 1 ready (pid 12676)
 ```
 
-You can also see the workers as processes:
+(On macOS, or with `TERMINAL_WORKER_START=spawn`, there is no fork
+server line and the workers show `started (pid 12675)`.)
+
+You can also see the workers as processes. They are named
+`anetbbs-wrk0`, `anetbbs-wrk1` and so on, and the fork server is
+`anetbbs-fork`, in `top`, `htop` and `ps`:
 
 ```
-ps -ef | grep "[t]erminal_worker"
+ps -e -o pid,ppid,rss,comm | grep anetbbs
 ```
 
 If you see none of these lines, the service is running as one
@@ -192,8 +221,11 @@ For callers, nothing looks different. For the sysop:
   with 2 workers up to twice as many rlogin connections are possible.
 - **Main process:** FTP and the Enhanced Client listener stay in the
   main `anetbbs` process and don't use workers.
-- **Memory:** the `anetbbs` service uses more memory in total, about
-  150 MB for each busy worker.
+- **Memory:** the `anetbbs` service uses more memory in total: on
+  Linux and FreeBSD about 75 MB for the fork server plus about 50 MB
+  for each busy worker (about 120 MB each on macOS). With workers on,
+  the service also uses more memory while idle, because the fork
+  server loads all of the terminal code up front.
 - **Logs:** log lines come from several process IDs instead of one. The
   `anetbbs` service log still collects them all.
 
@@ -215,6 +247,20 @@ everyone else is fine. Once is not a concern. If it keeps happening:
   workers.
 - Otherwise set `TERMINAL_WORKERS=1` to go back to one process, and
   report the log lines.
+
+**`Terminal worker fork server stopped (exit …); running workers carry
+on, new ones will be started as new processes`.** The fork server
+stopped (most likely the system ran out of memory; check `sudo dmesg`
+for `Out of memory`). No caller was disconnected by this. Workers that
+need replacing from now on start as new processes, which takes longer
+and uses more memory. Restarting the terminal service at a quiet moment
+brings the fork server back.
+
+**Workers misbehave in a way they don't when started as new
+processes.** You can rule out the fork server by starting each worker
+as a separate process: add `TERMINAL_WORKER_START=spawn` to `.env` and
+restart the terminal service. Remove the line to go back. If that
+fixes it, please report the log lines.
 
 **The board is still slow with workers on.** Check whether the machine
 itself is short of memory (`free -m`) or the disk is busy. Workers only
