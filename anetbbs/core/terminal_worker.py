@@ -19,6 +19,34 @@ logger = logging.getLogger('anetbbs.worker')
 PARENT_CHECK_SECONDS = 2
 
 
+def _pidfd(pid):
+    """A pidfd for pid (Linux), so a reused process number can't be
+    mistaken for it later. None where there are none."""
+    if not pid or not hasattr(os, 'pidfd_open'):
+        return None
+    try:
+        return os.pidfd_open(pid)
+    except OSError:
+        return None
+
+
+def _alive(pid, pidfd=None):
+    """Is process pid still running? pidfd (from _pidfd) when there is one."""
+    if pidfd is not None:
+        import select
+        try:
+            return not select.select([pidfd], [], [], 0)[0]   # readable = exited
+        except (OSError, ValueError):
+            return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 class TerminalWorker:
     def __init__(self, chan, config_class, configs):
         self.chan = chan
@@ -30,6 +58,14 @@ class TerminalWorker:
         self.tasks = set()
         self.stop_event = asyncio.Event()
         self.parent = os.getppid()
+        # The supervisor (the main anetbbs process). A forked worker's
+        # parent is the fork server, so the parent changing only means
+        # the supervisor is gone when the supervisor itself is.
+        try:
+            self.supervisor = int(os.environ.get('ANETBBS_SUPERVISOR_PID') or 0)
+        except ValueError:
+            self.supervisor = 0
+        self._supervisor_fd = _pidfd(self.supervisor)
 
     def _server(self, kind):
         if kind not in self.servers:
@@ -106,14 +142,27 @@ class TerminalWorker:
             if not msg and not fds:
                 return
 
+    def _supervisor_alive(self):
+        if not self.supervisor or self.supervisor == self.parent:
+            return False                 # our parent was the supervisor
+        return _alive(self.supervisor, self._supervisor_fd)
+
     async def _watch_parent(self):
         # Datagram sockets don't report the other end closing, so check
-        # that the supervisor is still our parent.
+        # that the supervisor is still there.
         while not self.stop_event.is_set():
-            if os.getppid() != self.parent:
-                logger.warning('Supervisor is gone; stopping')
-                self.stop_event.set()
-                return
+            ppid = os.getppid()
+            if ppid != self.parent:
+                if self._supervisor_alive():
+                    # Our parent was the fork server, and it stopped. Its
+                    # callers stay on this worker; carry on.
+                    logger.warning('Terminal worker fork server is gone; '
+                                   'this worker carries on')
+                    self.parent = ppid
+                else:
+                    logger.warning('Supervisor is gone; stopping')
+                    self.stop_event.set()
+                    return
             await asyncio.sleep(PARENT_CHECK_SECONDS)
 
     async def run(self):

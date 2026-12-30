@@ -308,28 +308,115 @@ class ForkModePoolTests(TerminalWorkerPoolTests):
             self._run(2, body)
         self.assertEqual(seen, {'0': '2', '1': '2'})
 
-    def test_if_the_fork_server_dies_workers_start_as_new_processes(self):
+    def test_if_the_fork_server_dies_running_workers_keep_their_callers(self):
         async def body(pool, port):
             fs = pool.forkserver
+            pids = [w.proc.pid for w in pool.workers]
+            (k, first), held = await self._call(port)      # a caller stays on
             os.kill(fs.pid, signal.SIGKILL)
             deadline = time.monotonic() + 15
-            while time.monotonic() < deadline:
+            while fs.state != 'failed' and time.monotonic() < deadline:
                 await asyncio.sleep(0.2)
-                if fs.state == 'failed' and all(
-                        w.alive() and type(w.proc).__name__ == 'Popen'
-                        for w in pool.workers):
-                    break
-            kinds = [type(w.proc).__name__ for w in pool.workers]
+            await asyncio.sleep(0.5)
+            after = [(type(w.proc).__name__, w.proc.pid, w.alive())
+                     for w in pool.workers]
+            held.write(b'x')                # the held caller's line still works
+            await held.drain()
             answers = []
             for _ in range(2):
                 (kind, worker), writer = await self._call(port)
                 answers.append(worker)
                 writer.close()
-            return fs.state, kinds, answers
-        state, kinds, answers = self._run(2, body)
+            # A worker that stops after that is replaced by a new process.
+            victim = pool.workers[1]
+            os.kill(victim.proc.pid, signal.SIGKILL)
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline and not (
+                    type(pool.workers[1].proc).__name__ == 'Popen'
+                    and pool.workers[1].alive()):
+                await asyncio.sleep(0.2)
+            replaced = type(pool.workers[1].proc).__name__
+            held.close()
+            return fs.state, pids, after, answers, replaced
+        state, pids, after, answers, replaced = self._run(2, body)
         self.assertEqual(state, 'failed')
-        self.assertEqual(kinds, ['Popen', 'Popen'])
+        self.assertEqual(after, [('ForkedProcess', pids[0], True),
+                                 ('ForkedProcess', pids[1], True)])
         self.assertEqual(sorted(answers), ['0', '1'])
+        self.assertEqual(replaced, 'Popen')
+
+
+class OrphanTrackingTests(unittest.TestCase):
+    """A forked worker whose fork server stopped is watched directly."""
+
+    def test_poll_follows_the_process_itself(self):
+        child = _real_subprocess().Popen([sys.executable, '-c',
+                                          'import time; time.sleep(60)'])
+        try:
+            proc = tfs.ForkedProcess(None, 0)
+            proc.started(child.pid)
+            proc.orphaned = True
+            self.assertIsNone(proc.poll())
+            child.kill()
+            child.wait()
+            deadline = time.monotonic() + 5
+            while proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertEqual(proc.returncode, -1)
+            self.assertIsNone(proc.pidfd)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+
+    def test_a_worker_not_yet_orphaned_waits_for_the_fork_servers_report(self):
+        proc = tfs.ForkedProcess(None, 0)
+        proc.started(os.getpid())
+        self.assertIsNone(proc.poll())
+        proc._ended(3)
+        self.assertEqual(proc.poll(), 3)
+
+
+class WorkerParentWatchTests(unittest.TestCase):
+    """terminal_worker: when to stop because the supervisor is gone."""
+
+    def _watch(self, parent, supervisor, ppid, supervisor_alive):
+        from anetbbs.core import terminal_worker as twk
+        env = {'ANETBBS_SUPERVISOR_PID': str(supervisor)}
+        with patch.dict(os.environ, env), \
+                patch.object(twk.os, 'getppid', return_value=parent), \
+                patch.object(twk, '_pidfd', return_value=None):
+            worker = twk.TerminalWorker(None, None, {})
+        out = {}
+
+        async def run():
+            with patch.object(twk.os, 'getppid', return_value=ppid), \
+                    patch.object(twk, '_alive', return_value=supervisor_alive), \
+                    patch.object(twk, 'PARENT_CHECK_SECONDS', 0.01):
+                task = asyncio.ensure_future(worker._watch_parent())
+                await asyncio.sleep(0.1)
+                out['stopped'] = worker.stop_event.is_set()
+                out['parent'] = worker.parent
+                worker.stop_event.set()
+                await asyncio.wait_for(task, 2)
+        asyncio.run(run())
+        return out
+
+    def test_forked_worker_carries_on_when_only_the_fork_server_stops(self):
+        out = self._watch(parent=500, supervisor=400, ppid=1, supervisor_alive=True)
+        self.assertEqual(out, {'stopped': False, 'parent': 1})
+
+    def test_forked_worker_stops_when_the_supervisor_is_gone(self):
+        out = self._watch(parent=500, supervisor=400, ppid=1, supervisor_alive=False)
+        self.assertTrue(out['stopped'])
+
+    def test_spawned_worker_stops_when_its_parent_changes(self):
+        out = self._watch(parent=400, supervisor=400, ppid=1, supervisor_alive=True)
+        self.assertTrue(out['stopped'])
+
+    def test_nothing_happens_while_the_parent_stays(self):
+        out = self._watch(parent=500, supervisor=400, ppid=500, supervisor_alive=False)
+        self.assertEqual(out, {'stopped': False, 'parent': 500})
 
 
 @unittest.skipUnless(hasattr(os, 'fork'), 'needs fork')

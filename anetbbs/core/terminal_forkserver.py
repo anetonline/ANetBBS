@@ -249,19 +249,43 @@ def _kill(pid, sig):
 
 class ForkedProcess:
     """Stands in for subprocess.Popen for a worker forked by the fork
-    server: poll() and returncode are fed by the fork server's reports."""
+    server: poll() and returncode are fed by the fork server's reports.
+    If the fork server stops, its workers carry on with their callers
+    (orphaned: no longer anyone's child we can wait for), and poll()
+    watches the process itself."""
 
     def __init__(self, server, index):
         self.server = server
         self.index = index
         self.pid = None
+        self.pidfd = None
+        self.orphaned = False
         self.returncode = None
         self.requested = time.monotonic()
 
+    def started(self, pid):
+        from anetbbs.core.terminal_worker import _pidfd
+        self.pid = pid
+        self.pidfd = _pidfd(pid)
+
+    def _ended(self, code):
+        self.returncode = code
+        if self.pidfd is not None:
+            try:
+                os.close(self.pidfd)
+            except OSError:
+                pass
+            self.pidfd = None
+
     def poll(self):
-        if self.returncode is None and self.pid is None and \
-                time.monotonic() - self.requested > READY_TIMEOUT:
-            self.returncode = -1            # never started
+        if self.returncode is None:
+            if self.pid is None:
+                if time.monotonic() - self.requested > READY_TIMEOUT:
+                    self._ended(-1)         # never started
+            elif self.orphaned:
+                from anetbbs.core.terminal_worker import _alive
+                if not _alive(self.pid, self.pidfd):
+                    self._ended(-1)         # exit code unknown
         return self.returncode
 
     def send_signal(self, sig):
@@ -287,6 +311,7 @@ class ForkServer:
         self.pending = {}              # worker index -> ForkedProcess
         self.on_started = None         # callback(ForkedProcess)
         self.exit_code = None
+        self.loop = None               # event loop reading self.sock, if any
 
     @classmethod
     def start(cls, worker_main=None, do_preload=True):
@@ -377,30 +402,52 @@ class ForkServer:
             elif parts[0] == b'pid' and len(parts) == 3:
                 proc = self.pending.pop(int(parts[1]), None)
                 if proc is not None:
-                    proc.pid = int(parts[2])
+                    proc.started(int(parts[2]))
                     self.procs[proc.pid] = proc
                     if self.on_started:
                         self.on_started(proc)
             elif parts[0] == b'exit' and len(parts) == 3:
                 proc = self.procs.pop(int(parts[1]), None)
                 if proc is not None:
-                    proc.returncode = int(parts[2])
+                    proc._ended(int(parts[2]))
             elif parts[0] == b'failed' and len(parts) == 2:
                 proc = self.pending.pop(int(parts[1]), None)
                 if proc is not None:
-                    proc.returncode = -1
+                    proc._ended(-1)
 
     def fail(self):
-        """Stop using the fork server; its workers are treated as gone
-        (they stop by themselves when it does)."""
+        """Stop using the fork server. Workers it already started keep
+        running with their callers (see ForkedProcess); workers still to
+        come are started as new processes. A fork server that is still
+        there is killed outright: asked to quit, it would stop its
+        workers too."""
         self.state = 'failed'
-        for proc in list(self.procs.values()) + list(self.pending.values()):
-            proc.terminate()
-            if proc.returncode is None:
-                proc.returncode = -1
+        for proc in self.pending.values():
+            proc._ended(-1)
+        for proc in self.procs.values():
+            proc.orphaned = True
         self.procs.clear()
         self.pending.clear()
-        self.stop()
+        if self.alive():
+            _kill(self.pid, signal.SIGKILL)
+            try:
+                os.waitpid(self.pid, 0)
+            except ChildProcessError:
+                pass
+            self.exit_code = -9
+        self._close_sock()
+
+    def _close_sock(self):
+        if self.loop is not None:
+            try:
+                self.loop.remove_reader(self.sock.fileno())
+            except Exception:
+                pass
+            self.loop = None
+        try:
+            self.sock.close()
+        except OSError:
+            pass
 
     def stop(self, wait=5.0):
         if self.exit_code is None:
@@ -415,7 +462,4 @@ class ForkServer:
                 except ChildProcessError:
                     pass
                 self.exit_code = -9
-        try:
-            self.sock.close()
-        except OSError:
-            pass
+        self._close_sock()

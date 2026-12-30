@@ -149,6 +149,7 @@ class WorkerPool:
         """What a worker gets on top of this process's environment."""
         env = dict(self.env_extra)
         env['ANETBBS_WORKER_ID'] = str(w.index)
+        env['ANETBBS_SUPERVISOR_PID'] = str(os.getpid())
         if 'ANETBBS_AUTH_SLOTS' not in os.environ:
             env.setdefault('ANETBBS_AUTH_SLOTS',
                            str(max(1, usable_cpus() // self.count)))
@@ -216,13 +217,9 @@ class WorkerPool:
         fs = self.forkserver
         if fs is None or fs.state == 'failed' or fs.alive():
             return
-        logger.warning('Terminal worker fork server stopped (exit %s); '
-                       'workers will be started as new processes', fs.exit_code)
-        if self._loop is not None:
-            try:
-                self._loop.remove_reader(fs.sock.fileno())
-            except Exception:
-                pass
+        logger.warning('Terminal worker fork server stopped (exit %s); running '
+                       'workers carry on, new ones will be started as new '
+                       'processes', fs.exit_code)
         fs.fail()
 
     def _check_workers(self):
@@ -310,8 +307,9 @@ class WorkerPool:
         """Run until stop_event is set, then stop the workers."""
         self._loop = asyncio.get_running_loop()
         fs = self.forkserver
-        if fs is not None:
+        if fs is not None and fs.state != 'failed':
             fs.on_started = self._forked_started
+            fs.loop = self._loop
             self._loop.add_reader(fs.sock.fileno(), fs.on_readable)
         self.start_workers()
         self._tasks = [asyncio.ensure_future(self._accept(s, k))
@@ -342,9 +340,5 @@ class WorkerPool:
             self._close_chan(w)
         fs = self.forkserver
         if fs is not None and fs.state != 'failed':
-            try:
-                self._loop.remove_reader(fs.sock.fileno())
-            except Exception:
-                pass
             fs.stop()
         logger.info('Terminal workers stopped')
