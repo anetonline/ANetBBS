@@ -304,6 +304,11 @@ class DoorSession:
             self.exited.set()
 
 
+def doors_ending():
+    """How many doors were hung up on and are still saving or exiting."""
+    return sum(t.name.startswith('door-exit-') for t in threading.enumerate())
+
+
 def _install_root_for_logs():
     """Install root whose logs/ door diagnostics go to. Honours a
     configured INSTALL_DIR (tests point it at a scratch dir, audit L-18);

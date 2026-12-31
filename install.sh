@@ -2325,6 +2325,11 @@ ReadWritePaths=$INSTALL_DIR/data $INSTALL_DIR/logs $DOOR_RWPATHS
 ExecStart=$VENV_DIR/bin/anetbbs
 Restart=always
 RestartSec=5
+# A stop signals only the BBS itself, which hangs up on its callers and
+# waits for doors to save; systemd ends whatever is left after that. By
+# default it would signal the doors too, in the middle of their saves.
+KillMode=mixed
+TimeoutStopSec=45
 
 [Install]
 WantedBy=multi-user.target

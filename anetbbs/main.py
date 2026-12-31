@@ -25,6 +25,7 @@ os.environ['DATABASE_URL'] = (
 
 from anetbbs.core.session import BBSSession
 from anetbbs.core.service_locator import ServiceLocator
+from anetbbs.core.stopping import end_sessions, wait_for_doors
 from anetbbs.features.chat import ChatManager
 from anetbbs.config import get_config
 
@@ -112,16 +113,7 @@ class BBSServer:
             logger.info(f'Connection closed for {addr}')
 
     async def close_all_connections(self):
-        if self.active_connections:
-            logger.info(f"Closing {len(self.active_connections)} active connections...")
-            close_tasks = []
-            for writer in self.active_connections:
-                if not writer.is_closing():
-                    writer.close()
-                    close_tasks.append(writer.wait_closed())
-            if close_tasks:
-                await asyncio.gather(*close_tasks, return_exceptions=True)
-            self.active_connections.clear()
+        await end_sessions(self.active_connections)
 
     def stop(self):
         if not self._shutdown_event.is_set():
@@ -133,9 +125,9 @@ class BBSServer:
 
     async def shutdown(self):
         self.stop()
+        # Not server.wait_closed(): since Python 3.12 that waits for every
+        # caller to leave by themselves.
         await self.close_all_connections()
-        if self.server:
-            await self.server.wait_closed()
         logger.info("Server shutdown complete")
 
     async def start(self):
@@ -149,8 +141,7 @@ class BBSServer:
             addr = self.server.sockets[0].getsockname()
             logger.info(f'BBS server started on {addr}')
 
-            async with self.server:
-                await self._shutdown_event.wait()
+            await self._shutdown_event.wait()
 
         except Exception as e:
             logger.error(f"Server error: {e}")
@@ -381,8 +372,12 @@ def main():
                 _stop = asyncio.Event()
                 _ssh_stop.append(_stop)
                 async def _ssh_keepalive():
-                    async with ssh_srv:
+                    from anetbbs.core.ssh_server import active_connections
+                    try:
                         await _stop.wait()
+                    finally:
+                        ssh_srv.close()
+                        await end_sessions(active_connections)
                 tasks.append(asyncio.ensure_future(_ssh_keepalive()))
             except ImportError:
                 logger.warning("asyncssh not installed — SSH server disabled. "
@@ -459,6 +454,7 @@ def main():
 
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        await wait_for_doors()
 
     try:
         from anetbbs.core.loop_monitor import LoopStallMonitor
@@ -477,7 +473,8 @@ def main():
             tasks = asyncio.all_tasks(loop)
             for task in tasks:
                 task.cancel()
-            loop.run_until_complete(asyncio.gather(*tasks, return_exceptions=True))
+            if tasks:
+                loop.run_until_complete(asyncio.wait(tasks, timeout=5))
             loop.run_until_complete(loop.shutdown_asyncgens())
             loop.close()
         except Exception as e:

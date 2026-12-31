@@ -156,9 +156,33 @@ class _SshStreamWriter:
             return None
 
 
+class _ActiveSession:
+    """One running BBS session. Not simply its connection: a client may
+    open a second shell on the same one."""
+
+    def __init__(self, conn):
+        self.close = conn.close
+        self.abort = conn.abort
+
+
+# The BBS sessions running over SSH, for a clean stop (core/stopping.py).
+active_connections = set()
+
+
 def _make_process_handler(bbs_config):
     """Returns an async coroutine asyncssh will spawn per shell connection."""
     async def _handle(process):
+        conn = process.get_extra_info('connection')
+        if conn is None:
+            return await _session(process)
+        active = _ActiveSession(conn)
+        active_connections.add(active)
+        try:
+            await _session(process)
+        finally:
+            active_connections.discard(active)
+
+    async def _session(process):
         peer = process.get_extra_info('peername')
         # Pull the SSH username + password. validate_password stashes the
         # password in two places (set_extra_info AND a dict on the server

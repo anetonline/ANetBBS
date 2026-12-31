@@ -1449,6 +1449,11 @@ ReadWritePaths=$INSTALL_DIR/data $INSTALL_DIR/logs $DOOR_RWPATHS
 ExecStart=$VENV_DIR/bin/anetbbs
 Restart=always
 RestartSec=5
+# A stop signals only the BBS itself, which hangs up on its callers and
+# waits for doors to save; systemd ends whatever is left after that. By
+# default it would signal the doors too, in the middle of their saves.
+KillMode=mixed
+TimeoutStopSec=45
 
 [Install]
 WantedBy=multi-user.target
@@ -1923,13 +1928,13 @@ _retrofit_unit_directives() {
     fi
     mkdir -p "$dropin_dir"
     {
-        echo "# Managed by ANetBBS update.sh: hardening added after this unit"
+        echo "# Managed by ANetBBS update.sh: settings added after this unit"
         echo "# was first installed. Set any of these keys yourself (main unit"
         echo "# or another drop-in) and update.sh stops managing that key."
         echo "[Service]"
         printf '%s\n' "${wanted[@]}"
     } > "$managed"
-    ok "${svc}.service: added ${#wanted[@]} hardening directive(s) via ${dropin_name} (main unit left untouched)"
+    ok "${svc}.service: added ${#wanted[@]} setting(s) via ${dropin_name} (main unit left untouched)"
 }
 
 # Internet Mail (port 25): audit F-24 address-family restriction and an
@@ -1937,6 +1942,10 @@ _retrofit_unit_directives() {
 _retrofit_unit_directives /etc/systemd/system anetbbs-mail 20-anetbbs-hardening-v2.conf \
     "CapabilityBoundingSet=CAP_NET_BIND_SERVICE" \
     "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX"
+
+# A clean stop for callers and doors, as in the fresh-install unit.
+_retrofit_unit_directives /etc/systemd/system anetbbs 15-clean-stop.conf \
+    "KillMode=mixed" "TimeoutStopSec=45"
 
 # (end of systemd hardening retrofit)
 # Door folders the services may write, in a drop-in of their own that is

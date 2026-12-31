@@ -41,6 +41,7 @@ import sys
 import time
 
 from ..features import node_registry
+from .stopping import STOP_GRACE
 
 logger = logging.getLogger(__name__)
 
@@ -339,7 +340,7 @@ class WorkerPool:
         finally:
             await self.stop()
 
-    async def stop(self, grace=10.0):
+    async def stop(self, grace=STOP_GRACE + 5):
         self.stopping = True
         node_registry.set_notifier(None)
         for t in self._tasks:

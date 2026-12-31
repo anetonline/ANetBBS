@@ -187,13 +187,16 @@ class TerminalWorker:
         node_registry.set_notifier(None)
         loop.remove_reader(self.chan.fileno())
         watch.cancel()
-        for server in self.servers.values():
-            try:
-                await server.close_all_connections()
-            except Exception:
-                pass
+        from anetbbs.core.stopping import end_sessions, wait_for_doors
+        ending = [end_sessions(s.active_connections)
+                  for s in self.servers.values()]
+        if self.ssh_options is not None:
+            from anetbbs.core.ssh_server import active_connections
+            ending.append(end_sessions(active_connections))
+        await asyncio.gather(*ending, return_exceptions=True)
+        await wait_for_doors()
         for conn in list(self.ssh_conns):
-            conn.close()
+            conn.abort()
         for t in list(self.tasks):
             t.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)

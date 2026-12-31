@@ -77,7 +77,7 @@ def _block():
                   text, re.DOTALL | re.MULTILINE)
     assert m, 'retrofit region not found in update.sh'
     block = m.group(0)
-    assert block.count('/etc/systemd/system') == 2, 'update.sh changed shape'
+    assert block.count('/etc/systemd/system') == 3, 'update.sh changed shape'
     return block
 
 
@@ -123,7 +123,7 @@ def test_previous_release_unit_gets_new_directives_without_touching_main_unit(ro
     assert not (root / 'anetbbs-mail.service.d' / '10-security-hardening.conf').exists()
     for key, value in NEW.items():
         assert _assignments(root, key) == [(MANAGED, value)]
-    assert 'added 2 hardening directive(s)' in out
+    assert 'added 2 setting(s)' in out
 
 
 def test_pre_hardening_unit_gets_full_baseline_plus_new_directives(root):
