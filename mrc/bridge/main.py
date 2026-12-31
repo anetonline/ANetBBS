@@ -124,6 +124,10 @@ MRC_STYLE_SUFFIX_MAX_LEN = 32
 # WIRE_CHUNK_DELAY, mrc/web/index.html and
 # anetbbs/templates/mrc/index.html WIRE_CHUNK_DELAY_MS).
 MRC_CHAT_PACKET_SPACING = 0.75
+# When stopping: how long each step waits for the other end (a client's
+# goodbye, the hub closing) before the connection is simply cut.
+CLOSE_WAIT_SECONDS = 2.0
+
 # Real gap found in a security review: handle_mrc_tcp_connection's
 # newline-delimited read loop (new this session, for native
 # umrc-client support) had no cap on how large its buffer could grow
@@ -945,7 +949,9 @@ class MRCConnection:
         if self.writer:
             try:
                 self.writer.close()
-                await self.writer.wait_closed()
+                await asyncio.wait_for(self.writer.wait_closed(), CLOSE_WAIT_SECONDS)
+            except asyncio.TimeoutError:        # a hub that no longer answers
+                self.writer.transport.abort()
             except Exception:
                 pass
         self.writer = None
@@ -955,6 +961,8 @@ class MRCConnection:
 
 
 class BridgeApp:
+    _stopping = False       # set once the bridge has been told to stop
+
     def __init__(self, config_path: Optional[str] = None):
         self.config_path = config_path
         self.config      = _load_config(config_path)
@@ -2204,6 +2212,8 @@ class BridgeApp:
     # ------------------------------------------------------------------
 
     async def handle_websocket(self, request):
+        if self._stopping:
+            return web.Response(status=503, text='MRC bridge is restarting')
         # Browser connections carry the same signed cookies nginx checked
         # at upgrade. Bind that credential so changing a password also
         # revokes an already-open socket. Direct terminal clients do not
@@ -2289,6 +2299,9 @@ class BridgeApp:
 
         ws    = web.WebSocketResponse(heartbeat=30, max_msg_size=MRC_WS_MAX_MSG_BYTES)
         await ws.prepare(request)
+        if self._stopping:      # told to stop while this login was checked
+            await ws.close(code=aiohttp.WSCloseCode.GOING_AWAY)
+            return ws
 
         ws_id = id(ws)
         self.websockets[ws_id] = ws
@@ -2357,7 +2370,9 @@ class BridgeApp:
             if sess:
                 eff_nick = self._session_effective_nick(sess)
                 room     = self._session_room(sess)
-                if eff_nick and room and sess.get("in_room") and self.ws_disconnect_grace_seconds > 0:
+                if self._stopping:
+                    pass    # the next start discards saved sessions
+                elif eff_nick and room and sess.get("in_room") and self.ws_disconnect_grace_seconds > 0:
                     key = self._pending_disconnect_key(eff_nick)
                     old = self.pending_disconnects.get(key)
                     if old and not old.done():
@@ -3236,6 +3251,9 @@ class BridgeApp:
         the outbound encoding (_send_mrc_tcp_payload, not
         ws.send_json) differ. Only started at all if mrc_tcp_enabled is
         set in config.json -- see start_background_tasks."""
+        if self._stopping:
+            writer.close()
+            return
         peer = writer.get_extra_info("peername")
         remote_ip = peer[0] if peer else ""
 
@@ -3308,7 +3326,9 @@ class BridgeApp:
             if sess:
                 eff_nick = self._session_effective_nick(sess)
                 room     = self._session_room(sess)
-                if eff_nick and room and sess.get("in_room") and self.ws_disconnect_grace_seconds > 0:
+                if self._stopping:
+                    pass    # the next start discards saved sessions
+                elif eff_nick and room and sess.get("in_room") and self.ws_disconnect_grace_seconds > 0:
                     key = self._pending_disconnect_key(eff_nick)
                     old = self.pending_disconnects.get(key)
                     if old and not old.done():
@@ -3420,13 +3440,48 @@ class BridgeApp:
             self.tasks.append(asyncio.create_task(self._periodic_mrc_stats_file_refresh()))
             logger.info(f"MRC stats file enabled: {self.mrc_stats_file_path}")
 
+    async def close_clients(self, app):
+        """The bridge was told to stop: say goodbye to everyone connected.
+        Without this the web server waits for open chats to end by
+        themselves, and wait_closed() below for the raw TCP clients.
+        Browsers and terminal sessions reconnect on their own."""
+        self._stopping = True
+        if self._mrc_tcp_server:
+            self._mrc_tcp_server.close()        # no new ones
+
+        async def close_ws(ws):
+            await ws.close(code=aiohttp.WSCloseCode.GOING_AWAY,
+                           message=b'MRC bridge is restarting')
+
+        async def close_tcp(writer):
+            writer.close()
+            await writer.wait_closed()
+
+        tcp_clients = list(self.mrc_tcp_clients.values())
+        closing = ([asyncio.ensure_future(close_ws(ws))
+                    for ws in list(self.websockets.values())]
+                   + [asyncio.ensure_future(close_tcp(w)) for w in tcp_clients])
+        if not closing:
+            return
+        logger.info(f"Stopping: closing {len(closing)} client connection(s)")
+        _, slow = await asyncio.wait(closing, timeout=CLOSE_WAIT_SECONDS)
+        for task in slow:
+            task.cancel()
+        await asyncio.gather(*closing, return_exceptions=True)
+        for writer in tcp_clients:      # whoever didn't take the last bytes
+            writer.transport.abort()
+
     async def cleanup_background_tasks(self, app):
         for t in self.tasks:
             t.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
         if self._mrc_tcp_server:
             self._mrc_tcp_server.close()
-            await self._mrc_tcp_server.wait_closed()
+            try:
+                await asyncio.wait_for(self._mrc_tcp_server.wait_closed(),
+                                       CLOSE_WAIT_SECONDS)
+            except asyncio.TimeoutError:
+                logger.warning("MRC TCP listener did not finish closing")
         await self.mrc.stop()
 
 
@@ -3445,6 +3500,7 @@ def create_app(config_path: Optional[str] = None) -> web.Application:
     app.router.add_get("/static/{filename}", bridge.handle_static)
 
     app.on_startup.append(bridge.start_background_tasks)
+    app.on_shutdown.append(bridge.close_clients)
     app.on_cleanup.append(bridge.cleanup_background_tasks)
     return app
 
@@ -3465,4 +3521,5 @@ if __name__ == "__main__":
     port = int(cfg.get("web_listen_port", 8080))
 
     logger.info(f"Starting MRC Bridge on {host}:{port}")
-    web.run_app(app, host=host, port=port)
+    # close_clients() has said goodbye by then; this is for the rest.
+    web.run_app(app, host=host, port=port, shutdown_timeout=CLOSE_WAIT_SECONDS)
