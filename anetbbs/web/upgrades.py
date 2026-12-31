@@ -26,7 +26,6 @@ regex enforced inside the script itself.
 """
 from __future__ import annotations
 
-import hashlib
 import logging
 import os
 import re
@@ -42,6 +41,7 @@ from flask import (Blueprint, current_app, jsonify,
                    render_template, request, url_for)
 from flask_login import login_required
 
+from ..file_hash import published_sha256
 from ..version import VERSION
 from .preflight import _check_sudo_escalation
 
@@ -162,25 +162,8 @@ def _downloads_dir(cfg) -> Optional[str]:
 
 
 def _sha256_of(path: str) -> Optional[str]:
-    """Compute sha256 of a file. Try the cached sidecar first
-    (Downloads page already writes one); otherwise compute live."""
-    sidecar = path + '.sha256'
-    if os.path.isfile(sidecar):
-        try:
-            with open(sidecar) as f:
-                first = f.read().strip().split()
-                if first and re.fullmatch(r'[0-9a-fA-F]{64}', first[0]):
-                    return first[0].lower()
-        except OSError:
-            pass
-    try:
-        h = hashlib.sha256()
-        with open(path, 'rb') as f:
-            for chunk in iter(lambda: f.read(65536), b''):
-                h.update(chunk)
-        return h.hexdigest()
-    except OSError:
-        return None
+    """The release's published checksum, else its own (see file_hash.py)."""
+    return published_sha256(path)
 
 
 def _scan_releases(cfg):

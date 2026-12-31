@@ -122,12 +122,12 @@ class DownloadsSha256SidecarChainingTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         text = resp.get_data(as_text=True)
         self.assertIn(expected, text)
-        self.assertTrue(os.path.isfile(
-            os.path.join(self._tmpdir, 'release.tar.gz.sha256')))
+        # ... without writing anything: anyone may ask for a checksum.
+        self.assertEqual(os.listdir(self._tmpdir), ['release.tar.gz'])
 
     def test_repeated_clicks_on_the_real_file_do_not_pile_up_sidecars(self):
         """The exact scenario reported live: clicking the shield button
-        many times must never create more than the one sidecar file."""
+        many times must never create any file."""
         self._write('release.tar.gz', b'hello world')
 
         client = self.app.test_client()
@@ -137,8 +137,14 @@ class DownloadsSha256SidecarChainingTests(unittest.TestCase):
 
         matches = [n for n in os.listdir(self._tmpdir)
                   if n.startswith('release.tar.gz.sha256')]
-        self.assertEqual(matches, ['release.tar.gz.sha256'],
-                         f'expected exactly one sidecar file, got: {matches}')
+        self.assertEqual(matches, [])
+
+    def test_a_published_checksum_is_served(self):
+        self._write('release.tar.gz')
+        self._write('release.tar.gz.sha256', b'A' * 64 + b'  release.tar.gz\n')
+        resp = self.app.test_client().get('/downloads/release.tar.gz.sha256')
+        self.assertEqual(resp.get_data(as_text=True),
+                         'a' * 64 + '  release.tar.gz\n')
 
 
 if __name__ == '__main__':

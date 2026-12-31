@@ -22,7 +22,6 @@ The page is public by default (no login). Sysops who want to gate
 downloads behind login can set ``DOWNLOADS_REQUIRE_LOGIN=true`` in
 .env. Admin-only is one more env flip away if asked.
 """
-import hashlib
 import logging
 import mimetypes
 import os
@@ -36,6 +35,8 @@ import requests
 from flask import (Blueprint, abort, current_app, render_template,
                    send_from_directory)
 from flask_login import current_user
+
+from ..file_hash import published_sha256
 
 
 logger = logging.getLogger(__name__)
@@ -305,8 +306,8 @@ def serve(filename):
 @downloads_bp.route('/<filename>.sha256')
 @_maybe_require_login
 def sha256_for(filename):
-    """Generate a SHA-256 on demand for a release file. Cached on disk
-    next to the file so subsequent hits are free."""
+    """A release file's SHA-256: the published checksum file if there is
+    one, else computed and remembered in memory."""
     cfg = current_app.config
     if not cfg.get('DOWNLOADS_ENABLED', True):
         abort(404)
@@ -328,26 +329,9 @@ def sha256_for(filename):
         abort(404)
     if not os.path.isfile(target):
         abort(404)
-    sidecar = target + '.sha256'
-    if os.path.isfile(sidecar):
-        try:
-            with open(sidecar, 'r') as fh:
-                return fh.read(), 200, {'Content-Type': 'text/plain'}
-        except OSError:
-            pass
-    # Compute + cache
-    h = hashlib.sha256()
-    try:
-        with open(target, 'rb') as fh:
-            for chunk in iter(lambda: fh.read(1024 * 1024), b''):
-                h.update(chunk)
-    except OSError:
-        abort(500)
-    digest = h.hexdigest()
-    text = f'{digest}  {filename}\n'
-    try:
-        with open(sidecar, 'w') as fh:
-            fh.write(text)
-    except OSError:
-        pass
-    return text, 200, {'Content-Type': 'text/plain'}
+    # Never writes: this is open to anyone (see file_hash.py).
+    digest = published_sha256(target)
+    if digest is None:
+        abort(503)
+    return f'{digest}  {filename}\n', 200, {
+        'Content-Type': 'text/plain; charset=utf-8'}
