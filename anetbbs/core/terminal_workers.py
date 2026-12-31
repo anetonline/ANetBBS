@@ -349,6 +349,11 @@ class WorkerPool:
         for w in self.workers:
             if w.alive():
                 w.proc.send_signal(signal.SIGTERM)
+        # `systemctl stop` signals the fork server too, and once that is gone
+        # nobody reports that a forked worker ended: look for ourselves.
+        for w in self.workers:
+            if hasattr(w.proc, 'watch_directly'):       # a ForkedProcess
+                w.proc.watch_directly()
         deadline = time.monotonic() + grace
         while time.monotonic() < deadline and any(w.alive() for w in self.workers):
             await asyncio.sleep(0.1)

@@ -326,6 +326,34 @@ class ForkModePoolTests(TerminalWorkerPoolTests):
             if stat:
                 self.assertEqual(int(stat.rsplit(')', 1)[1].split()[1]), fs_pid)
 
+    def _stop_time(self, before_stop):
+        """Seconds pool.stop() takes once before_stop(pool) has run, and
+        whether it had to report a worker as not stopping."""
+        async def body(pool, port):
+            (_kind, _worker), writer = await self._call(port)
+            writer.close()
+            procs = [w.proc for w in pool.workers]
+            before_stop(pool)
+            t0 = time.monotonic()
+            await pool.stop()
+            return time.monotonic() - t0, [p.poll() for p in procs]
+        with self.assertNoLogs(tw.logger, 'WARNING'):
+            took, codes = self._run(2, body)
+        self.assertNotIn(None, codes)
+        return took
+
+    def test_stop_is_quick_when_everyone_is_signalled_at_once(self):
+        # `systemctl stop` sends SIGTERM to every process of the service.
+        # The fork server goes too, so no report of a worker's end comes.
+        def signal_all(pool):
+            os.kill(pool.forkserver.pid, signal.SIGTERM)
+            for w in pool.workers:
+                os.kill(w.proc.pid, signal.SIGTERM)
+        self.assertLess(self._stop_time(signal_all), 5)
+
+    def test_stop_is_quick_when_only_the_supervisor_is_signalled(self):
+        self.assertLess(self._stop_time(lambda pool: None), 5)
+
     def test_each_worker_gets_its_share_of_password_checks(self):
         async def body(pool, port):
             return None

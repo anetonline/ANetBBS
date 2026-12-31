@@ -277,6 +277,11 @@ class ForkedProcess:
                 pass
             self.pidfd = None
 
+    def watch_directly(self):
+        """From now on poll() looks at the process itself instead of
+        waiting for the fork server's report."""
+        self.orphaned = True
+
     def poll(self):
         if self.returncode is None:
             if self.pid is None:
@@ -425,7 +430,7 @@ class ForkServer:
         for proc in self.pending.values():
             proc._ended(-1)
         for proc in self.procs.values():
-            proc.orphaned = True
+            proc.watch_directly()
         self.procs.clear()
         self.pending.clear()
         if self.alive():
